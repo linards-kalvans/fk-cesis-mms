@@ -30,6 +30,15 @@ FIELD_NAMES = (
     "guardian_phone",
 )
 
+# Production `v1-2026-11` bundles these three pinned DejaVu faces in-repo so the
+# rendered bytes do not depend on whatever the host distro ships.
+BUNDLED_FONTS_DIRNAME = "v1_2026_11_fonts"
+BUNDLED_FONT_NAMES = (
+    "DejaVuSans.ttf",
+    "DejaVuSans-Bold.ttf",
+    "DejaVuSansMono-Bold.ttf",
+)
+
 
 def _snapshot(path="paper", **overrides):
     fields = {
@@ -223,18 +232,43 @@ def test_production_provenance_records_immutable_assets():
         assert re.fullmatch(r"[0-9a-f]{64}", assets[name])
 
 
+def test_production_font_assets_resolve_to_bundled_versioned_directory():
+    from django.conf import settings
+
+    from apps.agreements import pdf_rendering
+
+    bundled = (
+        Path(settings.BASE_DIR)
+        / "apps/agreements/pdf_assets"
+        / BUNDLED_FONTS_DIRNAME
+    )
+    production_assets = pdf_rendering._production_assets()
+
+    for name in BUNDLED_FONT_NAMES:
+        assert name in production_assets
+        assert Path(production_assets[name]).resolve() == (bundled / name).resolve(), (
+            f"production font {name} must resolve to the bundled "
+            f"`{BUNDLED_FONTS_DIRNAME}` directory, not a host font path"
+        )
+
+
 def test_production_provenance_digests_match_on_disk_assets():
     from django.conf import settings
 
     from apps.agreements.pdf_rendering import agreement_renderer_provenance
 
     base = Path(settings.BASE_DIR)
-    provenance = agreement_renderer_provenance(TEMPLATE_VERSION)
+    fonts = base / "apps/agreements/pdf_assets" / BUNDLED_FONTS_DIRNAME
     assets = {
         "v1_2026_11.html": base / "templates/agreements/pdf/v1_2026_11.html",
         "v1_2026_11.css": base / "apps/agreements/pdf_assets/v1_2026_11.css",
+        **{name: fonts / name for name in BUNDLED_FONT_NAMES},
     }
 
+    for name, path in assets.items():
+        assert path.is_file(), f"production asset {name} is missing: {path}"
+
+    provenance = agreement_renderer_provenance(TEMPLATE_VERSION)
     for name, path in assets.items():
         assert provenance["assets"][name] == hashlib.sha256(
             path.read_bytes()
