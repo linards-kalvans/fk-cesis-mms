@@ -156,9 +156,11 @@ PRODUCTION_TEMPLATE_VERSION = "v1-2026-11"
 # Asset sources/licenses for this version:
 #   * ``v1_2026_11.html`` / ``v1_2026_11.css`` — in-repo, project-authored
 #     documents; the wording is club-approved and must not be edited in place.
-#   * ``DejaVuSans*.ttf`` — Debian ``fonts-dejavu-core`` (DejaVu Fonts license,
-#     a permissive Bitstream Vera derivative; license text ships with the distro
-#     package). Recorded here because no font file is vendored into the repo.
+#   * ``v1_2026_11_fonts/DejaVuSans*.ttf`` — Debian ``fonts-dejavu-core`` and ``fonts-dejavu-mono``
+#     2.37-8 (DejaVu Fonts license, a permissive Bitstream Vera derivative),
+#     vendored byte-for-byte so rendering never depends on host font packages.
+#     The upstream license and the package/source note ship alongside them in
+#     that directory.
 #   * ``fk-cesis-logo.png`` — club-owned logo in ``static/img/``.
 # Multi-version map restructuring is deferred until a second version exists.
 PRODUCTION_ASSET_DIGESTS: dict[str, str] = {
@@ -172,11 +174,12 @@ PRODUCTION_ASSET_DIGESTS: dict[str, str] = {
 
 _FONT_ASSETS = ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSansMono-Bold.ttf")
 _LOGO_ASSET = "fk-cesis-logo.png"
+_BUNDLED_FONTS_DIRNAME = "v1_2026_11_fonts"
 
 
 def _production_assets() -> dict[str, Path]:
     base = Path(settings.BASE_DIR)
-    fonts = Path("/usr/share/fonts/truetype/dejavu")
+    fonts = base / "apps/agreements/pdf_assets" / _BUNDLED_FONTS_DIRNAME
     return {
         "v1_2026_11.html": base / "templates/agreements/pdf/v1_2026_11.html",
         "v1_2026_11.css": base / "apps/agreements/pdf_assets/v1_2026_11.css",
