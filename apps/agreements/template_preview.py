@@ -38,6 +38,13 @@ LOCAL_BACKEND = "local"
 LEGACY_TEMPLATE_VERSION = "docuseal"
 _BACKENDS = frozenset({DOCUSEAL_BACKEND, LOCAL_BACKEND})
 _SIGNING_PATHS = frozenset({"electronic", "paper"})
+# Preview-only revision: bump when a local preview presentation change must not
+# be served from an older cache entry. It affects only the local cache key, not
+# the immutable production template identity or the rendered document contract.
+_LOCAL_PREVIEW_REVISION = "blank-underscore-v1"
+# Visible, PII-free placeholder for every blank preview field. Modest length so
+# each underscore run stays legible next to its label.
+_BLANK_FIELD_VALUE = "_" * 14
 _LEGACY_KEY_SETTINGS = (
     "AGREEMENT_PROVIDER_MODE",
     "DOCUSEAL_API_URL",
@@ -93,6 +100,8 @@ def _cache_identity(
     parts = [backend, signing_path, template_version]
     if backend == DOCUSEAL_BACKEND:
         parts.extend(str(getattr(settings, name, "")) for name in _LEGACY_KEY_SETTINGS)
+    elif backend == LOCAL_BACKEND:
+        parts.append(_LOCAL_PREVIEW_REVISION)
     return "|".join(parts)
 
 
@@ -180,9 +189,9 @@ def enqueue_template_preview(
 
 
 def _blank_snapshot(signing_path: str) -> dict:
-    """No personal data: every inserted value is empty for the parent preview."""
+    """No personal data: each field shows only a visible underscore run."""
     return {
-        "fields": {name: "" for name in FIELD_NAMES},
+        "fields": {name: _BLANK_FIELD_VALUE for name in FIELD_NAMES},
         "signing_path": signing_path,
     }
 
