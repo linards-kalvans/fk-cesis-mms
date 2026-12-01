@@ -19,6 +19,7 @@ from django.utils import timezone
 from apps.agreements.models import Agreement, AgreementLifecycleEvent
 from apps.core.audit import record_audit_event
 from apps.core.models import AuditEvent
+from apps.integrations import agreement_platform
 from apps.members.models import Member
 
 
@@ -282,6 +283,9 @@ def mark_agreement_sent(
             # A frozen electronic local path never silently degrades to paper.
             raise ValueError("guardian email required for electronic agreement")
     else:
+        # A DocuSeal-backed row cannot hand over while the provider is
+        # explicitly disabled: refuse before state, email, audit or queue.
+        agreement_platform.ensure_provider_enabled()
         if _legacy_new_session_blocked(agreement):
             raise ValueError("docuseal creation disabled")
         # Electronic requires a guardian email to send the signing request.
@@ -356,8 +360,12 @@ def mark_agreement_signed(
         _require_frozen_path_matches(agreement)
         if not agreement.signed_artifact:
             raise ValueError("signed artifact required")
-    elif _legacy_new_session_blocked(agreement):
-        raise ValueError("docuseal creation disabled")
+    else:
+        # Confirming a legacy signature mutates state and bills; refuse while
+        # the provider is explicitly disabled, before any effect.
+        agreement_platform.ensure_provider_enabled()
+        if _legacy_new_session_blocked(agreement):
+            raise ValueError("docuseal creation disabled")
     if agreement.billing_plan_id is None:
         raise ValueError("billing plan required")
     if not agreement.first_billing_month:
@@ -411,6 +419,11 @@ def void_agreement(
     Idempotent on void → void (early return, no UPDATE, no second email)."""
     if agreement.state == Agreement.State.VOID:
         return agreement
+    if agreement.external_id and not _is_local_agreement(agreement):
+        # A live DocuSeal submission must be archived. While the provider is
+        # explicitly disabled, refuse visibly before voiding instead of
+        # silently skipping the remote archive.
+        agreement_platform.ensure_provider_enabled()
     agreement.state = Agreement.State.VOID
     agreement.voided_at = timezone.now()
     agreement.void_reason = reason

@@ -18,6 +18,14 @@ def get_agreement_error_message(error_code: str) -> str:
     return _MESSAGES.get(error_code, _GENERIC)
 
 
+# Explicitly disabled provider mode: redacted, stable staff copy. Never the
+# raw refusal text and never a simulated success.
+AGREEMENT_PROVIDER_DISABLED_MESSAGE = (
+    "DocuSeal darbības ir izslēgtas. Līgumu sinhronizācija un sūtīšana "
+    "šobrīd nav pieejama."
+)
+
+
 # Local generation/lifecycle refusals are raised as stable, PII-free codes.
 _LOCAL_LIFECYCLE_MESSAGES: dict[str, str] = {
     "document_not_ready": "Lokālais līguma PDF vēl nav sagatavots.",

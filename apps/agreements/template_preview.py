@@ -101,6 +101,16 @@ def _key(backend: str, signing_path: str, template_version: str) -> str:
     return hashlib.sha256(identity.encode()).hexdigest()
 
 
+def legacy_provider_disabled(backend: str) -> bool:
+    """True when a legacy preview backend must not touch the provider.
+
+    Only the DocuSeal backend is affected: local blank previews keep working
+    under ``AGREEMENT_DOCUMENT_MODE=local`` while the provider is disabled.
+    Web and worker call this same selector.
+    """
+    return backend == DOCUSEAL_BACKEND and agreement_platform.provider_disabled()
+
+
 def browser_query() -> str:
     """Query string the parent surface may assert for the configured backend.
 
@@ -121,6 +131,10 @@ def get_preview(
     template_version: str | None = None,
 ) -> dict | None:
     version = validate_identity(backend, signing_path, template_version)
+    if legacy_provider_disabled(backend):
+        # Never serve a cached legacy preview in disabled mode: it would
+        # pretend the provider-backed preview is still current.
+        return None
     result: dict | None = _cache().get(_key(backend, signing_path, version))
     return result
 
@@ -131,6 +145,8 @@ def preview_failed(
     template_version: str | None = None,
 ) -> bool:
     version = validate_identity(backend, signing_path, template_version)
+    if legacy_provider_disabled(backend):
+        return False
     return bool(_cache().get(_key(backend, signing_path, version) + ":failed"))
 
 
@@ -142,6 +158,9 @@ def enqueue_template_preview(
     from django_q.tasks import async_task
 
     version = validate_identity(backend, signing_path, template_version)
+    if legacy_provider_disabled(backend):
+        # No remote refresh may be queued while the provider is disabled.
+        return
     cache = _cache()
     key = _key(backend, signing_path, version)
     # Best-effort coalescing only: duplicate jobs are safe, read-only, and
@@ -224,6 +243,10 @@ def refresh_template_preview(
     # cache write so the rejected job leaves no ready or failed entry.
     if backend != configured_backend():
         raise ValueError("backend_mode_mismatch")
+    if legacy_provider_disabled(backend):
+        # A worker queued before the switch must not fetch, render or publish
+        # a legacy preview after the provider is disabled.
+        return
     cache = _cache()
     key = _key(backend, signing_path, version)
     try:
