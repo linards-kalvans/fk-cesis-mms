@@ -24,6 +24,7 @@ from apps.integrations.agreement_platform import (
     DocumentResult,
     DocumentStream,
     SubmissionResult,
+    ensure_provider_enabled,
 )
 
 logger = logging.getLogger(__name__)
@@ -98,6 +99,9 @@ def _submission_url(api_url: str, payload: dict) -> str:
 
 
 def _request(method: str, url: str, api_key: str, **kwargs) -> requests.Response:
+    # Defense in depth: every outbound provider call passes through here, so
+    # the explicit fence cannot be bypassed by a future caller.
+    ensure_provider_enabled()
     headers = {"X-Auth-Token": api_key, **kwargs.pop("headers", {})}
     try:
         resp = requests.request(
@@ -126,6 +130,7 @@ def _request(method: str, url: str, api_key: str, **kwargs) -> requests.Response
 
 
 def create_submission(agreement, send_email: bool = True) -> SubmissionResult:
+    ensure_provider_enabled()
     api_url, api_key, template_int = _require_config()
     # Prefill as readonly fields, not a `values` map: readonly fields are
     # non-interactive, so the signer skips field-by-field re-confirmation and
@@ -164,6 +169,7 @@ def create_submission(agreement, send_email: bool = True) -> SubmissionResult:
 
 
 def sync_submission(external_id: str) -> SubmissionResult:
+    ensure_provider_enabled()
     api_url, api_key, _ = _require_config()
     resp = _request("GET", f"{api_url}/submissions/{external_id}", api_key)
     payload = resp.json()
@@ -175,6 +181,7 @@ def sync_submission(external_id: str) -> SubmissionResult:
 
 
 def archive_submission(external_id: str) -> None:
+    ensure_provider_enabled()
     api_url, api_key, _ = _require_config()
     _request("DELETE", f"{api_url}/submissions/{external_id}", api_key)
 
@@ -186,6 +193,7 @@ def _reject_redirect(response: requests.Response) -> None:
 
 
 def list_submission_documents(external_id: str) -> list[DocumentResult]:
+    ensure_provider_enabled()
     api_url, api_key, _ = _require_config()
     resp = _request(
         "GET",
@@ -247,6 +255,7 @@ def fetch_template_documents() -> list[bytes]:
     Fetch without the API key and without redirects to avoid credential leaks
     and arbitrary outbound requests. Bound the combined download to 20 MiB.
     """
+    ensure_provider_enabled()
     api_url, api_key, template_id = _require_config()
     response = _request(
         "GET", f"{api_url}/templates/{template_id}", api_key, allow_redirects=False
@@ -270,6 +279,9 @@ def fetch_template_documents() -> list[bytes]:
                 raise AgreementPlatformConfigError("missing template document URL")
             if _template_document_origin(url) not in allowed_origins:
                 raise AgreementPlatformConfigError("untrusted template document URL")
+            # This path bypasses ``_request`` (no API key is sent), so guard
+            # the sink itself as well as the public entry point.
+            ensure_provider_enabled()
             with requests.get(url, timeout=_TIMEOUT, stream=True, allow_redirects=False) as blob:
                 if blob.status_code != 200:
                     raise AgreementPlatformTransientError("template download unavailable")
@@ -306,6 +318,7 @@ def stream_submission_document(external_id: str) -> DocumentStream:
     No ``disposition`` argument here — the agreement-layer proxy applies
     ``inline`` vs. ``attachment`` after the stream lands in Django.
     """
+    ensure_provider_enabled()
     api_url, api_key, _ = _require_config()
     documents = list_submission_documents(external_id)
     selected = next(
@@ -351,6 +364,7 @@ def verify_webhook_signature(raw_body: bytes, signature_header: str) -> bool:
     hex HMAC-SHA256 of ``[timestamp].[raw_body]``. Requests older than the
     tolerance window are rejected to blunt replay attacks.
     """
+    ensure_provider_enabled()
     secret = getattr(settings, "DOCUSEAL_WEBHOOK_SECRET", "")
     if not secret or not signature_header:
         return False

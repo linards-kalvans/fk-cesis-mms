@@ -72,6 +72,18 @@ def agreement_template_preview(request: HttpRequest) -> HttpResponse:
             {"message": "Līguma priekšskatījuma identitāte nav derīga."},
             status=400,
         )
+    if template_preview.legacy_provider_disabled(backend):
+        # Disabled legacy preview has no future: never report "preparing" (202)
+        # or enqueue work the provider fence will refuse.
+        return JsonResponse(
+            {
+                "message": (
+                    "Līguma priekšskatījums pašlaik nav pieejams. "
+                    "Lūdzu, mēģiniet vēlāk."
+                )
+            },
+            status=503,
+        )
     preview = template_preview.get_preview(
         backend=backend,
         signing_path=signing_path,

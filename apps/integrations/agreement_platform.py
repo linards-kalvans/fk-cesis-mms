@@ -3,7 +3,8 @@
 Mirrors apps/integrations/ocr.py. The boundary owns the exception
 taxonomy; the real provider (apps/integrations/docuseal.py) imports and
 raises these. Mode is selected by settings.AGREEMENT_PROVIDER_MODE
-("stub" default, "docuseal" in production).
+("stub" default, "docuseal" in production, "disabled" is an explicit
+fail-closed refusal that never falls through to stub or transport).
 """
 
 from __future__ import annotations
@@ -12,6 +13,8 @@ from dataclasses import dataclass, field
 from typing import Iterator
 
 from django.conf import settings
+
+_DISABLED_MODE = "disabled"
 
 
 class AgreementPlatformError(Exception):
@@ -32,6 +35,34 @@ class AgreementPlatformNotFoundError(AgreementPlatformError):
 
 class AgreementPlatformTransientError(AgreementPlatformError):
     """5xx / timeout / connection error — retryable."""
+
+
+class AgreementPlatformDisabledError(AgreementPlatformError):
+    """Explicitly disabled provider mode — permanent, non-retryable refusal.
+
+    Raised before any transport, stub dispatch, queue write or lifecycle
+    mutation. Never map this to a retry: the operator disabled the provider
+    deliberately.
+    """
+
+
+def _mode() -> str:
+    return getattr(settings, "AGREEMENT_PROVIDER_MODE", "stub")
+
+
+def provider_disabled() -> bool:
+    """True only for the explicit ``disabled`` provider mode."""
+    return _mode() == _DISABLED_MODE
+
+
+def ensure_provider_enabled() -> None:
+    """Fail closed before provider work when the explicit mode is disabled.
+
+    Public so workers, lifecycle services, previews and the concrete provider
+    share one refusal instead of re-implementing the mode check.
+    """
+    if provider_disabled():
+        raise AgreementPlatformDisabledError("agreement provider is disabled")
 
 
 @dataclass(frozen=True)
@@ -113,7 +144,8 @@ def _stub_stream(external_id: str) -> DocumentStream:
 
 def fetch_template_documents() -> list[bytes]:
     """Return blank template PDFs, without creating agreements/submissions."""
-    mode = getattr(settings, "AGREEMENT_PROVIDER_MODE", "stub")
+    ensure_provider_enabled()
+    mode = _mode()
     if mode == "stub":
         import pymupdf
 
@@ -129,11 +161,10 @@ def fetch_template_documents() -> list[bytes]:
     raise AgreementPlatformConfigError("unknown agreement provider mode")
 
 
-def _mode() -> str:
-    return getattr(settings, "AGREEMENT_PROVIDER_MODE", "stub")
-
-
 def create_submission(agreement, send_email: bool = True) -> SubmissionResult:
+    # Disabled mode is checked before every other branch: no stub, transport,
+    # queue or legacy cutoff may produce simulated success.
+    ensure_provider_enabled()
     # Durable backend boundary: local rows never enter a provider pipeline,
     # and the cutoff stops new DocuSeal sessions at the last possible boundary.
     if getattr(agreement, "document_backend", "docuseal") != "docuseal":
@@ -153,6 +184,7 @@ def create_submission(agreement, send_email: bool = True) -> SubmissionResult:
 
 
 def sync_submission(external_id: str) -> SubmissionResult:
+    ensure_provider_enabled()
     mode = _mode()
     if mode == "stub":
         return _stub_sync(external_id)
@@ -164,6 +196,7 @@ def sync_submission(external_id: str) -> SubmissionResult:
 
 
 def archive_submission(external_id: str) -> None:
+    ensure_provider_enabled()
     mode = _mode()
     if mode == "stub":
         return None
@@ -176,15 +209,24 @@ def archive_submission(external_id: str) -> None:
 
 
 def verify_webhook_signature(raw_body: bytes, signature_header: str) -> bool:
+    # Disabled mode must not accept an event: returning False makes the
+    # endpoint refuse with 403 before any lookup or lifecycle mutation.
+    if provider_disabled():
+        return False
     mode = _mode()
     if mode == "stub":
         return True
+    if mode != "docuseal":
+        # An unsupported mode must not accidentally inherit the concrete
+        # DocuSeal verifier. Refuse the event (403) instead.
+        return False
     from apps.integrations import docuseal
 
     return docuseal.verify_webhook_signature(raw_body, signature_header)
 
 
 def list_submission_documents(external_id: str) -> list[DocumentResult]:
+    ensure_provider_enabled()
     mode = _mode()
     if mode == "stub":
         return _stub_documents(external_id)
@@ -204,6 +246,7 @@ def stream_submission_document(external_id: str) -> DocumentStream:
     ``stream=True``. Disposition is intentionally not a parameter — the
     agreement-layer proxy applies it on top of the stream.
     """
+    ensure_provider_enabled()
     mode = _mode()
     if mode == "stub":
         return _stub_stream(external_id)
