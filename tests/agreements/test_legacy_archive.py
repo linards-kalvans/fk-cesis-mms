@@ -75,6 +75,25 @@ _SUMMARY_KEYS = {
 _body = b"%PDF-1.7\nlegacy artifact body\n"
 
 
+def _same_length_valid_pdfs() -> tuple[bytes, bytes]:
+    """Two different working PDFs with identical byte length."""
+    import pymupdf
+
+    def build(label: str) -> bytes:
+        document = pymupdf.open()
+        page = document.new_page()
+        page.insert_text((20, 100), label)
+        data = bytes(document.tobytes())
+        document.close()
+        return data
+
+    first = build("A" * 10)
+    second = build("B" * 10)
+    assert len(first) == len(second)
+    assert first != second
+    return first, second
+
+
 def _legacy_module():
     from apps.agreements import legacy_archive
 
@@ -1218,6 +1237,42 @@ def test_open_verified_fails_closed_for_corrupt_bytes(agreement_member):
 
     with pytest.raises(module.LegacyArchiveError) as exc:
         module.open_verified_legacy_artifact(artifact)
+    assert exc.value.code == "artifact_corrupt"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_read_verified_pdf_detects_in_place_change_between_reads(
+    agreement_member, monkeypatch
+):
+    """The returned bytes must still match the recorded length and hash.
+
+    ``open_verified_legacy_artifact`` rewinds the same filesystem handle it
+    verified, so an in-place rewrite of that inode between the two reads can
+    otherwise hand the caller unverified bytes of the same length.
+    """
+    module = _legacy_module()
+    original, replacement = _same_length_valid_pdfs()
+    agreement = _make_agreement(agreement_member)
+    result = module.import_legacy_artifact(
+        _capture(module, body=original), agreement_id=agreement.pk, dry_run=False
+    )
+    artifact = module.LegacyAgreementArtifact.objects.get(pk=result.artifact_id)
+
+    real_open = module.open_verified_legacy_artifact
+
+    def open_then_rewrite_in_place(target):
+        handle = real_open(target)
+        # Same inode, same length, different valid PDF.
+        with open(target.file.path, "wb") as replacement_handle:
+            replacement_handle.write(replacement)
+        return handle
+
+    monkeypatch.setattr(
+        module, "open_verified_legacy_artifact", open_then_rewrite_in_place
+    )
+
+    with pytest.raises(module.LegacyArchiveError) as exc:
+        module.read_verified_pdf_artifact(artifact)
     assert exc.value.code == "artifact_corrupt"
 
 

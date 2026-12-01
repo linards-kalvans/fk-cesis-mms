@@ -33,6 +33,7 @@ from django.utils import timezone
 from apps.agreements.models import (
     MAX_LEGACY_ARTIFACT_BYTES,
     Agreement,
+    AgreementPDFShadow,
     LegacyAgreementArchive,
     LegacyAgreementArtifact,
     LegacyArtifactKind,
@@ -82,6 +83,13 @@ _KIND_BASIS = {
     "unsigned": "provider_attested_unsigned",
     "evidence": "provider_attested_evidence",
     "unknown": "unknown",
+}
+
+# ``unsigned`` accepts the generic provider-attested basis as well as the
+# stricter original-primary basis. No other kind may claim the latter.
+_UNSIGNED_BASES = {
+    LegacyClassificationBasis.PROVIDER_ATTESTED_UNSIGNED,
+    LegacyClassificationBasis.ATTESTED_PRIMARY_UNSIGNED,
 }
 
 
@@ -450,6 +458,153 @@ def open_verified_legacy_artifact(
     return cast(BinaryIO, handle)
 
 
+# States that prove the agreement was signed at some point. A void row is
+# deliberately NOT in this set: void alone says nothing about prior signing,
+# so it is resolved separately from the explicit ``signed_at`` timestamp.
+_SIGNED_STATES = {
+    Agreement.State.SIGNED,
+    Agreement.State.SUPERSEDED,
+    Agreement.State.DISCONTINUED,
+}
+_UNSIGNED_STATES = {Agreement.State.GENERATED, Agreement.State.SENT}
+
+
+def configured_source_namespace() -> str:
+    """The single deployment namespace accepted for archive identity."""
+    return _configured_source_namespace()
+
+
+def is_legacy_agreement(agreement: Agreement) -> bool:
+    """True only for a DocuSeal-backed row with the durable provider marker."""
+    return bool(
+        agreement.document_backend == Agreement.DocumentBackend.DOCUSEAL
+        and agreement.external_provider == DOCUSEAL_PROVIDER_MARKER
+    )
+
+
+def resolve_staff_pdf_artifact(
+    agreement: Agreement,
+) -> LegacyAgreementArtifact:
+    """Select the one verified artifact a staff PDF read may serve offline.
+
+    * signed / superseded / discontinued -> the provider-attested signed PDF;
+    * generated / sent -> the independently attested ORIGINAL unsigned PDF;
+    * void -> the signed PDF only when ``signed_at`` proves prior signing,
+      otherwise unavailable (never downgraded to the unsigned original);
+    * everything else, or zero/multiple candidates -> unavailable.
+
+    The archive must be explicitly linked to this agreement and match the
+    configured source namespace and the agreement's own submission id.
+    """
+    if not is_legacy_agreement(agreement) or not agreement.external_id:
+        raise LegacyArchiveError("artifact_unavailable")
+    if agreement.state in _SIGNED_STATES:
+        kind = str(LegacyArtifactKind.SIGNED)
+        basis = str(LegacyClassificationBasis.PROVIDER_ATTESTED_SIGNED)
+    elif agreement.state in _UNSIGNED_STATES:
+        kind = str(LegacyArtifactKind.UNSIGNED)
+        basis = str(LegacyClassificationBasis.ATTESTED_PRIMARY_UNSIGNED)
+    elif agreement.state == Agreement.State.VOID:
+        if agreement.signed_at is None:
+            raise LegacyArchiveError("artifact_unavailable")
+        kind = str(LegacyArtifactKind.SIGNED)
+        basis = str(LegacyClassificationBasis.PROVIDER_ATTESTED_SIGNED)
+    else:
+        raise LegacyArchiveError("artifact_unavailable")
+    return _resolve_exactly_one(
+        agreement, agreement.external_id, kind=kind, basis=basis
+    )
+
+
+def resolve_shadow_pdf_artifact(
+    shadow: AgreementPDFShadow,
+) -> LegacyAgreementArtifact:
+    """Select the confirmed unsigned original for one shadow submission.
+
+    Identity is the shadow's saved submission id (not the agreement's current
+    provider id) plus the explicit agreement link and configured namespace.
+    A signed artifact is never an eligible substitute.
+    """
+    agreement = shadow.agreement
+    if not is_legacy_agreement(agreement) or not shadow.primary_external_id:
+        raise LegacyArchiveError("artifact_unavailable")
+    return _resolve_exactly_one(
+        agreement,
+        shadow.primary_external_id,
+        kind=str(LegacyArtifactKind.UNSIGNED),
+        basis=str(LegacyClassificationBasis.ATTESTED_PRIMARY_UNSIGNED),
+    )
+
+
+def _resolve_exactly_one(
+    agreement: Agreement,
+    submission_id: str,
+    *,
+    kind: str,
+    basis: str,
+) -> LegacyAgreementArtifact:
+    artifacts = list(
+        LegacyAgreementArtifact.objects.filter(
+            archive__agreement_id=agreement.pk,
+            archive__source_namespace=configured_source_namespace(),
+            archive__source_submission_id=submission_id,
+            kind=kind,
+            classification_basis=basis,
+        ).order_by("pk")[:2]
+    )
+    if len(artifacts) != 1:
+        raise LegacyArchiveError("artifact_unavailable")
+    return cast(LegacyAgreementArtifact, artifacts[0])
+
+
+def read_verified_pdf_artifact(
+    artifact: LegacyAgreementArtifact,
+) -> bytes:
+    """Return the verified bytes of one bounded, functioning PDF artifact.
+
+    Hash/size come from the existing archive verification; the PDF itself is
+    then opened with the bundled PyMuPDF dependency so a bare ``%PDF-`` header
+    cannot pass as a working document. Bytes are never rewritten.
+
+    ``open_verified_legacy_artifact`` rewinds the same handle it verified, so
+    an in-place change between the two reads could otherwise return unverified
+    bytes. The exact bytes handed to the caller are therefore re-checked against
+    the recorded length and SHA-256 before the PDF is parsed.
+    """
+    expected_size = int(artifact.size_bytes or 0)
+    expected_sha256 = str(artifact.sha256 or "")
+    stream = open_verified_legacy_artifact(artifact)
+    try:
+        data = stream.read(MAX_LEGACY_ARTIFACT_BYTES + 1)
+    except Exception:
+        raise LegacyArchiveError("artifact_unavailable") from None
+    finally:
+        stream.close()
+    if (
+        len(data) != expected_size
+        or len(data) > MAX_LEGACY_ARTIFACT_BYTES
+        or hashlib.sha256(data).hexdigest() != expected_sha256
+    ):
+        raise LegacyArchiveError("artifact_corrupt")
+    if not _is_valid_pdf(data):
+        raise LegacyArchiveError("artifact_invalid")
+    return data
+
+
+def _is_valid_pdf(data: bytes) -> bool:
+    if not data:
+        return False
+    try:
+        import pymupdf
+    except Exception:
+        return False
+    try:
+        with pymupdf.open(stream=data, filetype="pdf") as document:
+            return bool(document.page_count > 0)
+    except Exception:
+        return False
+
+
 def _configured_source_namespace() -> str:
     return str(
         getattr(
@@ -507,7 +662,10 @@ def _validation_error(capture: LegacyArtifactCapture) -> str | None:
         return INVALID_CAPTURE
     if capture.classification_basis not in LegacyClassificationBasis.values:
         return INVALID_CLASSIFICATION
-    if _KIND_BASIS[capture.kind] != capture.classification_basis:
+    if capture.kind == "unsigned":
+        if capture.classification_basis not in _UNSIGNED_BASES:
+            return INVALID_CLASSIFICATION
+    elif _KIND_BASIS[capture.kind] != capture.classification_basis:
         return INVALID_CLASSIFICATION
     if not hasattr(capture.source, "read"):
         return INVALID_CAPTURE
