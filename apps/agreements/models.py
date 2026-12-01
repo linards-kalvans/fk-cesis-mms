@@ -36,6 +36,14 @@ class LegacyClassificationBasis(models.TextChoices):
         "provider_attested_unsigned",
         "Pakalpojuma sniedzēja apliecināts neparakstīts",
     )
+    # Independently attested ORIGINAL primary PDF, not a generic unsigned
+    # artifact. Only valid for ``kind="unsigned"``. Offline staff/shadow
+    # reads require this exact basis so a stray unsigned capture can never
+    # be substituted for the confirmed original.
+    ATTESTED_PRIMARY_UNSIGNED = (
+        "attested_primary_unsigned",
+        "Apliecināts oriģinālais neparakstītais primārais fails",
+    )
     PROVIDER_ATTESTED_EVIDENCE = (
         "provider_attested_evidence",
         "Pakalpojuma sniedzēja apliecināts pierādījums",

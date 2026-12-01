@@ -23,7 +23,10 @@ from apps.agreements.document_proxy import (
     audit_local_document_access,
     build_agreement_document_response,
 )
-from apps.agreements.messages import get_local_lifecycle_message
+from apps.agreements.messages import (
+    AGREEMENT_PROVIDER_DISABLED_MESSAGE,
+    get_local_lifecycle_message,
+)
 from apps.agreements.signed_artifact_proxy import build_signed_artifact_response
 from apps.agreements.services import (
     get_current_agreement,
@@ -358,7 +361,7 @@ class GuardianAdmin(admin.ModelAdmin):
             # external_id from a failed legacy attempt.
             try:
                 response = build_agreement_document_response(
-                    agreement, disposition=disposition
+                    agreement, disposition=disposition, request=request
                 )
             except Http404:
                 raise
@@ -384,7 +387,7 @@ class GuardianAdmin(admin.ModelAdmin):
             return self._family_hub_redirect(guardian.pk, return_anchor=return_anchor)
         try:
             return build_agreement_document_response(
-                agreement, disposition=disposition
+                agreement, disposition=disposition, request=request
             )
         except Http404:
             raise
@@ -562,6 +565,13 @@ class GuardianAdmin(admin.ModelAdmin):
         )
         try:
             mark_agreement_sent(agreement, request.user)
+        except agreement_platform.AgreementPlatformDisabledError:
+            self.message_user(
+                request,
+                AGREEMENT_PROVIDER_DISABLED_MESSAGE,
+                level=messages.ERROR,
+            )
+            return
         except ValueError as exc:
             raw = str(exc)
             local_message = get_local_lifecycle_message(raw)
@@ -581,6 +591,13 @@ class GuardianAdmin(admin.ModelAdmin):
         )
         try:
             mark_agreement_signed(agreement, request.user)
+        except agreement_platform.AgreementPlatformDisabledError:
+            self.message_user(
+                request,
+                AGREEMENT_PROVIDER_DISABLED_MESSAGE,
+                level=messages.ERROR,
+            )
+            return
         except ValueError as exc:
             raw = str(exc)
             local_message = get_local_lifecycle_message(raw)
@@ -736,10 +753,20 @@ class GuardianAdmin(admin.ModelAdmin):
                 level=messages.ERROR,
             )
             return
-        enqueue_create_agreement_submission(
-            agreement.id,
-            send_email=agreement.signing_path == Agreement.SigningPath.ELECTRONIC,
-        )
+        try:
+            enqueue_create_agreement_submission(
+                agreement.id,
+                send_email=(
+                    agreement.signing_path == Agreement.SigningPath.ELECTRONIC
+                ),
+            )
+        except agreement_platform.AgreementPlatformDisabledError:
+            self.message_user(
+                request,
+                AGREEMENT_PROVIDER_DISABLED_MESSAGE,
+                level=messages.ERROR,
+            )
+            return
         self.message_user(request, "DocuSeal izsūtīšana ielikta rindā.")
 
     def _family_hub_handle_sync_docuseal(self, request, guardian):
@@ -753,7 +780,15 @@ class GuardianAdmin(admin.ModelAdmin):
                 level=messages.ERROR,
             )
             return
-        enqueue_sync_agreement_submission(agreement.id)
+        try:
+            enqueue_sync_agreement_submission(agreement.id)
+        except agreement_platform.AgreementPlatformDisabledError:
+            self.message_user(
+                request,
+                AGREEMENT_PROVIDER_DISABLED_MESSAGE,
+                level=messages.ERROR,
+            )
+            return
         self.message_user(request, "DocuSeal statusa pārbaude ielikta rindā.")
 
     def _family_hub_handle_void_agreement(self, request, guardian):
@@ -761,7 +796,15 @@ class GuardianAdmin(admin.ModelAdmin):
             guardian, request.POST.get("agreement_id", "")
         )
         reason = request.POST.get("void_reason", "").strip()
-        void_agreement(agreement, request.user, reason)
+        try:
+            void_agreement(agreement, request.user, reason)
+        except agreement_platform.AgreementPlatformDisabledError:
+            self.message_user(
+                request,
+                AGREEMENT_PROVIDER_DISABLED_MESSAGE,
+                level=messages.ERROR,
+            )
+            return
         self.message_user(request, "Līgums atcelts.")
 
     def _family_hub_handle_regenerate_agreement(self, request, guardian):

@@ -192,6 +192,9 @@ TINY_IDP_API_KEY = os.environ.get("TINY_IDP_API_KEY", "")
 OCR_ENCRYPTION_KEY = os.environ.get("OCR_ENCRYPTION_KEY", "")
 
 # Agreement-platform integration (P5 Slice D — DocuSeal self-hosted).
+# Modes: "stub" (default), "docuseal" (live provider), "disabled" (explicit
+# fail-closed offline mode — no provider calls, queued provider work or
+# lifecycle mutation; staff PDF reads use the verified offline archive only).
 AGREEMENT_PROVIDER_MODE = os.environ.get("AGREEMENT_PROVIDER_MODE") or "stub"
 # Durable route for NEW agreements only: "docuseal" (legacy) or "local".
 # Existing rows keep the backend they were created with. An unsupported value
@@ -208,6 +211,12 @@ AGREEMENT_PDF_SHADOW_ENABLED = os.environ.get("AGREEMENT_PDF_SHADOW_ENABLED", "f
 # "docuseal" unless one deployment needs a distinct opaque namespace.
 LEGACY_ARCHIVE_SOURCE_NAMESPACE = (
     os.environ.get("LEGACY_ARCHIVE_SOURCE_NAMESPACE") or "docuseal"
+)
+# Non-secret fingerprint of the DocuSeal API base stored with legacy shadow
+# rows. Required in "disabled" mode for offline shadow comparison; leave empty
+# to refuse every offline comparison. Never stores credentials or the raw URL.
+LEGACY_ARCHIVE_SHADOW_API_BASE_FINGERPRINT = (
+    os.environ.get("LEGACY_ARCHIVE_SHADOW_API_BASE_FINGERPRINT") or ""
 )
 DOCUSEAL_API_URL = os.environ.get("DOCUSEAL_API_URL", "")
 DOCUSEAL_API_KEY = os.environ.get("DOCUSEAL_API_KEY", "")

@@ -5,11 +5,25 @@ import logging
 from django.conf import settings
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied
-from django.http import FileResponse, Http404, HttpResponseNotAllowed, StreamingHttpResponse
+from django.http import (
+    FileResponse,
+    Http404,
+    HttpResponse,
+    HttpResponseNotAllowed,
+    StreamingHttpResponse,
+)
 from django.http.response import content_disposition_header
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import path, reverse
 
+from apps.agreements.legacy_archive import (
+    DOCUSEAL_PROVIDER_MARKER,
+    LegacyArchiveError,
+    is_legacy_agreement,
+    read_verified_pdf_artifact,
+    resolve_shadow_pdf_artifact,
+)
+from apps.agreements.messages import AGREEMENT_PROVIDER_DISABLED_MESSAGE
 from apps.agreements.models import AgreementPDFShadow
 from apps.agreements.shadow import primary_identity_matches, retry_pdf_shadow
 from apps.core.audit import record_audit_event
@@ -17,6 +31,8 @@ from apps.core.models import AuditEvent
 from apps.integrations import agreement_platform
 
 logger = logging.getLogger(__name__)
+
+_ARCHIVE_VIEW_PERMISSION = "agreements.view_legacyagreementartifact"
 
 
 @admin.register(AgreementPDFShadow)
@@ -70,6 +86,56 @@ class AgreementPDFShadowAdmin(admin.ModelAdmin):
         })
         return super().change_view(request, object_id, form_url, context)
 
+    def _audit_read(self, row, request, disposition, source):
+        return record_audit_event(
+            action=str(
+                AuditEvent.Action.DOCUMENT_DOWNLOADED
+                if disposition == "attachment"
+                else AuditEvent.Action.DOCUMENT_PREVIEWED
+            ),
+            request=request,
+            target=row,
+            metadata={"source": source, "comparison_only": True},
+        )
+
+    def _offline_primary_bytes(self, request, row):
+        """Resolve the confirmed unsigned original for a disabled provider.
+
+        Requires the archive view permission plus an exact, explicit match:
+        linked legacy agreement, the shadow's own submission id, the configured
+        source namespace and the stored non-secret provider fingerprint equal
+        to the configured offline fingerprint. A signed artifact is never a
+        substitute.
+        """
+        if not request.user.has_perm(_ARCHIVE_VIEW_PERMISSION):
+            raise PermissionDenied
+        provenance = row.provenance if isinstance(row.provenance, dict) else {}
+        identity = provenance.get("primary_provider_identity")
+        configured = (
+            getattr(settings, "LEGACY_ARCHIVE_SHADOW_API_BASE_FINGERPRINT", "")
+            or ""
+        )
+        stored = (
+            identity.get("api_base_fingerprint")
+            if isinstance(identity, dict)
+            else None
+        )
+        if (
+            not is_legacy_agreement(row.agreement)
+            or provenance.get("primary_provider") != DOCUSEAL_PROVIDER_MARKER
+            or not isinstance(identity, dict)
+            or identity.get("mode") != DOCUSEAL_PROVIDER_MARKER
+            or not isinstance(stored, str)
+            or not configured
+            or stored != configured
+        ):
+            raise Http404
+        try:
+            artifact = resolve_shadow_pdf_artifact(row)
+            return read_verified_pdf_artifact(artifact)
+        except LegacyArchiveError:
+            raise Http404 from None
+
     def pdf_view(self, request, object_id, source):
         if request.method not in {"GET", "HEAD"}:
             return HttpResponseNotAllowed(["GET", "HEAD"])
@@ -81,12 +147,22 @@ class AgreementPDFShadowAdmin(admin.ModelAdmin):
         if source == "local":
             if row.status != "ready" or not row.file:
                 raise Http404
+            if self._audit_read(row, request, disposition, source) is None:
+                return HttpResponse(status=500)
             try:
                 row.file.open("rb")
             except OSError:
                 raise Http404
             response = FileResponse(row.file, content_type="application/pdf",
                                     as_attachment=disposition == "attachment", filename=filename)
+        elif agreement_platform.provider_disabled():
+            data = self._offline_primary_bytes(request, row)
+            if self._audit_read(row, request, disposition, source) is None:
+                return HttpResponse(status=500)
+            response = StreamingHttpResponse(iter((data,)), content_type="application/pdf")
+            response["Content-Disposition"] = content_disposition_header(
+                disposition == "attachment", filename
+            )
         else:
             if not primary_identity_matches(row.provenance):
                 raise Http404
@@ -95,6 +171,8 @@ class AgreementPDFShadowAdmin(admin.ModelAdmin):
             except Exception:
                 logger.warning("Primary agreement comparison document unavailable")
                 raise Http404
+            if self._audit_read(row, request, disposition, source) is None:
+                return HttpResponse(status=500)
             response = StreamingHttpResponse(stream.chunks, content_type="application/pdf")
             response["Content-Disposition"] = content_disposition_header(disposition == "attachment", filename)
         if disposition == "inline":
@@ -103,11 +181,6 @@ class AgreementPDFShadowAdmin(admin.ModelAdmin):
             response["X-Frame-Options"] = "SAMEORIGIN"
         response["Cache-Control"] = "private, no-store, max-age=0"
         response["X-Content-Type-Options"] = "nosniff"
-        record_audit_event(
-            action=str(AuditEvent.Action.DOCUMENT_DOWNLOADED if disposition == "attachment"
-                       else AuditEvent.Action.DOCUMENT_PREVIEWED),
-            request=request, target=row, metadata={"source": source, "comparison_only": True},
-        )
         return response
 
     def retry_view(self, request, object_id):
@@ -116,6 +189,8 @@ class AgreementPDFShadowAdmin(admin.ModelAdmin):
         row = self._row(request, object_id)
         try:
             retry_pdf_shadow(row, request.user)
+        except agreement_platform.AgreementPlatformDisabledError:
+            messages.error(request, AGREEMENT_PROVIDER_DISABLED_MESSAGE)
         except ValueError:
             messages.error(request, "Salīdzinājumu pašlaik nevar atkārtot. Pārbaudiet statusu un iestatījumus.")
         else:

@@ -20,7 +20,10 @@ from apps.agreements.document_proxy import (
     audit_local_document_access,
     build_agreement_document_response,
 )
-from apps.agreements.messages import get_local_lifecycle_message
+from apps.agreements.messages import (
+    AGREEMENT_PROVIDER_DISABLED_MESSAGE,
+    get_local_lifecycle_message,
+)
 from apps.agreements.models import Agreement
 from apps.agreements.signed_artifact_proxy import build_signed_artifact_response
 from apps.integrations import agreement_platform
@@ -287,7 +290,7 @@ class RegistrationApplicationAdmin(admin.ModelAdmin):
             # not route a local PDF through DocuSeal.
             try:
                 response = build_agreement_document_response(
-                    agreement, disposition=disposition
+                    agreement, disposition=disposition, request=request
                 )
             except Http404:
                 raise
@@ -311,7 +314,7 @@ class RegistrationApplicationAdmin(admin.ModelAdmin):
             return self._after_review_redirect(request, object_id)
         try:
             return build_agreement_document_response(
-                agreement, disposition=disposition
+                agreement, disposition=disposition, request=request
             )
         except Http404:
             raise
@@ -522,6 +525,13 @@ class RegistrationApplicationAdmin(admin.ModelAdmin):
                 return self._after_review_redirect(request, object_id)
             try:
                 mark_agreement_sent(agreement, request.user)
+            except agreement_platform.AgreementPlatformDisabledError:
+                self.message_user(
+                    request,
+                    AGREEMENT_PROVIDER_DISABLED_MESSAGE,
+                    level=messages.ERROR,
+                )
+                return self._after_review_redirect(request, object_id)
             except ValueError as exc:
                 self.message_user(
                     request,
@@ -539,6 +549,13 @@ class RegistrationApplicationAdmin(admin.ModelAdmin):
                 return self._after_review_redirect(request, object_id)
             try:
                 mark_agreement_signed(agreement, request.user)
+            except agreement_platform.AgreementPlatformDisabledError:
+                self.message_user(
+                    request,
+                    AGREEMENT_PROVIDER_DISABLED_MESSAGE,
+                    level=messages.ERROR,
+                )
+                return self._after_review_redirect(request, object_id)
             except ValueError as exc:
                 raw = str(exc)
                 local_message = get_local_lifecycle_message(raw)
@@ -638,7 +655,15 @@ class RegistrationApplicationAdmin(admin.ModelAdmin):
                 )
                 return self._after_review_redirect(request, object_id)
             reason = request.POST.get("void_reason", "").strip()
-            void_agreement(agreement, request.user, reason)
+            try:
+                void_agreement(agreement, request.user, reason)
+            except agreement_platform.AgreementPlatformDisabledError:
+                self.message_user(
+                    request,
+                    AGREEMENT_PROVIDER_DISABLED_MESSAGE,
+                    level=messages.ERROR,
+                )
+                return self._after_review_redirect(request, object_id)
             return self._after_review_redirect(request, object_id)
 
         elif action == "regenerate_agreement":
@@ -688,12 +713,20 @@ class RegistrationApplicationAdmin(admin.ModelAdmin):
                     level=messages.ERROR,
                 )
                 return self._change_redirect(object_id)
-            enqueue_create_agreement_submission(
-                agreement.id,
-                send_email=(
-                    agreement.signing_path == Agreement.SigningPath.ELECTRONIC
-                ),
-            )
+            try:
+                enqueue_create_agreement_submission(
+                    agreement.id,
+                    send_email=(
+                        agreement.signing_path == Agreement.SigningPath.ELECTRONIC
+                    ),
+                )
+            except agreement_platform.AgreementPlatformDisabledError:
+                self.message_user(
+                    request,
+                    AGREEMENT_PROVIDER_DISABLED_MESSAGE,
+                    level=messages.ERROR,
+                )
+                return self._change_redirect(object_id)
             return self._change_redirect(object_id)
 
         elif action == "sync_docuseal":
@@ -711,7 +744,15 @@ class RegistrationApplicationAdmin(admin.ModelAdmin):
                     level=messages.ERROR,
                 )
                 return self._change_redirect(object_id)
-            enqueue_sync_agreement_submission(agreement.id)
+            try:
+                enqueue_sync_agreement_submission(agreement.id)
+            except agreement_platform.AgreementPlatformDisabledError:
+                self.message_user(
+                    request,
+                    AGREEMENT_PROVIDER_DISABLED_MESSAGE,
+                    level=messages.ERROR,
+                )
+                return self._change_redirect(object_id)
             return self._change_redirect(object_id)
 
         elif action == "minor_amendment":

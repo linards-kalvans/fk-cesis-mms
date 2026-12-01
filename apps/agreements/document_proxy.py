@@ -28,17 +28,24 @@ integration boundary stays disposition-agnostic.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, cast
 
+from django.core.exceptions import PermissionDenied
 from django.http import Http404, StreamingHttpResponse
 from django.http.response import content_disposition_header
 from django.utils.text import slugify
 
+from apps.agreements.legacy_archive import (
+    LegacyArchiveError,
+    read_verified_pdf_artifact,
+    resolve_staff_pdf_artifact,
+)
 from apps.agreements.models import Agreement
 from apps.integrations import agreement_platform
 
 _FALLBACK_FILENAME = "līgums.pdf"
 _FALLBACK_CONTENT_TYPE = "application/pdf"
+_ARCHIVE_VIEW_PERMISSION = "agreements.view_legacyagreementartifact"
 
 def download_filename(agreement: Agreement) -> str:
     """``<member-name>-<sign-type>-<number>.pdf`` for one agreement.
@@ -133,10 +140,90 @@ def _build_local_document_response(
     return response
 
 
+def audit_legacy_document_access(
+    agreement: Agreement, *, request, disposition: str
+) -> object | None:
+    """Record one redacted staff read of an offline archive PDF.
+
+    Mirrors the local audit split (inline = preview, attachment = download).
+    Only the backend and disposition are stored — never the source namespace,
+    submission/artifact ids, filename, personal data or document contents.
+    Returns the audit row (or ``None``); callers must refuse bytes on ``None``.
+    """
+    from apps.core.audit import record_audit_event
+    from apps.core.models import AuditEvent
+
+    action = (
+        AuditEvent.Action.DOCUMENT_PREVIEWED
+        if disposition == "inline"
+        else AuditEvent.Action.DOCUMENT_DOWNLOADED
+    )
+    return cast(
+        "object | None",
+        record_audit_event(
+            action=str(action),
+            request=request,
+            target=agreement,
+            metadata={
+                "document_backend": "legacy_archive",
+                "disposition": disposition,
+            },
+        ),
+    )
+
+
+def _build_legacy_archive_document_response(
+    agreement: Agreement,
+    *,
+    disposition: _Disposition,
+    request,
+) -> StreamingHttpResponse:
+    """Serve the verified offline archive PDF for one legacy agreement.
+
+    Only available in the explicit ``disabled`` provider mode. Requires the
+    archive view permission in addition to the caller's staff permission, and
+    fails closed (404) when the exact artifact is missing, ambiguous, not a
+    working PDF or the identity does not match. No provider call is made.
+    """
+    user = getattr(request, "user", None) if request is not None else None
+    if (
+        user is None
+        or not getattr(user, "is_authenticated", False)
+        or not getattr(user, "is_staff", False)
+        or not user.has_perm(_ARCHIVE_VIEW_PERMISSION)
+    ):
+        raise PermissionDenied
+    try:
+        artifact = resolve_staff_pdf_artifact(agreement)
+        data = read_verified_pdf_artifact(artifact)
+    except LegacyArchiveError:
+        raise Http404 from None
+
+    # A failed audit refuses the bytes instead of streaming an unrecorded read.
+    if audit_legacy_document_access(
+        agreement, request=request, disposition=disposition
+    ) is None:
+        raise RuntimeError("audit_unavailable")
+
+    response = StreamingHttpResponse(
+        iter((data,)), content_type=_FALLBACK_CONTENT_TYPE
+    )
+    response["Content-Disposition"] = content_disposition_header(
+        disposition == "attachment", download_filename(agreement)
+    )
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    response["X-Frame-Options"] = (
+        "SAMEORIGIN" if disposition == "inline" else "DENY"
+    )
+    return response
+
+
 def build_agreement_document_response(
     agreement: Agreement,
     *,
     disposition: _Disposition,
+    request=None,
 ) -> StreamingHttpResponse:
     """Return a streaming response for the agreement's document.
 
@@ -148,6 +235,11 @@ def build_agreement_document_response(
     corrupt bytes. Legacy ``docuseal`` rows keep the provider stream as their
     single source of bytes; a stray local ``external_id`` never reaches the
     provider because routing is decided by ``document_backend``.
+
+    In the explicit ``disabled`` provider mode a legacy row is instead served
+    from its verified offline archive: one exact, confirmed artifact selected
+    by agreement link + configured namespace + submission id, with an
+    audited, no-store PDF response. The online routing is unchanged.
 
     The fallback filename ``līgums.pdf`` is the only place where the
     Latvian diacritic lives outside the database, so the
@@ -166,6 +258,11 @@ def build_agreement_document_response(
     if agreement.document_backend == Agreement.DocumentBackend.LOCAL:
         return _build_local_document_response(
             agreement, disposition=disposition
+        )
+
+    if agreement_platform.provider_disabled():
+        return _build_legacy_archive_document_response(
+            agreement, disposition=disposition, request=request
         )
 
     stream = agreement_platform.stream_submission_document(agreement.external_id)

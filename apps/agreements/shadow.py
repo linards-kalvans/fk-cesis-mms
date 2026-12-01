@@ -17,6 +17,7 @@ from apps.agreements.models import AgreementPDFShadow
 from apps.agreements.pdf_rendering import (
     TEMPLATE_VERSION, shadow_renderer_provenance, validate_snapshot,
 )
+from apps.integrations import agreement_platform
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +78,9 @@ def _queue(row) -> None:
 def enqueue_agreement_pdf_shadow(agreement, result) -> None:
     if not getattr(settings, "AGREEMENT_PDF_SHADOW_ENABLED", False):
         return
+    # A disabled provider blocks all NEW forwarding before any row or queue
+    # write. This is a permanent refusal, not a swallowed best-effort error.
+    agreement_platform.ensure_provider_enabled()
     try:
         snapshot = getattr(result, "generation_snapshot", None)
         if snapshot is None or not result.external_id:
@@ -103,6 +107,9 @@ def enqueue_agreement_pdf_shadow(agreement, result) -> None:
 def retry_pdf_shadow(shadow, actor=None) -> None:
     if not getattr(settings, "AGREEMENT_PDF_SHADOW_ENABLED", False):
         raise ValueError("shadow_disabled")
+    # Refuse stale retries while the provider is disabled, before any row
+    # mutation or queue write.
+    agreement_platform.ensure_provider_enabled()
     with transaction.atomic():
         row = AgreementPDFShadow.objects.select_for_update().get(pk=shadow.pk)
         if not row.can_retry:

@@ -158,7 +158,7 @@ class AgreementAdmin(admin.ModelAdmin):
             # external_id never reaches the provider.
             try:
                 response = build_agreement_document_response(
-                    agreement, disposition=disposition
+                    agreement, disposition=disposition, request=request
                 )
             except Http404:
                 raise
@@ -186,7 +186,7 @@ class AgreementAdmin(admin.ModelAdmin):
             )
         try:
             return build_agreement_document_response(
-                agreement, disposition=disposition
+                agreement, disposition=disposition, request=request
             )
         except Http404:
             raise
