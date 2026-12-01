@@ -38,16 +38,24 @@ from django.utils.text import slugify
 from apps.agreements.legacy_archive import (
     LegacyArchiveError,
     read_verified_pdf_artifact,
-    resolve_staff_pdf_artifact,
+    select_staff_pdf_artifact,
 )
 from apps.agreements.models import Agreement
 from apps.integrations import agreement_platform
 
 _FALLBACK_FILENAME = "līgums.pdf"
+_ASCII_FALLBACK_FILENAME = "ligums.pdf"
 _FALLBACK_CONTENT_TYPE = "application/pdf"
-_ARCHIVE_VIEW_PERMISSION = "agreements.view_legacyagreementartifact"
+ARCHIVE_VIEW_PERMISSION = "agreements.view_legacyagreementartifact"
+_COPY_FILENAME_SUFFIX = "-genereta-kopija"
+_COPY_HEADER = "X-Agreement-Copy"
+_COPY_HEADER_VALUE = "generated-unsigned"
+_COPY_AUDIT_VALUE = "generated_unsigned"
 
-def download_filename(agreement: Agreement) -> str:
+
+def download_filename(
+    agreement: Agreement, *, allow_unicode: bool = True
+) -> str:
     """``<member-name>-<sign-type>-<number>.pdf`` for one agreement.
 
     The provider's own stream filename is an opaque
@@ -57,6 +65,10 @@ def download_filename(agreement: Agreement) -> str:
     out through ``content_disposition_header``, which percent-encodes
     non-ASCII into the RFC 6266 ``filename*`` form, so diacritics are safe
     here (see this module's response docstring).
+
+    ``allow_unicode=False`` slugifies each part to ASCII, preserving the
+    same descriptive filename without diacritics, so a generated-copy
+    download never carries a raw diacritic.
 
     A missing part is dropped rather than rendered as an empty segment - a
     freshly generated agreement has no number yet - and an agreement with no
@@ -69,11 +81,13 @@ def download_filename(agreement: Agreement) -> str:
     )
     slugs = [
         slug
-        for slug in (slugify(part, allow_unicode=True) for part in parts)
+        for slug in (
+            slugify(part, allow_unicode=allow_unicode) for part in parts
+        )
         if slug
     ]
     if not slugs:
-        return _FALLBACK_FILENAME
+        return _FALLBACK_FILENAME if allow_unicode else _ASCII_FALLBACK_FILENAME
     return "-".join(slugs) + ".pdf"
 
 
@@ -141,12 +155,17 @@ def _build_local_document_response(
 
 
 def audit_legacy_document_access(
-    agreement: Agreement, *, request, disposition: str
+    agreement: Agreement,
+    *,
+    request,
+    disposition: str,
+    served_copy: bool = False,
 ) -> object | None:
     """Record one redacted staff read of an offline archive PDF.
 
     Mirrors the local audit split (inline = preview, attachment = download).
-    Only the backend and disposition are stored — never the source namespace,
+    Only the backend, disposition and — for a generated-copy fallback — the
+    fixed ``served_copy`` marker are stored; never the source namespace,
     submission/artifact ids, filename, personal data or document contents.
     Returns the audit row (or ``None``); callers must refuse bytes on ``None``.
     """
@@ -158,16 +177,19 @@ def audit_legacy_document_access(
         if disposition == "inline"
         else AuditEvent.Action.DOCUMENT_DOWNLOADED
     )
+    metadata = {
+        "document_backend": "legacy_archive",
+        "disposition": disposition,
+    }
+    if served_copy:
+        metadata["served_copy"] = _COPY_AUDIT_VALUE
     return cast(
         "object | None",
         record_audit_event(
             action=str(action),
             request=request,
             target=agreement,
-            metadata={
-                "document_backend": "legacy_archive",
-                "disposition": disposition,
-            },
+            metadata=metadata,
         ),
     )
 
@@ -190,27 +212,38 @@ def _build_legacy_archive_document_response(
         user is None
         or not getattr(user, "is_authenticated", False)
         or not getattr(user, "is_staff", False)
-        or not user.has_perm(_ARCHIVE_VIEW_PERMISSION)
+        or not user.has_perm(ARCHIVE_VIEW_PERMISSION)
     ):
         raise PermissionDenied
     try:
-        artifact = resolve_staff_pdf_artifact(agreement)
-        data = read_verified_pdf_artifact(artifact)
+        selection = select_staff_pdf_artifact(agreement)
+        data = read_verified_pdf_artifact(selection.artifact)
     except LegacyArchiveError:
         raise Http404 from None
 
     # A failed audit refuses the bytes instead of streaming an unrecorded read.
     if audit_legacy_document_access(
-        agreement, request=request, disposition=disposition
+        agreement,
+        request=request,
+        disposition=disposition,
+        served_copy=selection.served_copy,
     ) is None:
         raise RuntimeError("audit_unavailable")
 
     response = StreamingHttpResponse(
         iter((data,)), content_type=_FALLBACK_CONTENT_TYPE
     )
+    filename = download_filename(agreement)
+    if selection.served_copy:
+        filename = (
+            f"{download_filename(agreement, allow_unicode=False)[:-4]}"
+            f"{_COPY_FILENAME_SUFFIX}.pdf"
+        )
     response["Content-Disposition"] = content_disposition_header(
-        disposition == "attachment", download_filename(agreement)
+        disposition == "attachment", filename
     )
+    if selection.served_copy:
+        response[_COPY_HEADER] = _COPY_HEADER_VALUE
     response["Cache-Control"] = "private, no-store"
     response["X-Content-Type-Options"] = "nosniff"
     response["X-Frame-Options"] = (

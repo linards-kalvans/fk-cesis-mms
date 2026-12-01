@@ -8,8 +8,13 @@ from django.urls import path
 from django.utils.html import format_html
 
 from apps.agreements.document_proxy import (
+    ARCHIVE_VIEW_PERMISSION,
     audit_local_document_access,
     build_agreement_document_response,
+)
+from apps.agreements.legacy_archive import (
+    LegacyArchiveError,
+    select_staff_pdf_artifact,
 )
 from apps.agreements.messages import get_agreement_error_message
 from apps.agreements.models import Agreement, GeneratedAgreementDocument
@@ -21,6 +26,11 @@ from apps.integrations import agreement_platform
 from apps.agreements import (  # noqa: F401
     legacy_archive_admin,
     shadow_admin,
+)
+
+_GENERATED_COPY_NOTICE = (
+    "Rāda ģenerēto (neparakstīto) līguma kopiju — "
+    "parakstītais dokuments arhīvā nav pieejams."
 )
 
 
@@ -228,6 +238,26 @@ class AgreementAdmin(admin.ModelAdmin):
             extra_context["document_links"] = build_agreement_document_links(
                 [agreement], url_builder=_url_builder
             )
+        # Disabled provider mode may serve a generated (unsigned) archive copy
+        # when no signed artifact exists. Derive the warning from archive state
+        # only: no provider call and no byte read on the change page.
+        if (
+            "document_links" in extra_context
+            and agreement is not None
+            and agreement.document_backend == Agreement.DocumentBackend.DOCUSEAL
+            and agreement.external_id
+            and agreement_platform.provider_disabled()
+            and request.user.has_perm(ARCHIVE_VIEW_PERMISSION)
+        ):
+            try:
+                selection = select_staff_pdf_artifact(agreement)
+            except LegacyArchiveError:
+                pass
+            else:
+                if selection.served_copy:
+                    extra_context["generated_copy_notice"] = (
+                        _GENERATED_COPY_NOTICE
+                    )
         # P16-A: only when a signed artifact exists — the change template
         # renders the panel conditionally, never a raw storage URL.
         if agreement is not None and agreement.signed_artifact:

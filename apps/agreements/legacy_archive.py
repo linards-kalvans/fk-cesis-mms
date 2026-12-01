@@ -151,6 +151,19 @@ class LegacyInventoryPage:
     next_cursor: int | None
 
 
+@dataclass(frozen=True)
+class StaffPdfSelection:
+    """One staff PDF artifact plus whether it is a generated copy.
+
+    ``served_copy`` is true only for the unsigned primary fallback used when a
+    signed agreement has no eligible signed artifact. The signed artifact is
+    never labelled as a copy.
+    """
+
+    artifact: LegacyAgreementArtifact
+    served_copy: bool
+
+
 class LegacyArchiveError(Exception):
     """Fail-closed archive read error with a generic code."""
 
@@ -485,34 +498,99 @@ def is_legacy_agreement(agreement: Agreement) -> bool:
 def resolve_staff_pdf_artifact(
     agreement: Agreement,
 ) -> LegacyAgreementArtifact:
-    """Select the one verified artifact a staff PDF read may serve offline.
+    """Compatibility wrapper returning only the selected artifact.
+
+    Existing direct callers keep their old contract: generated-copy fallback
+    follows the current provider posture, so enabled mode still requires the
+    signed artifact for signed rows. New offline callers must use
+    :func:`select_staff_pdf_artifact`, which is disabled-mode-only.
+    """
+    return _select_staff_pdf_artifact(
+        agreement, allow_generated_copy=_provider_disabled()
+    ).artifact
+
+
+def select_staff_pdf_artifact(
+    agreement: Agreement,
+) -> StaffPdfSelection:
+    """Disabled-mode entry point: select archive metadata, not bytes.
+
+    Fenced at entry so an enabled provider mode never reads the archive.
+    Returns the single eligible artifact row and whether it must be served as
+    a generated copy. Byte size/hash/PDF validity are verified later by
+    ``read_verified_pdf_artifact``; selection never reads document content.
 
     * signed / superseded / discontinued -> the provider-attested signed PDF;
-    * generated / sent -> the independently attested ORIGINAL unsigned PDF;
-    * void -> the signed PDF only when ``signed_at`` proves prior signing,
-      otherwise unavailable (never downgraded to the unsigned original);
-    * everything else, or zero/multiple candidates -> unavailable.
+    * void -> the same precedence as the signed family only when ``signed_at``
+      proves prior signing, otherwise unavailable (never downgraded);
+    * signed-like rows with no signed artifact -> the independently attested
+      ORIGINAL unsigned PDF as a labelled generated copy;
+    * generated / sent -> the independently attested ORIGINAL unsigned PDF,
+      not a copy;
+    * everything else -> unavailable.
 
-    The archive must be explicitly linked to this agreement and match the
-    configured source namespace and the agreement's own submission id.
+    The signed artifact always wins when it exists. Zero signed candidates only
+    falls back to the unsigned primary in disabled mode; duplicate signed
+    candidates, duplicate unsigned primaries or missing identity raise instead
+    of guessing. The archive must be explicitly linked to this agreement and
+    match the configured source namespace and the agreement's own submission
+    id.
     """
+    if not _provider_disabled():
+        raise LegacyArchiveError("artifact_unavailable")
+    return _select_staff_pdf_artifact(agreement, allow_generated_copy=True)
+
+
+def _select_staff_pdf_artifact(
+    agreement: Agreement,
+    *,
+    allow_generated_copy: bool,
+) -> StaffPdfSelection:
+    """Shared selection policy; callers own the generated-copy posture."""
     if not is_legacy_agreement(agreement) or not agreement.external_id:
         raise LegacyArchiveError("artifact_unavailable")
     if agreement.state in _SIGNED_STATES:
-        kind = str(LegacyArtifactKind.SIGNED)
-        basis = str(LegacyClassificationBasis.PROVIDER_ATTESTED_SIGNED)
+        signed_like = True
     elif agreement.state in _UNSIGNED_STATES:
-        kind = str(LegacyArtifactKind.UNSIGNED)
-        basis = str(LegacyClassificationBasis.ATTESTED_PRIMARY_UNSIGNED)
+        signed_like = False
     elif agreement.state == Agreement.State.VOID:
         if agreement.signed_at is None:
             raise LegacyArchiveError("artifact_unavailable")
-        kind = str(LegacyArtifactKind.SIGNED)
-        basis = str(LegacyClassificationBasis.PROVIDER_ATTESTED_SIGNED)
+        signed_like = True
     else:
         raise LegacyArchiveError("artifact_unavailable")
-    return _resolve_exactly_one(
-        agreement, agreement.external_id, kind=kind, basis=basis
+
+    unsigned_kind = str(LegacyArtifactKind.UNSIGNED)
+    unsigned_basis = str(LegacyClassificationBasis.ATTESTED_PRIMARY_UNSIGNED)
+    if not signed_like:
+        return StaffPdfSelection(
+            artifact=_resolve_exactly_one(
+                agreement,
+                agreement.external_id,
+                kind=unsigned_kind,
+                basis=unsigned_basis,
+            ),
+            served_copy=False,
+        )
+
+    signed = _resolve_at_most_one(
+        agreement,
+        agreement.external_id,
+        kind=str(LegacyArtifactKind.SIGNED),
+        basis=str(LegacyClassificationBasis.PROVIDER_ATTESTED_SIGNED),
+    )
+    if signed is not None:
+        return StaffPdfSelection(artifact=signed, served_copy=False)
+    if not allow_generated_copy:
+        raise LegacyArchiveError("artifact_unavailable")
+    return StaffPdfSelection(
+        artifact=_resolve_exactly_one(
+            agreement,
+            agreement.external_id,
+            kind=unsigned_kind,
+            basis=unsigned_basis,
+        ),
+        served_copy=True,
     )
 
 
@@ -536,13 +614,20 @@ def resolve_shadow_pdf_artifact(
     )
 
 
-def _resolve_exactly_one(
+def _provider_disabled() -> bool:
+    """Read the explicit offline posture without contacting any provider."""
+    from apps.integrations import agreement_platform
+
+    return agreement_platform.provider_disabled()
+
+
+def _resolve_at_most_one(
     agreement: Agreement,
     submission_id: str,
     *,
     kind: str,
     basis: str,
-) -> LegacyAgreementArtifact:
+) -> LegacyAgreementArtifact | None:
     artifacts = list(
         LegacyAgreementArtifact.objects.filter(
             archive__agreement_id=agreement.pk,
@@ -552,9 +637,24 @@ def _resolve_exactly_one(
             classification_basis=basis,
         ).order_by("pk")[:2]
     )
-    if len(artifacts) != 1:
+    if len(artifacts) > 1:
         raise LegacyArchiveError("artifact_unavailable")
-    return cast(LegacyAgreementArtifact, artifacts[0])
+    return artifacts[0] if artifacts else None
+
+
+def _resolve_exactly_one(
+    agreement: Agreement,
+    submission_id: str,
+    *,
+    kind: str,
+    basis: str,
+) -> LegacyAgreementArtifact:
+    artifact = _resolve_at_most_one(
+        agreement, submission_id, kind=kind, basis=basis
+    )
+    if artifact is None:
+        raise LegacyArchiveError("artifact_unavailable")
+    return artifact
 
 
 def read_verified_pdf_artifact(

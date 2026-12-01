@@ -16,6 +16,10 @@ downloads and shadow comparison once ``AGREEMENT_PROVIDER_MODE=disabled``:
   unsigned primary and signed/superseded/discontinued agreements to the
   provider-attested signed PDF, without any provider network call and without
   opening a parent route;
+* when a signed-family row has **zero** signed artifacts, exactly one confirmed
+  unsigned primary may be served instead, unmistakably labelled as the
+  generated (unsigned) copy — and any signed candidate, ambiguous candidate or
+  unreadable signed candidate blocks that downgrade;
 * the local comparison PDF stays readable, while new shadow forwarding,
   retries and delayed worker jobs fail in disabled mode without mutating a
   pending row;
@@ -32,6 +36,7 @@ import hashlib
 import importlib
 import io
 import itertools
+import json
 import sys
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -75,6 +80,16 @@ _AGREEMENT_DOCUMENT_URL_NAME = "admin:agreements_agreement_docuseal_document"
 
 # The plan adds this basis for the independently attested original primary PDF.
 _CONFIRMED_UNSIGNED_BASIS = "attested_primary_unsigned"
+
+# Unmistakable generated-copy marking (ASCII suffix, header, audit value and the
+# Latvian change-page notice above the preview iframe).
+_COPY_HEADER = "X-Agreement-Copy"
+_COPY_HEADER_VALUE = "generated-unsigned"
+_COPY_FILENAME_SUFFIX = "-genereta-kopija"
+_COPY_NOTICE = (
+    "Rāda ģenerēto (neparakstīto) līguma kopiju — "
+    "parakstītais dokuments arhīvā nav pieejams."
+)
 
 
 # ---------------------------------------------------------------------------
@@ -297,6 +312,15 @@ def _agreement_document_url(agreement, disposition=None):
     if disposition is not None:
         url = f"{url}?disposition={disposition}"
     return url
+
+
+def _agreement_change_url(agreement):
+    return reverse("admin:agreements_agreement_change", args=[agreement.pk])
+
+
+def _assert_not_labelled_copy(response):
+    assert _COPY_HEADER not in response
+    assert _COPY_FILENAME_SUFFIX not in response["Content-Disposition"]
 
 
 def _body(response):
@@ -700,6 +724,154 @@ def test_shadow_comparison_refuses_bytes_when_audit_fails(
 
 
 # ---------------------------------------------------------------------------
+# Generated-copy selection: signed artifact first, unique unsigned only if none
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "state", ["signed", "superseded", "discontinued", "void"]
+)
+def test_select_staff_pdf_artifact_reports_generated_copy_for_signed_family(
+    agreement_member, settings, state
+):
+    settings.AGREEMENT_PROVIDER_MODE = "disabled"
+    from apps.agreements import legacy_archive
+
+    overrides = {"state": state}
+    if state in {"superseded", "discontinued"}:
+        overrides["is_current"] = False
+    if state == "void":
+        overrides["signed_at"] = timezone.now()
+    agreement = _make_agreement(agreement_member, **overrides)
+    _make_artifact(_make_archive(agreement), artifact_id="primary")
+
+    selection = legacy_archive.select_staff_pdf_artifact(agreement)
+
+    assert selection.served_copy is True
+    assert selection.artifact.kind == "unsigned"
+    assert selection.artifact.classification_basis == _CONFIRMED_UNSIGNED_BASIS
+
+
+def test_select_staff_pdf_artifact_does_not_flag_the_signed_artifact_as_copy(
+    agreement_member, settings
+):
+    settings.AGREEMENT_PROVIDER_MODE = "disabled"
+    from apps.agreements import legacy_archive
+
+    agreement = _make_agreement(
+        agreement_member, state=_models().Agreement.State.SIGNED
+    )
+    archive = _make_archive(agreement)
+    _make_artifact(
+        archive,
+        body=_SIGNED_BODY,
+        kind="signed",
+        basis="provider_attested_signed",
+    )
+
+    selection = legacy_archive.select_staff_pdf_artifact(agreement)
+
+    assert selection.served_copy is False
+    assert selection.artifact.kind == "signed"
+
+
+@pytest.mark.parametrize("case", ["missing_artifact", "local_backend"])
+def test_select_staff_pdf_artifact_raises_when_unavailable(
+    agreement_member, settings, case
+):
+    settings.AGREEMENT_PROVIDER_MODE = "disabled"
+    from apps.agreements import legacy_archive
+
+    overrides = {"state": _models().Agreement.State.SIGNED}
+    if case == "local_backend":
+        overrides["document_backend"] = _models().Agreement.DocumentBackend.LOCAL
+    agreement = _make_agreement(agreement_member, **overrides)
+    archive = _make_archive(agreement)
+    if case == "local_backend":
+        # A local row is refused even when a matching archive artifact exists.
+        _make_artifact(archive, artifact_id="primary")
+
+    with pytest.raises(legacy_archive.LegacyArchiveError):
+        legacy_archive.select_staff_pdf_artifact(agreement)
+
+
+def test_resolve_staff_pdf_artifact_stays_a_compatible_wrapper(
+    agreement_member, settings
+):
+    settings.AGREEMENT_PROVIDER_MODE = "disabled"
+    from apps.agreements import legacy_archive
+
+    agreement = _make_agreement(
+        agreement_member, state=_models().Agreement.State.SIGNED
+    )
+    _make_artifact(_make_archive(agreement), artifact_id="primary")
+
+    selection = legacy_archive.select_staff_pdf_artifact(agreement)
+    resolved = legacy_archive.resolve_staff_pdf_artifact(agreement)
+
+    assert resolved.pk == selection.artifact.pk
+
+
+def test_select_staff_pdf_artifact_is_fenced_in_enabled_mode_without_reads(
+    agreement_member, settings
+):
+    """The new selector is disabled-mode-only and must not query the archive.
+
+    The old wrapper still supports enabled-mode direct calls; the new entry
+    point refuses before any artifact lookup.
+    """
+    settings.AGREEMENT_PROVIDER_MODE = "docuseal"
+    from apps.agreements import legacy_archive
+
+    agreement = _make_agreement(
+        agreement_member, state=_models().Agreement.State.SIGNED
+    )
+    _make_artifact(_make_archive(agreement), artifact_id="primary")
+
+    with (
+        patch(
+            "apps.agreements.legacy_archive._resolve_at_most_one"
+        ) as at_most_one,
+        patch(
+            "apps.agreements.legacy_archive._resolve_exactly_one"
+        ) as exactly_one,
+    ):
+        with pytest.raises(legacy_archive.LegacyArchiveError):
+            legacy_archive.select_staff_pdf_artifact(agreement)
+
+    at_most_one.assert_not_called()
+    exactly_one.assert_not_called()
+
+
+@pytest.mark.parametrize("has_signed", [True, False])
+def test_resolve_staff_pdf_artifact_keeps_old_signed_behavior_when_enabled(
+    agreement_member, settings, has_signed
+):
+    """The wrapper keeps its pre-generated-copy direct-call contract."""
+    settings.AGREEMENT_PROVIDER_MODE = "docuseal"
+    from apps.agreements import legacy_archive
+
+    agreement = _make_agreement(
+        agreement_member, state=_models().Agreement.State.SIGNED
+    )
+    archive = _make_archive(agreement)
+    _make_artifact(archive, artifact_id="primary")
+    if has_signed:
+        signed = _make_artifact(
+            archive,
+            body=_SIGNED_BODY,
+            kind="signed",
+            basis="provider_attested_signed",
+            artifact_id="signed",
+        )
+        resolved = legacy_archive.resolve_staff_pdf_artifact(agreement)
+        assert resolved.pk == signed.pk
+    else:
+        with pytest.raises(legacy_archive.LegacyArchiveError):
+            legacy_archive.resolve_staff_pdf_artifact(agreement)
+
+
+# ---------------------------------------------------------------------------
 # Normal staff agreement PDF route in disabled mode
 # ---------------------------------------------------------------------------
 
@@ -727,6 +899,7 @@ def test_unsigned_agreement_staff_download_serves_confirmed_unsigned_primary(
     assert "attachment" in response["Content-Disposition"]
     assert "no-store" in response["Cache-Control"]
     assert response["X-Content-Type-Options"] == "nosniff"
+    _assert_not_labelled_copy(response)
     assert not provider["stream"].called
     assert not provider["create"].called
     assert not provider["request"].called
@@ -763,6 +936,10 @@ def test_signed_agreement_staff_download_serves_provider_attested_signed(
     assert response.status_code == 200
     assert _body(response) == _SIGNED_BODY
     assert not provider["stream"].called
+    event = AuditEvent.objects.get(
+        action=str(AuditEvent.Action.DOCUMENT_PREVIEWED)
+    )
+    assert "served_copy" not in event.metadata
 
 
 def test_signed_agreement_prefers_signed_over_an_unsigned_original(
@@ -788,6 +965,7 @@ def test_signed_agreement_prefers_signed_over_an_unsigned_original(
 
     assert response.status_code == 200
     assert _body(response) == _SIGNED_BODY
+    _assert_not_labelled_copy(response)
 
 
 def test_unsigned_agreement_prefers_the_confirmed_primary_over_signed(
@@ -813,17 +991,17 @@ def test_unsigned_agreement_prefers_the_confirmed_primary_over_signed(
 
     assert response.status_code == 200
     assert _body(response) == _PRIMARY_BODY
+    _assert_not_labelled_copy(response)
 
 
-def test_signed_agreement_without_signed_artifact_is_unavailable(
+def test_signed_agreement_without_any_artifact_is_unavailable(
     agreement_member, archive_staff, settings
 ):
     settings.AGREEMENT_PROVIDER_MODE = "disabled"
     agreement = _make_agreement(
         agreement_member, state=_models().Agreement.State.SIGNED
     )
-    archive = _make_archive(agreement, submission_id="submission-1")
-    _make_artifact(archive)
+    _make_archive(agreement, submission_id="submission-1")
 
     with _forbid_provider_calls() as provider:
         response = _client_for(archive_staff).get(
@@ -831,8 +1009,179 @@ def test_signed_agreement_without_signed_artifact_is_unavailable(
         )
 
     assert response.status_code == 404
-    assert _PRIMARY_BODY not in _body(response)
+    assert _COPY_HEADER not in response
     assert not provider["stream"].called
+
+
+def test_signed_agreement_with_only_unsigned_primary_serves_labelled_copy(
+    agreement_member, archive_staff, settings
+):
+    settings.AGREEMENT_PROVIDER_MODE = "disabled"
+    agreement = _make_agreement(
+        agreement_member,
+        state=_models().Agreement.State.SIGNED,
+        agreement_number="COPY-001",
+    )
+    archive = _make_archive(agreement, submission_id="submission-1")
+    _make_artifact(archive)
+
+    with _forbid_provider_calls() as provider:
+        response = _client_for(archive_staff).get(
+            _agreement_document_url(agreement, disposition="attachment")
+        )
+
+    assert response.status_code == 200
+    assert _body(response) == _PRIMARY_BODY
+    assert response[_COPY_HEADER] == _COPY_HEADER_VALUE
+    # The copy filename keeps the descriptive ASCII transliteration: the
+    # fixture member is "Jānis Bērziņš", so a unicode slug or raw diacritic
+    # would show up here.
+    disposition = response["Content-Disposition"]
+    assert "filename*=utf-8''" not in disposition
+    assert disposition == (
+        'attachment; filename="'
+        "janis-berzins-electronic-copy-001-genereta-kopija.pdf"
+        '"'
+    )
+    assert not provider["stream"].called
+    assert not provider["create"].called
+    assert not provider["request"].called
+    event = AuditEvent.objects.get(
+        action=str(AuditEvent.Action.DOCUMENT_DOWNLOADED)
+    )
+    metadata = event.metadata
+    assert metadata["served_copy"] == "generated_unsigned"
+    assert metadata["document_backend"] == "legacy_archive"
+    serialized = json.dumps(metadata)
+    assert "janis-berzins" not in serialized
+    assert "submission-1" not in serialized
+
+
+def test_signed_agreement_with_duplicate_unsigned_primaries_is_unavailable(
+    agreement_member, archive_staff, settings
+):
+    settings.AGREEMENT_PROVIDER_MODE = "disabled"
+    agreement = _make_agreement(
+        agreement_member, state=_models().Agreement.State.SIGNED
+    )
+    archive = _make_archive(agreement, submission_id="submission-1")
+    _make_artifact(archive, artifact_id="primary-a")
+    _make_artifact(archive, body=_DECOY_BODY, artifact_id="primary-b")
+
+    response = _client_for(archive_staff).get(
+        _agreement_document_url(agreement)
+    )
+
+    assert response.status_code == 404
+    assert _PRIMARY_BODY not in _body(response)
+    assert _DECOY_BODY not in _body(response)
+    assert _COPY_HEADER not in response
+
+
+def test_signed_agreement_with_duplicate_signed_artifacts_does_not_downgrade(
+    agreement_member, archive_staff, settings
+):
+    settings.AGREEMENT_PROVIDER_MODE = "disabled"
+    agreement = _make_agreement(
+        agreement_member, state=_models().Agreement.State.SIGNED
+    )
+    archive = _make_archive(agreement, submission_id="submission-1")
+    _make_artifact(
+        archive,
+        body=_SIGNED_BODY,
+        kind="signed",
+        basis="provider_attested_signed",
+        artifact_id="signed-a",
+    )
+    _make_artifact(
+        archive,
+        body=_DECOY_BODY,
+        kind="signed",
+        basis="provider_attested_signed",
+        artifact_id="signed-b",
+    )
+    _make_artifact(archive, artifact_id="primary")
+
+    response = _client_for(archive_staff).get(
+        _agreement_document_url(agreement)
+    )
+
+    assert response.status_code == 404
+    assert _SIGNED_BODY not in _body(response)
+    assert _DECOY_BODY not in _body(response)
+    assert _PRIMARY_BODY not in _body(response)
+    assert _COPY_HEADER not in response
+
+
+def test_signed_agreement_with_corrupt_signed_artifact_does_not_downgrade(
+    agreement_member, archive_staff, settings
+):
+    settings.AGREEMENT_PROVIDER_MODE = "disabled"
+    agreement = _make_agreement(
+        agreement_member, state=_models().Agreement.State.SIGNED
+    )
+    archive = _make_archive(agreement, submission_id="submission-1")
+    signed = _make_artifact(
+        archive,
+        body=_SIGNED_BODY,
+        kind="signed",
+        basis="provider_attested_signed",
+    )
+    with open(signed.file.path, "wb") as handle:
+        handle.write(_CORRUPT_BODY)
+    _make_artifact(archive, artifact_id="primary")
+
+    response = _client_for(archive_staff).get(
+        _agreement_document_url(agreement)
+    )
+
+    assert response.status_code == 404
+    assert _SIGNED_BODY not in _body(response)
+    assert _PRIMARY_BODY not in _body(response)
+    assert _COPY_HEADER not in response
+
+
+def test_void_agreement_with_signed_at_serves_labelled_copy(
+    agreement_member, archive_staff, settings
+):
+    settings.AGREEMENT_PROVIDER_MODE = "disabled"
+    agreement = _make_agreement(
+        agreement_member,
+        state=_models().Agreement.State.VOID,
+        signed_at=timezone.now(),
+    )
+    archive = _make_archive(agreement, submission_id="submission-1")
+    _make_artifact(archive)
+
+    response = _client_for(archive_staff).get(
+        _agreement_document_url(agreement, disposition="attachment")
+    )
+
+    assert response.status_code == 200
+    assert _body(response) == _PRIMARY_BODY
+    assert response[_COPY_HEADER] == _COPY_HEADER_VALUE
+    assert _COPY_FILENAME_SUFFIX in response["Content-Disposition"]
+
+
+def test_void_agreement_without_signed_at_does_not_downgrade(
+    agreement_member, archive_staff, settings
+):
+    settings.AGREEMENT_PROVIDER_MODE = "disabled"
+    agreement = _make_agreement(
+        agreement_member,
+        state=_models().Agreement.State.VOID,
+        signed_at=None,
+    )
+    archive = _make_archive(agreement, submission_id="submission-1")
+    _make_artifact(archive)
+
+    response = _client_for(archive_staff).get(
+        _agreement_document_url(agreement)
+    )
+
+    assert response.status_code == 404
+    assert _PRIMARY_BODY not in _body(response)
+    assert _COPY_HEADER not in response
 
 
 def test_unsigned_agreement_without_primary_artifact_is_unavailable(
@@ -1003,6 +1352,158 @@ def test_staff_download_requires_archive_view_permission(
 
     assert response.status_code in (403, 404)
     assert _SIGNED_BODY not in _body(response)
+
+
+def test_generated_copy_still_requires_archive_view_permission(
+    agreement_member,
+    staff_without_archive_permission,
+    settings,
+):
+    settings.AGREEMENT_PROVIDER_MODE = "disabled"
+    agreement = _make_agreement(
+        agreement_member, state=_models().Agreement.State.SIGNED
+    )
+    _make_artifact(_make_archive(agreement), artifact_id="primary")
+
+    response = _client_for(staff_without_archive_permission).get(
+        _agreement_document_url(agreement)
+    )
+
+    assert response.status_code in (403, 404)
+    assert _PRIMARY_BODY not in _body(response)
+    assert _COPY_HEADER not in response
+
+
+def test_shadow_original_route_is_not_labelled_as_generated_copy(
+    agreement_member, archive_staff, settings
+):
+    identity = _former_identity(settings)
+    agreement = _make_agreement(
+        agreement_member, state=_models().Agreement.State.SIGNED
+    )
+    _make_artifact(_make_archive(agreement, submission_id="submission-1"))
+    shadow = _make_shadow(agreement, provenance=_provenance(identity))
+
+    response = _client_for(archive_staff).get(
+        _shadow_url(shadow, disposition="attachment")
+    )
+
+    assert response.status_code == 200
+    assert _body(response) == _PRIMARY_BODY
+    _assert_not_labelled_copy(response)
+
+
+def test_enabled_provider_mode_keeps_the_provider_as_the_only_source(
+    agreement_member, archive_staff, settings
+):
+    from apps.integrations import agreement_platform as ap
+
+    settings.AGREEMENT_PROVIDER_MODE = "docuseal"
+    agreement = _make_agreement(
+        agreement_member, state=_models().Agreement.State.SIGNED
+    )
+    _make_artifact(_make_archive(agreement), artifact_id="primary")
+    fake = ap.DocumentStream(
+        filename="",
+        content_type="application/pdf",
+        chunks=iter([b"%PDF-provider-bytes"]),
+    )
+    client = _client_for(archive_staff)
+
+    with (
+        patch(
+            "apps.agreements.document_proxy.select_staff_pdf_artifact"
+        ) as proxy_selector,
+        patch(
+            "apps.agreements.admin.select_staff_pdf_artifact"
+        ) as admin_selector,
+        patch(
+            "apps.integrations.agreement_platform.stream_submission_document",
+            return_value=fake,
+        ) as stream,
+    ):
+        response = client.get(_agreement_document_url(agreement))
+        change_page = client.get(_agreement_change_url(agreement))
+
+    assert response.status_code == 200
+    assert _body(response) == b"%PDF-provider-bytes"
+    assert _COPY_HEADER not in response
+    stream.assert_called_once_with("submission-1")
+    # Enabled mode never reaches archive selection, including on the change
+    # page, where no generated-copy notice may appear.
+    proxy_selector.assert_not_called()
+    admin_selector.assert_not_called()
+    assert change_page.status_code == 200
+    assert _COPY_NOTICE not in change_page.content.decode()
+
+
+# ---------------------------------------------------------------------------
+# Admin change page: generated-copy notice above the preview iframe
+# ---------------------------------------------------------------------------
+
+
+def test_change_page_shows_copy_notice_above_the_preview_iframe(
+    agreement_member, archive_staff, settings
+):
+    settings.AGREEMENT_PROVIDER_MODE = "disabled"
+    agreement = _make_agreement(
+        agreement_member, state=_models().Agreement.State.SIGNED
+    )
+    _make_artifact(_make_archive(agreement), artifact_id="primary")
+
+    with _forbid_provider_calls() as provider:
+        response = _client_for(archive_staff).get(
+            _agreement_change_url(agreement)
+        )
+
+    assert response.status_code == 200
+    html = response.content.decode()
+    assert _COPY_NOTICE in html
+    assert html.index(_COPY_NOTICE) < html.index(
+        "mms-agreement-document-iframe"
+    )
+    assert not provider["stream"].called
+    assert not provider["create"].called
+    assert not provider["request"].called
+
+
+def test_change_page_omits_copy_notice_when_signed_artifact_exists(
+    agreement_member, archive_staff, settings
+):
+    settings.AGREEMENT_PROVIDER_MODE = "disabled"
+    agreement = _make_agreement(
+        agreement_member, state=_models().Agreement.State.SIGNED
+    )
+    _make_artifact(
+        _make_archive(agreement),
+        body=_SIGNED_BODY,
+        kind="signed",
+        basis="provider_attested_signed",
+    )
+
+    response = _client_for(archive_staff).get(
+        _agreement_change_url(agreement)
+    )
+
+    assert response.status_code == 200
+    assert _COPY_NOTICE not in response.content.decode()
+
+
+def test_change_page_omits_copy_notice_for_unsigned_agreement(
+    agreement_member, archive_staff, settings
+):
+    settings.AGREEMENT_PROVIDER_MODE = "disabled"
+    agreement = _make_agreement(
+        agreement_member, state=_models().Agreement.State.SENT
+    )
+    _make_artifact(_make_archive(agreement), artifact_id="primary")
+
+    response = _client_for(archive_staff).get(
+        _agreement_change_url(agreement)
+    )
+
+    assert response.status_code == 200
+    assert _COPY_NOTICE not in response.content.decode()
 
 
 def test_staff_download_does_not_open_a_parent_route(
