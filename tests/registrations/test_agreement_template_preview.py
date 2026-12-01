@@ -1,5 +1,7 @@
 """The parent preview exposes blank template images, never a signing session/PDF."""
 
+import hashlib
+import re
 from urllib.parse import parse_qs, urlparse
 from unittest.mock import MagicMock, Mock, patch
 
@@ -25,6 +27,22 @@ def pdf_bytes(pages=2):
             page = document.new_page()
             page.insert_text((72, 72), f"Agreement template page {number + 1}")
         return document.tobytes()
+
+
+def _text_from_pdf(pdf: bytes) -> str:
+    with pymupdf.open(stream=pdf, filetype="pdf") as document:
+        return "\n".join(page.get_text() for page in document)
+
+
+def _placeholder_count(label: str, text: str) -> int:
+    """Count ``label`` followed by an underscore run in rendered text.
+
+    Underscore runs may wrap across lines in the A4 output. Joining whitespace
+    between underscores keeps the assertion about visible placeholders without
+    pinning renderer line-break choices.
+    """
+    joined = re.sub(r"(?<=_)\s+(?=_)", "", text)
+    return len(re.findall(label + r"\s*_+", joined))
 
 
 def test_refresh_renders_all_pages_and_caches_without_submission(preview_cache):
@@ -757,12 +775,21 @@ def test_local_blank_preview_is_real_png_only_without_pii_or_provider(
     preview_cache, settings
 ):
     from apps.agreements.models import Agreement
+    from apps.agreements.pdf_rendering import FIELD_NAMES
 
     settings.AGREEMENT_DOCUMENT_MODE = "local"
     render = _real_renderer()
+    rendered_text: dict[str, str] = {}
+
+    def render_and_capture(snapshot, *, template_version):
+        pdf = render(snapshot, template_version=template_version)
+        rendered_text[snapshot["signing_path"]] = _text_from_pdf(pdf)
+        return pdf
+
     with (
         patch(
-            "apps.agreements.template_preview.render_agreement_pdf", side_effect=render
+            "apps.agreements.template_preview.render_agreement_pdf",
+            side_effect=render_and_capture,
         ) as renderer,
         patch(
             "apps.integrations.agreement_platform.fetch_template_documents"
@@ -801,9 +828,53 @@ def test_local_blank_preview_is_real_png_only_without_pii_or_provider(
         "electronic",
     ]
     for snapshot in snapshots:
-        assert snapshot["fields"]
-        assert all(value == "" for value in snapshot["fields"].values())
+        fields = snapshot["fields"]
+        assert set(fields) == set(FIELD_NAMES)
+        assert all(
+            value and set(value) == {"_"} for value in fields.values()
+        ), "blank preview fields must be non-empty underscore placeholders"
+
+    # Keep the real render and prove the placeholder rules are visible next to
+    # representative labels for both signing paths. Whitespace inside a wrapped
+    # underscore run is ignored above, so line breaking cannot make this brittle.
+    assert set(rendered_text) == {"paper", "electronic"}
+    for text in rendered_text.values():
+        assert _placeholder_count(r"SADARBĪBAS LĪGUMS\s+Nr\.", text) == 1
+        assert _placeholder_count(r"Dalībnieku:", text) == 1
+        # Both the guardian and child identity lines use this label.
+        assert _placeholder_count(r"personas\s+kods", text) >= 2
+        assert _placeholder_count(r"deklarēta\s+dzīvesvieta:", text) == 1
+        assert _placeholder_count(r"faktiskā\s+dzīvesvieta:", text) == 1
+        assert _placeholder_count(r"Vecāks:", text) == 1
+        assert _placeholder_count(r"E-pasts:", text) == 1
+        assert _placeholder_count(r"Tel\.:", text) == 1
     assert [call.kwargs["template_version"] for call in renderer.call_args_list] == [
         LOCAL_TEMPLATE_VERSION,
         LOCAL_TEMPLATE_VERSION,
     ]
+
+
+def test_preview_revision_does_not_reuse_a_previously_valid_cache_record(
+    preview_cache,
+):
+    from apps.agreements import template_preview
+
+    current_version = template_preview.template_version_for("local")
+    old_identity = f"local|paper|{current_version}"
+    old_key = hashlib.sha256(old_identity.encode()).hexdigest()
+    seeded = {
+        "version": "0" * 64,
+        "pages": [b"\x89PNG\r\n\x1a\nblank-before-underscore-preview"],
+        "backend": "local",
+        "signing_path": "paper",
+        "template_version": current_version,
+    }
+    cache = preview_cache._cache()
+    cache.set(old_key, seeded)
+    assert cache.get(old_key) == seeded
+
+    # No new key is pinned: the public reader simply must not serve the old
+    # blank-PNG record once the preview-only revision is part of the cache key.
+    assert (
+        preview_cache.get_preview(backend="local", signing_path="paper") is None
+    )
