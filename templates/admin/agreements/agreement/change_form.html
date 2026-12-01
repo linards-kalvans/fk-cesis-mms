@@ -14,6 +14,9 @@
   {% if document_links %}
     <div class="module mms-agreement-document-module">
       <h2>Līguma dokuments</h2>
+      {% if generated_copy_notice %}
+        <p class="mms-agreement-copy-notice">{{ generated_copy_notice }}</p>
+      {% endif %}
       {% for link in document_links %}
         {% if link.agreement.external_id or link.agreement.document_backend == "local" %}
           <p>

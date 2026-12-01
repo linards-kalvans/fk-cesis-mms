@@ -14,11 +14,16 @@ Queued legacy provider jobs that reach a disabled worker fail rather than claim 
 
 Offline staff agreement PDF routes require their existing staff authorization and `agreements.view_legacyagreementartifact`. They select exactly one artifact from an explicitly linked DocuSeal-backed agreement, matching configured source namespace and submission ID:
 
-| Agreement state | Required kind and classification |
+| Agreement state | Selection |
 | --- | --- |
-| `signed`, `superseded`, `discontinued` | `signed` / `provider_attested_signed` |
-| `generated`, `sent` | `unsigned` / `attested_primary_unsigned` |
-| `void` | Signed artifact as above only if `signed_at` is present; otherwise unavailable |
+| `signed`, `superseded`, `discontinued` | Prefer `signed` / `provider_attested_signed`; if no eligible signed candidate exists, serve the unique `unsigned` / `attested_primary_unsigned` as a generated copy. |
+| `generated`, `sent` | Require the unique `unsigned` / `attested_primary_unsigned`; it is not labelled as a copy. |
+| `void` | If `signed_at` is present, use the signed-state selection above; otherwise unavailable. |
+| Other states | Unavailable. |
+
+Exactly one candidate at the selected priority is required. Multiple signed candidates fail closed rather than falling back; multiple unsigned candidates also fail closed. A selected signed artifact with missing, corrupt, unavailable, or nonfunctional PDF bytes does not trigger an unsigned fallback. Missing candidates and identity mismatches likewise fail closed. The fallback applies only to staff agreement PDF reads in disabled mode for `document_backend=docuseal` with the `docuseal` provider marker, not to local-backend rows, shadow-original reads, or online provider mode. Online reads continue to stream from the provider.
+
+The generated-copy response appends the ASCII suffix `-genereta-kopija` before `.pdf` in its `Content-Disposition` filename and includes `X-Agreement-Copy: generated-unsigned`. Its redacted preview or download audit metadata includes `served_copy: "generated_unsigned"`; it excludes filenames, source identifiers, personal data and contents. The agreement admin change page displays a Latvian generated-unsigned-copy notice above the preview iframe when archive selection identifies a fallback; the notice uses archive state without contacting the provider or reading bytes. The actual read still verifies the PDF and requires successful audit. A signed artifact and a normal generated or sent document carry no copy marker. Serving a copy does not change agreement state and is not evidence of a signature.
 
 Shadow-original reads additionally require the shadow's saved submission ID, recorded DocuSeal mode and provider identity, and the verified previous API-base fingerprint. Historical linked agreements are eligible; they need not be current. Only the independently attested unsigned primary is eligible, never a signed substitute. Stub or unknown provenance, missing or multiple candidates, mismatched identities, missing or corrupt bytes, and nonfunctional PDFs fail closed. No PDF is reconstructed from agreement state. Detached artifacts are available only through the archive browser, subject to its permissions and verification.
 
