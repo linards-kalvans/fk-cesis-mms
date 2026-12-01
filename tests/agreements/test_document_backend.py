@@ -331,13 +331,21 @@ def test_renew_member_billing_does_not_create_an_agreement(
 
 
 @pytest.mark.django_db(transaction=True)
-def test_0009_migration_backfills_docuseal_and_preserves_external_fields():
+def test_0009_migration_backfills_docuseal_and_preserves_external_fields(
+    request,
+):
     from django.db import connection
     from django.db.migrations.executor import MigrationExecutor
 
     from apps.agreements.models import Agreement
     from apps.members.models import Member
     from tests.support import make_guardian
+
+    def restore_schema_to_head():
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
+
+    request.addfinalizer(restore_schema_to_head)
 
     def member(name, email):
         return Member.objects.create(

@@ -17,6 +17,10 @@ Do **not** use archived implementation plans for current planning unless user ex
 
 ## 2. Current implemented baseline
 
+### Legacy agreement archive — local implementation, reconciliation pending
+
+- Bounded MMS inventory, normalized private artifact capture and audited staff retrieval are implemented; the archive does not replace existing document routes. No provider export adapter, deployed-provider evidence, final reconciliation/delta or retirement authorization exists. Operational boundaries and remaining gates: `docs/legacy-agreement-archive.md`.
+
 ### WeasyPrint Slice A — local implementation, acceptance pending
 
 - Local generation is implemented with DocuSeal still the default for new rows;

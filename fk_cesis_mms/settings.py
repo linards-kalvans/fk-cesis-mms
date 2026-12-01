@@ -203,6 +203,12 @@ AGREEMENT_DOCUSEAL_CREATE_ENABLED = (
     os.environ.get("AGREEMENT_DOCUSEAL_CREATE_ENABLED", "true").lower() == "true"
 )
 AGREEMENT_PDF_SHADOW_ENABLED = os.environ.get("AGREEMENT_PDF_SHADOW_ENABLED", "false").lower() == "true"
+# Deployment namespace accepted by the legacy archive importer. This is not
+# the provider marker stored on Agreement.external_provider; keep the default
+# "docuseal" unless one deployment needs a distinct opaque namespace.
+LEGACY_ARCHIVE_SOURCE_NAMESPACE = (
+    os.environ.get("LEGACY_ARCHIVE_SOURCE_NAMESPACE") or "docuseal"
+)
 DOCUSEAL_API_URL = os.environ.get("DOCUSEAL_API_URL", "")
 DOCUSEAL_API_KEY = os.environ.get("DOCUSEAL_API_KEY", "")
 DOCUSEAL_TEMPLATE_ID = os.environ.get("DOCUSEAL_TEMPLATE_ID", "")

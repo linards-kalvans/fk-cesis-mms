@@ -12,6 +12,106 @@ private_document_storage = PrivateDocumentStorage()
 # Bound for generated agreement artifacts (render output and ready reads).
 MAX_GENERATED_DOCUMENT_BYTES = 20 * 1024 * 1024
 
+# Bound for one preserved legacy provider artifact.
+MAX_LEGACY_ARTIFACT_BYTES = 20 * 1024 * 1024
+
+
+class LegacyArtifactKind(models.TextChoices):
+    """What the preserved bytes are, as attested by the capture source."""
+
+    SIGNED = "signed", "Parakstīts"
+    UNSIGNED = "unsigned", "Neparakstīts"
+    EVIDENCE = "evidence", "Parakstīšanas pierādījums"
+    UNKNOWN = "unknown", "Nezināms"
+
+
+class LegacyClassificationBasis(models.TextChoices):
+    """Why the capture source classified the artifact as it did."""
+
+    PROVIDER_ATTESTED_SIGNED = (
+        "provider_attested_signed",
+        "Pakalpojuma sniedzēja apliecināts parakstīts",
+    )
+    PROVIDER_ATTESTED_UNSIGNED = (
+        "provider_attested_unsigned",
+        "Pakalpojuma sniedzēja apliecināts neparakstīts",
+    )
+    PROVIDER_ATTESTED_EVIDENCE = (
+        "provider_attested_evidence",
+        "Pakalpojuma sniedzēja apliecināts pierādījums",
+    )
+    UNKNOWN = "unknown", "Nav apliecinājuma"
+
+
+class LegacyAgreementArchive(TimeStampedModel):
+    """Provider-independent identity for one preserved legacy submission.
+
+    Identity is the explicit ``(source_namespace, source_submission_id)`` pair.
+    The optional link to the live ``Agreement`` clears on deletion; it is never
+    used to derive archive identity and is never reattached implicitly.
+    """
+
+    source_namespace = models.CharField(max_length=32)
+    source_submission_id = models.CharField(max_length=128)
+    agreement = models.ForeignKey(
+        "Agreement",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="legacy_archives",
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("source_namespace", "source_submission_id"),
+                name="uniq_legacy_archive_source_identity",
+            )
+        ]
+        ordering = ("-created_at",)
+        verbose_name = "Mantotais līguma arhīvs"
+        verbose_name_plural = "Mantotie līgumu arhīvi"
+
+    def __str__(self) -> str:
+        return f"Legacy archive #{self.pk} ({self.source_namespace})"
+
+
+class LegacyAgreementArtifact(TimeStampedModel):
+    """One exact, privately preserved provider artifact for an archive."""
+
+    archive = models.ForeignKey(
+        LegacyAgreementArchive,
+        on_delete=models.CASCADE,
+        related_name="artifacts",
+    )
+    source_artifact_id = models.CharField(max_length=128)
+    kind = models.CharField(max_length=16, choices=LegacyArtifactKind.choices)
+    classification_basis = models.CharField(
+        max_length=32, choices=LegacyClassificationBasis.choices
+    )
+    captured_at = models.DateTimeField()
+    size_bytes = models.PositiveIntegerField()
+    sha256 = models.CharField(max_length=64)
+    file = models.FileField(
+        storage=private_document_storage,
+        upload_to="agreements/legacy/%Y/%m/",
+        max_length=255,
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("archive", "source_artifact_id"),
+                name="uniq_legacy_artifact_source_identity",
+            )
+        ]
+        ordering = ("-created_at",)
+        verbose_name = "Mantotais līguma fails"
+        verbose_name_plural = "Mantotie līguma faili"
+
+    def __str__(self) -> str:
+        return f"Legacy artifact #{self.pk} ({self.kind})"
+
 
 class AgreementPDFShadow(TimeStampedModel):
     """Private comparison output only, never an operative/signed agreement."""
