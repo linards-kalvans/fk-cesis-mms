@@ -1,7 +1,8 @@
 # Local agreement PDFs: staff and operator guide
 
-This guide describes the Slice A implementation in this worktree, not deployment
-or activation approval. Local generation is default-off. Document-owner approval
+This guide describes the local implementation in this worktree, not deployment
+or activation approval. Local is the code default for new agreements, subject to
+explicit configuration overrides. Document-owner approval
 of both templates, exact-image security and operational gates, and separately
 authorized target deployment and activation remain necessary. The shadow PDF is
 watermarked comparison material and is never the operative agreement.
@@ -13,27 +14,37 @@ watermarked comparison material and is never the operative agreement.
    Admin Hub agreement screen, explicitly request PDF preparation. A running
    qcluster and shared private storage are required. The worker queues after the
    transaction commits; preparation itself does not send, sign, or create billing.
-2. Wait for **ready**, then use the authorized staff preview or download. If
-   preparation failed, use retry; a pending request can be retried after five
+2. In Admin Hub, generation and retry poll the local PDF status; when it becomes
+   **ready**, the download link is enabled without reloading. Existing pending
+   requests also poll on page load. If polling stops or fails, follow the
+   displayed recovery guidance. Without JavaScript, the forms retain their
+   normal POST fallback. Use an authorized staff preview or download once ready.
+   If preparation failed, use retry; a pending request can be retried after five
    minutes when its frozen input remains available. Fresh pending and ready files
    are not retryable. A queue failure is recorded as a retryable failure.
-3. Hand over the PDF manually for paper signing or the club's eParaksts process.
-   Marking it sent records handover and sends a club-owned plain-text notice;
-   that email does **not** attach or deliver the unsigned PDF. Local electronic
-   handover requires a guardian email and does not silently switch to paper.
+3. Staff download the PDF and email it to the parent manually or arrange paper
+   handover. Admin Hub has no mark-sent action for any backend. In other existing
+   admin flows, marking a local agreement sent records handover and sends a
+   club-owned plain-text notice; that email does **not** attach or deliver the
+   unsigned PDF. Local electronic handover through that action requires a guardian
+   email and does not silently switch to paper. Legacy admin and provider flows
+   remain available under their existing rules.
 4. Upload the returned signed PDF or edoc through the existing signed-artifact
    workflow. Upload alone does not sign the agreement or create billing. After
    checking the artifact, explicitly confirm signing. Confirmation requires the
    readable ready PDF, matching frozen path, signed artifact, and existing active
    billing-plan and first-billing-month guards. Only then does the existing
-   signing signal initiate draft billing. Upload is not a claim that an electronic
+   signing signal initiate draft billing. A ready local agreement can move directly
+   from generated to signed without being marked sent. Existing signing
+   notifications remain unchanged. Upload is not a claim that an electronic
    signature has been validated.
 
 ## Identity, privacy and historical documents
 
 The backend is selected when an agreement row is created and remains attached to
 that row. Changing `AGREEMENT_DOCUMENT_MODE` affects future agreements, not
-existing rows; its default is `docuseal`. Existing legacy rows retain their
+existing rows; an unset or blank value defaults to `local`, and an explicit
+`docuseal` override remains available. Existing legacy rows retain their
 provider references and historical routing. Local rows never fall back to the
 provider, including when their file is unavailable. Billing renewal alone does
 not create a new agreement.
@@ -79,7 +90,7 @@ sensitive material.
 
 ## Cutoff and rollback: future authorization required
 
-`AGREEMENT_DOCUSEAL_CREATE_ENABLED` defaults to `true`; the legacy default can
+`AGREEMENT_DOCUSEAL_CREATE_ENABLED` defaults to `true`; legacy flows can
 continue creating sessions until a separately authorized cutoff. Setting it to
 `false` blocks new legacy creates at multiple boundaries and blocks send/sign for
 legacy rows without an external ID; already-issued sessions retain their normal
