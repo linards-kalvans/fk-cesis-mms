@@ -481,20 +481,63 @@ class RegistrationApplicationAdmin(admin.ModelAdmin):
             return self._change_redirect(object_id)
 
         elif action in {"generate_pdf", "retry_pdf"}:
+            from django.http import JsonResponse
+
+            is_ajax = (
+                request.headers.get("x-requested-with") == "XMLHttpRequest"
+            )
+
+            def ajax_error(message: str):
+                return JsonResponse({"error": message}, status=400)
+
+            provided_agreement_id = request.POST.get(
+                "agreement_id", ""
+            ).strip()
+            if is_ajax and not provided_agreement_id:
+                return ajax_error(
+                    "Līgums nav norādīts. Pārlādējiet lapu un mēģiniet vēlreiz."
+                )
+            if provided_agreement_id:
+                try:
+                    agreement_pk = int(provided_agreement_id)
+                except ValueError:
+                    agreement_pk = 0
+                # Bind the action to the current agreement rendered in the
+                # form. A replaced/superseded row belongs to the same member,
+                # so ownership alone would accept a stale ID.
+                agreement = Agreement.objects.filter(
+                    pk=agreement_pk,
+                    member_id=application.approved_member_id,
+                    is_current=True,
+                ).first()
+                if agreement is None:
+                    message = "Līgums nav atrasts vai nav pieejams."
+                    if is_ajax:
+                        return ajax_error(message)
+                    self.message_user(
+                        request, message, level=messages.ERROR
+                    )
+                    return self._after_review_redirect(request, object_id)
             if (
                 agreement is None
                 or agreement.document_backend
                 != Agreement.DocumentBackend.LOCAL
             ):
+                message = (
+                    "Lokālo PDF var sagatavot tikai lokāli ģenerētam līgumam."
+                )
+                if is_ajax:
+                    return ajax_error(message)
                 self.message_user(
                     request,
-                    "Lokālo PDF var sagatavot tikai lokāli ģenerētam līgumam.",
+                    message,
                     level=messages.ERROR,
                 )
                 return self._after_review_redirect(request, object_id)
             # Import at call time so tests/patches resolve the module-level
             # service and so the rendering stack is never imported eagerly.
             from apps.agreements.document_generation import (
+                local_document_status,
                 request_document_generation,
                 retry_document_generation,
             )
@@ -505,13 +548,29 @@ class RegistrationApplicationAdmin(admin.ModelAdmin):
                 else:
                     retry_document_generation(agreement, request.user)
             except ValueError as exc:
+                message = (
+                    get_local_lifecycle_message(str(exc))
+                    or "Lokālo līguma PDF nevar sagatavot."
+                )
+                if is_ajax:
+                    return ajax_error(message)
                 self.message_user(
                     request,
-                    get_local_lifecycle_message(str(exc))
-                    or "Lokālo līguma PDF nevar sagatavot.",
+                    message,
                     level=messages.ERROR,
                 )
                 return self._after_review_redirect(request, object_id)
+            if is_ajax:
+                from apps.agreements.models import GeneratedAgreementDocument
+
+                document = GeneratedAgreementDocument.objects.filter(
+                    agreement=agreement
+                ).first()
+                payload = local_document_status(agreement, document)
+                payload["agreement_id"] = agreement.pk
+                return JsonResponse(
+                    payload, json_dumps_params={"ensure_ascii": False}
+                )
             self.message_user(
                 request, "Lokālā līguma PDF sagatavošana ielikta rindā."
             )

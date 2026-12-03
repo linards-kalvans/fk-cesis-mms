@@ -21,8 +21,10 @@ The approved layout was an inline viewer rather than an expandable disclosure
 ## Implementation and operations
 
 - `AGREEMENT_DOCUMENT_MODE` selects the configured backend, defaulting to
-  `docuseal`. In local mode the worker renders a blank snapshot using the
-  versioned local template; the selected paper/electronic path determines its
+  `local` for new agreements (an explicit `docuseal` override remains
+  available; existing rows keep their stored backend). In local mode the worker
+  renders a blank snapshot using the versioned local template; the selected
+  paper/electronic path determines its
   wording. In DocuSeal mode, `AGREEMENT_PROVIDER_MODE`, `DOCUSEAL_API_URL`,
   `DOCUSEAL_API_KEY`, and `DOCUSEAL_TEMPLATE_ID` select the provider template.
   Stub mode shows a synthetic sample, not the live contract. Local preview does
