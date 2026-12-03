@@ -44,6 +44,7 @@ _ENV_ISOLATION_KEYS = frozenset((
     "BILLING_SEND_DUE_HOUR",
     "AUDIT_RETENTION_DAYS",
     "AUDIT_PRUNE_HOUR",
+    "AGREEMENT_DOCUMENT_MODE",
 ))
 
 # Ensure the project root is on sys.path so the subprocess can import
@@ -110,6 +111,9 @@ def main():
         "billing_send_due_hour": getattr(settings, "BILLING_SEND_DUE_HOUR", "__MISSING__"),
         "audit_retention_days": getattr(settings, "AUDIT_RETENTION_DAYS", "__MISSING__"),
         "audit_prune_hour": getattr(settings, "AUDIT_PRUNE_HOUR", "__MISSING__"),
+        "agreement_document_mode": getattr(
+            settings, "AGREEMENT_DOCUMENT_MODE", "__MISSING__"
+        ),
     }
 
     print(json.dumps(snapshot))

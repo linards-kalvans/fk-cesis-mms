@@ -39,10 +39,6 @@ def test_document_backend_field_contract():
     assert Agreement.DocumentBackend.LOCAL == LOCAL
 
 
-def test_document_mode_defaults_to_docuseal(settings):
-    assert settings.AGREEMENT_DOCUMENT_MODE == DOCUSEAL
-
-
 @pytest.mark.django_db
 @pytest.mark.parametrize("mode", [DOCUSEAL, LOCAL])
 def test_new_agreement_uses_configured_mode(

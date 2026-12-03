@@ -466,3 +466,30 @@ class TestAuditRetentionSettingsExposed:
     def test_prune_hour_default(self, tmp_path):
         snapshot = self._audit_env(tmp_path)
         assert snapshot["audit_prune_hour"] == 2
+
+
+class TestAgreementDocumentModeSettingsExposed:
+    """AGREEMENT_DOCUMENT_MODE must default to local for new rows without
+    leaking an ambient override from the test runner."""
+
+    def _agreement_env(self, tmp_path, extra: str = "") -> dict:
+        env_file = tmp_path / ".env"
+        env_file.write_text(
+            "SITE_URL=http://agreement-test.example.com\n"
+            "DJANGO_SECRET_KEY=test-key\n" + extra
+        )
+        return _run_helper(tmp_path)
+
+    def test_document_mode_defaults_to_local_when_unset(self, tmp_path):
+        snapshot = self._agreement_env(tmp_path)
+        assert snapshot["agreement_document_mode"] == "local"
+
+    def test_blank_document_mode_defaults_to_local(self, tmp_path):
+        snapshot = self._agreement_env(tmp_path, "AGREEMENT_DOCUMENT_MODE=\n")
+        assert snapshot["agreement_document_mode"] == "local"
+
+    def test_explicit_document_mode_override_is_preserved(self, tmp_path):
+        snapshot = self._agreement_env(
+            tmp_path, "AGREEMENT_DOCUMENT_MODE=docuseal\n"
+        )
+        assert snapshot["agreement_document_mode"] == "docuseal"
