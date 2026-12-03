@@ -47,6 +47,19 @@ class Element {
   getAttribute(name) {
     return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
   }
+
+  // Form controls expose their submitted value as a property; for the
+  // controls these forms use it is the value attribute (textarea falls back
+  // to its text, as a browser does).
+  get value() {
+    if (this.tagName === "TEXTAREA") {
+      return this.hasAttribute("value") ? this.getAttribute("value") : this.textContent;
+    }
+    return this.getAttribute("value") || "";
+  }
+  set value(next) { this.setAttribute("value", next); }
+
+  get name() { return this.getAttribute("name") || ""; }
   setAttribute(name, value) { this.attrs[name] = String(value); }
   hasAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attrs, name); }
   removeAttribute(name) { delete this.attrs[name]; }
@@ -60,7 +73,15 @@ class Element {
   get href() { return this.getAttribute("href") || ""; }
   set href(value) { this.setAttribute("href", value); }
 
-  get action() { return this.getAttribute("action") || ""; }
+  // HTMLFormElement's named property access (LegacyOverrideBuiltIns) means a
+  // form control called "action" shadows the form's own action attribute. The
+  // Hub PDF forms carry exactly that submit button, so a browser returns the
+  // button element here — reproduced so the harness cannot hide it again.
+  get action() {
+    const named = this.querySelector('[name="action"]');
+    if (named) return named;
+    return this.getAttribute("action") || "";
+  }
 
   get textContent() {
     return this.children.map((child) => (child.text !== undefined ? child.text : child.textContent)).join("");
@@ -211,6 +232,44 @@ const responses = payload.responses || [];
 const timers = [];
 let timerId = 0;
 
+// Faithful subset of FormData(form, submitter): a browser serializes the
+// form's own submittable controls in tree order, skipping disabled controls
+// and skipping submit buttons unless one is passed as the submitter. A stub
+// that records nothing is exactly what let the missing `action` field ship.
+function serializeForm(form, submitter) {
+  const entries = [];
+  form.querySelectorAll("input, button, textarea, select").forEach((control) => {
+    const name = control.getAttribute("name");
+    if (!name) return;
+    if (control.disabled) return;
+    const type = (control.getAttribute("type") || "").toLowerCase();
+    const isSubmitControl = control.tagName === "BUTTON" || type === "submit";
+    if (isSubmitControl && control !== submitter) return;
+    if (!isSubmitControl && (type === "checkbox" || type === "radio")) {
+      if (!control.hasAttribute("checked")) return;
+    }
+    entries.push([name, control.value]);
+  });
+  return entries;
+}
+
+function FormData(form, submitter) {
+  this.entries = form ? serializeForm(form, submitter) : [];
+}
+FormData.prototype.append = function append(name, value) {
+  this.entries.push([String(name), String(value)]);
+};
+FormData.prototype.getAll = function getAll(name) {
+  return this.entries.filter((entry) => entry[0] === name).map((entry) => entry[1]);
+};
+FormData.prototype.get = function get(name) {
+  const values = this.getAll(name);
+  return values.length ? values[0] : null;
+};
+FormData.prototype.has = function has(name) {
+  return this.getAll(name).length > 0;
+};
+
 function nextResponse() {
   const spec = responses[Math.min(responseIndex, responses.length - 1)] || {
     ok: true,
@@ -224,26 +283,28 @@ function nextResponse() {
 const sandbox = {
   console,
   document: root,
-  FormData: function FormData(form) {
-    this.form = form;
-    this.entries = {};
-  },
+  FormData,
   parseInt,
   Promise,
   window: {
+    location: { href: "http://testserver/hub/pieteikumi/1/ligums/" },
     fetch(url, options) {
       const method = (options && options.method) || "GET";
+      const body = options && options.body;
       fetchCalls.push({
         url: String(url),
         method: String(method).toUpperCase(),
         headers: (options && options.headers) || {},
+        // The serialized request body, so a test can assert on what the
+        // browser would actually have submitted.
+        body: body && body.entries ? body.entries.slice() : null,
       });
       const spec = nextResponse();
-      const body = spec.json !== undefined ? spec.json : spec;
+      const json = spec.json !== undefined ? spec.json : spec;
       return Promise.resolve({
         ok: spec.ok !== false,
         status: spec.status || 200,
-        json() { return Promise.resolve(body); },
+        json() { return Promise.resolve(json); },
       });
     },
     setTimeout(callback, delay) {
@@ -262,14 +323,25 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), sandbox, {
   filename: "agreement_pdf.js",
 });
 
-function submit(form) {
+function submit(form, submitter) {
   const event = {
     target: form,
+    submitter: submitter || undefined,
     defaultPrevented: false,
     preventDefault() { this.defaultPrevented = true; },
   };
   form.dispatch("submit", event);
   return event;
+}
+
+// A click on the form's submit button and an implicit (keyboard) submission
+// reach the same handler but with a different `submitter`: the button for a
+// click, and either the default button or nothing at all for Enter.
+function resolveSubmitter(form, spec) {
+  if (Object.prototype.hasOwnProperty.call(spec, "submitter")) {
+    return spec.submitter ? root.querySelector(spec.submitter) : null;
+  }
+  return form.querySelector('button[type="submit"]');
 }
 
 function flush() {
@@ -289,7 +361,7 @@ async function tick() {
     if (action.type === "submit") {
       const form = root.querySelector(action.selector);
       if (!form) throw new Error(`no form for ${action.selector}`);
-      const event = submit(form);
+      const event = submit(form, resolveSubmitter(form, action));
       state.lastSubmitDefaultPrevented = event.defaultPrevented;
       await flush();
       await flush();

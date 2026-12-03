@@ -242,14 +242,92 @@
     });
   }
 
-  function submitForm(form) {
+  function formEndpoint(form) {
+    // A form control named "action" shadows HTMLFormElement.action through
+    // the form's named property access, and these forms carry exactly that
+    // submit button — so `form.action` is an element, not a URL. Reading the
+    // attribute bypasses the shadowing and keeps the normal POST target.
+    return form.getAttribute("action") || window.location.href;
+  }
+
+  function isSubmitControl(control) {
+    // Both a <button type="submit"> and an <input type="submit"> are
+    // submit-only: a form serialization never includes them.
+    if (control.tagName === "BUTTON") {
+      return (control.getAttribute("type") || "submit").toLowerCase() === "submit";
+    }
+    if (control.tagName === "INPUT") {
+      return (control.getAttribute("type") || "").toLowerCase() === "submit";
+    }
+    return false;
+  }
+
+  function submitControls(form) {
+    var candidates = form.querySelectorAll("button, input");
+    var found = [];
+    for (var index = 0; index < candidates.length; index += 1) {
+      if (isSubmitControl(candidates[index])) { found.push(candidates[index]); }
+    }
+    return found;
+  }
+
+  function submitterButton(form, submitter) {
+    if (submitter && submitter.name) { return submitter; }
+    // An implicit (keyboard) submission can reach the handler without a
+    // submitter element. The dispatch value lives only on this form's submit
+    // control, so fall back to the one whose value matches the form's
+    // declared PDF action. Compare values in code rather than interpolating
+    // the attribute into a selector.
+    var action = form.getAttribute("data-pdf-action") || "";
+    var controls = submitControls(form);
+    var fallback = null;
+    for (var index = 0; index < controls.length; index += 1) {
+      var control = controls[index];
+      if (!control.name) { continue; }
+      if (!fallback) { fallback = control; }
+      if (control.value === action) { return control; }
+    }
+    return fallback;
+  }
+
+  function formCarriesField(form, fieldName) {
+    var controls = form.querySelectorAll("input, button, textarea, select");
+    for (var index = 0; index < controls.length; index += 1) {
+      var control = controls[index];
+      if (control.name !== fieldName) { continue; }
+      if (isSubmitControl(control)) { continue; }
+      return true;
+    }
+    return false;
+  }
+
+  function buildPostBody(form, submitter) {
+    var data = new FormData(form);
+    // A browser adds the clicked submit button to the submitted data, but
+    // FormData(form) never does. Both PDF forms carry `action` only on their
+    // submit button, so without this the endpoint cannot dispatch and answers
+    // with its HTML redirect instead of the JSON contract.
+    var button = submitterButton(form, submitter);
+    if (!button || !button.name) { return data; }
+    if (formCarriesField(form, button.name)) { return data; }
+    if (typeof data.has === "function" && data.has(button.name)) {
+      return data;
+    }
+    data.append(button.name, button.value);
+    return data;
+  }
+
+  function submitForm(form, submitter) {
     if (!form || posting) { return; }
+    // Serialize before disabling the controls so the payload matches what the
+    // staff member actually clicked.
+    var body = buildPostBody(form, submitter);
     posting = true;
     setButtonsDisabled(form, true);
-    window.fetch(form.action, {
+    window.fetch(formEndpoint(form), {
       method: "POST",
       credentials: "same-origin",
-      body: new FormData(form),
+      body: body,
       headers: {
         "X-Requested-With": "XMLHttpRequest",
         "Accept": "application/json"
@@ -295,7 +373,7 @@
     if (!form) { return; }
     form.addEventListener("submit", function (event) {
       event.preventDefault();
-      submitForm(form);
+      submitForm(form, event && event.submitter ? event.submitter : null);
     });
   });
 

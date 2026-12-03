@@ -15,7 +15,7 @@ import subprocess
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import pytest
 from django.urls import reverse
@@ -150,6 +150,36 @@ def _page(client, reviewer, application):
     return client.get(
         reverse("admin_hub:agreement", args=[application.pk])
     ).content.decode()
+
+
+def _review_action_path(application) -> str:
+    return str(
+        reverse(
+            "admin:registrations_registrationapplication_review-action",
+            args=[application.pk],
+        )
+    )
+
+
+def _posted_body(result, index: int = 0):
+    """The serialized body of the POST the script performed."""
+    posts = [call for call in result["fetchCalls"] if call["method"] == "POST"]
+    assert len(posts) == 1 + index, f"expected {1 + index} POST(s), got {len(posts)}"
+    return posts[index]["url"], dict(posts[index]["body"])
+
+
+def _replay(authed_client, url, fields):
+    """POST the browser-serialized body at the real review-action endpoint.
+
+    The harness never contacts Django; replaying its exact body against the
+    live endpoint is what exposes a payload the server cannot dispatch.
+    """
+    return authed_client.post(
+        url,
+        data=urlencode(fields),
+        content_type="application/x-www-form-urlencoded",
+        headers={"x-requested-with": "XMLHttpRequest"},
+    )
 
 
 def _ready_payload(application, agreement):
@@ -395,3 +425,232 @@ def test_timeout_recovery_does_not_offer_a_blind_retry(
     assert result["generateHidden"] is True
     assert result["retryHidden"] in (None, True)
     assert result["pendingCalloutHidden"] is True
+
+
+def test_generate_click_posts_the_action_field_the_endpoint_dispatches_on(
+    client, acting_reviewer, application_with_agreement, local_agreement
+):
+    """A real submit must reach the endpoint with the dispatch field.
+
+    Two browser facts combine here:
+
+    * ``form.action`` is shadowed by the form's ``name="action"`` submit
+      button (form named property access), so reading ``form.action`` yields
+      an element, not the endpoint URL;
+    * ``new FormData(form)`` never includes the submitter, so the same button
+      is missing from the body.
+
+    Either defect leaves the endpoint without an ``action`` value, and it then
+    answers with its HTML change-page redirect. The fetch sees HTML, the panel
+    reports a failed status check, and nothing is ever requested.
+    """
+    body = _page(client, acting_reviewer, application_with_agreement)
+    assert 'value="generate_pdf"' in body, "the fixture must offer generate"
+
+    result = _run(
+        body,
+        [{"type": "submit", "selector": '[data-pdf-action="generate_pdf"]'}],
+        [{"status": "pending", "can_generate": False, "can_retry": False,
+          "ready": False}],
+    )
+
+    url, fields = _posted_body(result)
+    assert url == _review_action_path(application_with_agreement)
+    assert fields.get("action") == "generate_pdf"
+    assert fields.get("agreement_id") == str(local_agreement.pk)
+    assert fields.get("csrfmiddlewaretoken"), "the CSRF token must still be sent"
+
+    response = _replay(client, url, fields)
+
+    assert response.status_code == 200, response.content[:400]
+    assert response.json()["status"] == "pending"
+    assert (
+        GeneratedAgreementDocument.objects.filter(agreement=local_agreement).count()
+        == 1
+    )
+
+
+def test_keyboard_submit_also_posts_the_action_field(
+    client, acting_reviewer, application_with_agreement, local_agreement
+):
+    """Enter-key submission may arrive without a submitter element.
+
+    Chromium and Firefox set ``submitter`` to the default button, but the
+    action must survive the path where the event carries none.
+    """
+    body = _page(client, acting_reviewer, application_with_agreement)
+
+    result = _run(
+        body,
+        [
+            {
+                "type": "submit",
+                "selector": '[data-pdf-action="generate_pdf"]',
+                "submitter": None,
+            }
+        ],
+        [{"status": "pending", "can_generate": False, "can_retry": False,
+          "ready": False}],
+    )
+
+    url, fields = _posted_body(result)
+    assert url == _review_action_path(application_with_agreement)
+    assert fields.get("action") == "generate_pdf"
+
+    response = _replay(client, url, fields)
+
+    assert response.status_code == 200, response.content[:400]
+    assert response.json()["status"] == "pending"
+
+
+def test_retry_click_posts_the_retry_action_field(
+    client, acting_reviewer, application_with_agreement, local_agreement
+):
+    _document(
+        local_agreement,
+        status=GeneratedAgreementDocument.Status.FAILED,
+    )
+    body = _page(client, acting_reviewer, application_with_agreement)
+    assert 'data-pdf-action="retry_pdf"' in body, "the fixture must offer retry"
+
+    result = _run(
+        body,
+        [{"type": "submit", "selector": '[data-pdf-action="retry_pdf"]'}],
+        [{"status": "pending", "can_generate": False, "can_retry": False,
+          "ready": False}],
+    )
+
+    url, fields = _posted_body(result)
+    assert url == _review_action_path(application_with_agreement)
+    assert fields.get("action") == "retry_pdf"
+    assert fields.get("agreement_id") == str(local_agreement.pk)
+
+    response = _replay(client, url, fields)
+
+    assert response.status_code == 200, response.content[:400]
+    assert response.json()["status"] == "pending"
+    document = GeneratedAgreementDocument.objects.get(agreement=local_agreement)
+    assert document.status == GeneratedAgreementDocument.Status.PENDING
+
+
+def test_promoted_retry_control_posts_the_retry_action_not_generate(
+    client, acting_reviewer, application_with_agreement, local_agreement
+):
+    """After a failed poll the generate form becomes the retry control.
+
+    The promoted control must submit ``retry_pdf``; re-sending
+    ``generate_pdf`` would be refused by the service it now points at.
+    """
+    body = _page(client, acting_reviewer, application_with_agreement)
+    body = body.replace(
+        "data-pdf-initial-status=\"unrequested\"",
+        "data-pdf-initial-status=\"unrequested\" data-pdf-poll-interval=\"1\"",
+    )
+
+    result = _run(
+        body,
+        [
+            {"type": "submit", "selector": '[data-pdf-action="generate_pdf"]'},
+            {"type": "tick"},
+            {"type": "submit", "selector": '[data-pdf-action="retry_pdf"]'},
+        ],
+        [
+            {"status": "pending", "can_generate": False, "can_retry": False,
+             "ready": False},
+            {"status": "failed", "can_generate": False, "can_retry": True,
+             "ready": False},
+            {"status": "pending", "can_generate": False, "can_retry": False,
+             "ready": False},
+        ],
+    )
+
+    assert result["postCount"] == 2, "two clicks must post exactly twice"
+    url, fields = _posted_body(result, index=1)
+    assert url == _review_action_path(application_with_agreement)
+    assert fields.get("action") == "retry_pdf"
+
+
+def test_promoted_retry_control_survives_a_submitter_less_submit(
+    client, acting_reviewer, application_with_agreement, local_agreement
+):
+    """The promoted control must resolve ``retry_pdf`` without a submitter.
+
+    The fallback cannot rely on the original button value: promotion rewrites
+    it, so a keyboard submit of the promoted control must still send
+    ``retry_pdf`` and not the stale ``generate_pdf``.
+    """
+    body = _page(client, acting_reviewer, application_with_agreement)
+    body = body.replace(
+        "data-pdf-initial-status=\"unrequested\"",
+        "data-pdf-initial-status=\"unrequested\" data-pdf-poll-interval=\"1\"",
+    )
+
+    result = _run(
+        body,
+        [
+            {"type": "submit", "selector": '[data-pdf-action="generate_pdf"]'},
+            {"type": "tick"},
+            {
+                "type": "submit",
+                "selector": '[data-pdf-action="retry_pdf"]',
+                "submitter": None,
+            },
+        ],
+        [
+            {"status": "pending", "can_generate": False, "can_retry": False,
+             "ready": False},
+            {"status": "failed", "can_generate": False, "can_retry": True,
+             "ready": False},
+            {"status": "pending", "can_generate": False, "can_retry": False,
+             "ready": False},
+        ],
+    )
+
+    assert result["postCount"] == 2
+    url, fields = _posted_body(result, index=1)
+    assert url == _review_action_path(application_with_agreement)
+    assert fields.get("action") == "retry_pdf"
+
+
+def test_input_submit_control_still_posts_the_action_field(
+    client, acting_reviewer, application_with_agreement, local_agreement
+):
+    """An ``<input type="submit">`` is not a successful control either.
+
+    Serializing the form never includes it, so treating it as an existing
+    field would drop the action again. The fallback must also find it when the
+    submit arrives without a submitter element.
+    """
+    body = _page(client, acting_reviewer, application_with_agreement)
+    button = (
+        '<button type="submit" name="action" value="generate_pdf" '
+        'class="btn btn-secondary">Sagatavot PDF</button>'
+    )
+    assert button in body, "the fixture markup changed; update this test"
+    body = body.replace(
+        button,
+        '<input type="submit" name="action" value="generate_pdf" '
+        'class="btn btn-secondary">',
+    )
+
+    result = _run(
+        body,
+        [
+            {
+                "type": "submit",
+                "selector": '[data-pdf-action="generate_pdf"]',
+                "submitter": None,
+            }
+        ],
+        [{"status": "pending", "can_generate": False, "can_retry": False,
+          "ready": False}],
+    )
+
+    url, fields = _posted_body(result)
+    assert url == _review_action_path(application_with_agreement)
+    assert fields.get("action") == "generate_pdf"
+
+    response = _replay(client, url, fields)
+
+    assert response.status_code == 200, response.content[:400]
+    assert response.json()["status"] == "pending"
