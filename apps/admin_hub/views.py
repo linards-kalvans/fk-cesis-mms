@@ -631,7 +631,6 @@ def agreement_view(request, pk: int):
         and objects.member.status == Member.Status.ACTIVE
     )
     can_regenerate = can_change and agreement_state == Agreement.State.VOID
-    can_mark_sent = can_change and agreement_state == Agreement.State.GENERATED
     can_set_signing_path = (
         can_change and agreement_state not in terminal_agreement_states
     )
@@ -673,17 +672,30 @@ def agreement_view(request, pk: int):
     # registered admin review-action endpoint (the Hub is a skin, not a second
     # business-logic layer).
     from apps.agreements.models import GeneratedAgreementDocument
-    from apps.agreements.document_generation import (
-        local_document_control_state,
-    )
+    from apps.agreements.document_generation import local_document_status
 
     local_document = GeneratedAgreementDocument.objects.filter(
         agreement=agreement
     ).first()
-    local_controls = local_document_control_state(agreement, local_document)
-    local_ready = (
-        local_document is not None
-        and local_document.status == GeneratedAgreementDocument.Status.READY
+    local_status = local_document_status(agreement, local_document)
+    local_ready = bool(local_status["ready"])
+    is_local = (
+        agreement.document_backend == Agreement.DocumentBackend.LOCAL
+    )
+    has_signed_artifact = bool(agreement.signed_artifact)
+    can_mark_signed = _step_is_actionable(steps, "signed")
+    has_billing_plan = plan is not None and bool(first_billing_month)
+    # A local signature confirmation must match the service's own guards: the
+    # verified ready PDF and a real uploaded artifact. Legacy rows keep the
+    # existing contract, where the scan may be filed after signing.
+    can_confirm_signed = (
+        can_change
+        and can_mark_signed
+        and has_billing_plan
+        and (
+            not is_local
+            or (local_ready and has_signed_artifact)
+        )
     )
 
     return render(
@@ -712,20 +724,34 @@ def agreement_view(request, pk: int):
                 else bool(agreement.external_id)
             ),
             "local_document": local_document,
-            "local_can_generate": local_controls["generate"],
-            "local_can_retry": local_controls["retry"],
-            "has_signed_artifact": bool(agreement.signed_artifact),
+            "local_status": local_status,
+            # Every local mutation is permission-gated at the endpoint; the
+            # render must not offer a control a view-only staff account would
+            # only be refused.
+            "local_can_generate": (
+                local_status["can_generate"] and can_change
+            ),
+            "local_can_retry": local_status["can_retry"] and can_change,
+            # A local row's step-4 marker follows the ready PDF, not a manual
+            # send; only a genuinely pending job shows the waiting callout.
+            "show_pdf_pending_callout": (
+                local_status["status"] == "pending"
+                if is_local
+                else not bool(agreement.external_id)
+            ),
+            "local_signing_artifact_required": is_local,
+            "has_signed_artifact": has_signed_artifact,
             # Read step 6's own state rather than recomputing its rule here.
             # The seven-step pipeline no longer has a standalone plan step;
             # signing still requires this saved plan and first month.
-            "has_billing_plan": (
-                plan is not None and bool(first_billing_month)
-            ),
+            "has_billing_plan": has_billing_plan,
             # mark_agreement_signed refuses any state but GENERATED/SENT, and
             # raises a raw English ValueError the admin has no Latvian mapping
-            # for. The artifact clause used to mask that by accident on the
-            # already-signed page; dropping it exposed the real gap.
-            "can_mark_signed": _step_is_actionable(steps, "signed"),
+            # for. Keep the state gate separate from the billing and local-PDF
+            # clauses so each disabled reason stays independently testable.
+            "can_change": can_change,
+            "can_mark_signed": can_mark_signed,
+            "can_confirm_signed": can_confirm_signed,
             # Step 6's controls, surfaced here because signing needs them.
             # Editable only while the plan is still an intent on the
             # agreement; once locked, the BillingRecord owns it and step 6
@@ -737,7 +763,6 @@ def agreement_view(request, pk: int):
             "can_void_document": can_void_document,
             "can_discontinue": can_discontinue,
             "can_regenerate": can_regenerate,
-            "can_mark_sent": can_mark_sent,
             "can_set_signing_path": can_set_signing_path,
             "discontinuation_invoices": discontinuation_invoices,
             "discontinuation_outcomes": discontinuation_outcomes,
@@ -753,6 +778,57 @@ def agreement_view(request, pk: int):
             "lifecycle_events": build_agreement_timeline(agreement)[:20],
         },
     )
+
+
+@staff_member_required
+@require_GET
+def agreement_pdf_status_view(request, pk: int, agreement_id: int):
+    """Private status/control GET for the current local agreement's PDF.
+
+    Same permission rule as the review-action endpoints that start and retry
+    generation: a staff account without ``change_registrationapplication``
+    gets 403, exactly as a POST would. The response carries no PDF bytes,
+    snapshot or file metadata, and is explicitly non-cacheable.
+    """
+    from django.core.exceptions import PermissionDenied
+    from django.http import Http404, JsonResponse
+    from django.shortcuts import get_object_or_404
+
+    from apps.agreements.document_generation import local_document_status
+    from apps.agreements.models import Agreement, GeneratedAgreementDocument
+    from apps.registrations.models import RegistrationApplication
+
+    application = get_object_or_404(RegistrationApplication, pk=pk)
+    if not _application_admin_has_change_permission(request, application):
+        raise PermissionDenied
+    agreement = Agreement.objects.filter(
+        pk=agreement_id,
+        member_id=application.approved_member_id,
+        is_current=True,
+        document_backend=Agreement.DocumentBackend.LOCAL,
+    ).first()
+    if agreement is None:
+        raise Http404("Lokālais līgums nav atrasts.")
+    document = GeneratedAgreementDocument.objects.filter(
+        agreement=agreement
+    ).first()
+    payload = local_document_status(agreement, document)
+    if payload["ready"]:
+        from urllib.parse import urlencode
+
+        from django.urls import reverse
+
+        download_url = reverse(
+            "admin:registrations_registrationapplication_docuseal_document",
+            args=[application.pk, agreement.pk],
+        )
+        next_url = reverse("admin_hub:agreement", args=[application.pk])
+        payload["download_url"] = (
+            f"{download_url}?{urlencode({'next': next_url})}"
+        )
+    response = JsonResponse(payload, json_dumps_params={"ensure_ascii": False})
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 @staff_member_required

@@ -62,7 +62,7 @@ def test_agreement_page_renders_all_three_step_cards(
     assert "Parakstītais līgums" in body
 
 
-def test_local_row_with_stray_external_id_and_no_ready_pdf_advertises_no_document(
+def test_local_row_with_stray_external_id_and_no_ready_pdf_hides_download(
     client, reviewer, application_with_agreement
 ):
     """A local row trusts only its own ready file, never a stray provider id.
@@ -70,7 +70,9 @@ def test_local_row_with_stray_external_id_and_no_ready_pdf_advertises_no_documen
     ``external_id`` belongs to legacy DocuSeal rows. A local row that carries
     one by accident (manual data fix, a provider-era migration, a failed
     backfill) still has no locally prepared PDF, so the Hub must not render an
-    enabled download — the download view would refuse it anyway.
+    enabled download — the download view would refuse it anyway. The href is
+    still pre-rendered on a hidden anchor so an AJAX "ready" response that
+    omits the URL can reveal it without a reload.
     """
     from apps.agreements.models import Agreement, GeneratedAgreementDocument
 
@@ -97,33 +99,36 @@ def test_local_row_with_stray_external_id_and_no_ready_pdf_advertises_no_documen
         "admin:registrations_registrationapplication_docuseal_document",
         args=[application_with_agreement.pk, agreement.pk],
     )
-    assert download_url not in body
+    hidden_download = re.search(
+        r'<a[^>]*data-pdf-download[^>]*href="[^"]+"[^>]*hidden[^>]*>',
+        body,
+        re.DOTALL,
+    )
+    assert hidden_download is not None
+    assert download_url in hidden_download.group(0)
     assert "Dokuments vēl nav pieejams" in body
 
 
-def test_agreement_page_posts_mark_sent_to_the_existing_endpoint(
+def test_agreement_page_offers_no_hub_send_action(
     client, reviewer, application_with_agreement
 ):
+    """Staff email the PDF themselves; the Hub no longer sends it."""
     client.force_login(reviewer)
     url = reverse("admin_hub:agreement", args=[application_with_agreement.pk])
     body = client.get(url).content.decode()
-    assert reverse(
-        "admin:registrations_registrationapplication_review-action",
-        args=[application_with_agreement.pk],
-    ) in body
-    assert 'value="mark_agreement_sent"' in body
+    assert 'value="mark_agreement_sent"' not in body
+    assert "Atzīmēt kā nosūtītu" not in body
 
 
-def test_mark_signed_is_enabled_without_an_uploaded_artifact(
-    client, reviewer, application_with_agreement
+def test_legacy_mark_signed_is_enabled_without_an_uploaded_artifact(
+    client, acting_reviewer, application_with_agreement
 ):
-    """The upload is optional, and the Hub was the only thing claiming
-    otherwise.
+    """Legacy (DocuSeal) uploads stay optional.
 
-    ``mark_agreement_signed`` never reads ``signed_artifact`` — its guards are
-    state, billing plan, first billing month and plan activity. The club signs
-    on paper and files the scan afterwards, so gating the transition on the
-    file blocked a transition the domain permits.
+    The local backend requires a ready PDF plus an uploaded artifact (see the
+    ``test_local_mark_signed_*`` cases); legacy rows keep their existing
+    contract, where the club signs on paper and files the scan afterwards.
+    The fixture is pinned to the legacy backend by the suite's conftest.
     """
     agreement = application_with_agreement.approved_member.agreements.get(
         is_current=True
@@ -136,7 +141,7 @@ def test_mark_signed_is_enabled_without_an_uploaded_artifact(
         "the approved_application fixture's default plan must already be set"
     )
 
-    client.force_login(reviewer)
+    client.force_login(acting_reviewer)
     url = reverse("admin_hub:agreement", args=[application_with_agreement.pk])
     body = client.get(url).content.decode()
     tags = _signed_button_tags(body)
@@ -147,7 +152,7 @@ def test_mark_signed_is_enabled_without_an_uploaded_artifact(
 
 
 def test_mark_signed_is_disabled_without_a_billing_plan(
-    client, reviewer, application_with_agreement
+    client, acting_reviewer, application_with_agreement
 ):
     """The signed transition materialises the BillingRecord from the
     agreement's plan, so step 6 must be done before step 5 can complete."""
@@ -162,7 +167,7 @@ def test_mark_signed_is_disabled_without_a_billing_plan(
         update_fields=["state", "sent_at", "billing_plan", "first_billing_month"]
     )
 
-    client.force_login(reviewer)
+    client.force_login(acting_reviewer)
     url = reverse("admin_hub:agreement", args=[application_with_agreement.pk])
     body = client.get(url).content.decode()
     assert "Vispirms norādiet maksas plānu" in body
@@ -171,7 +176,7 @@ def test_mark_signed_is_disabled_without_a_billing_plan(
 
 
 def test_mark_signed_is_disabled_with_artifact_but_no_billing_plan(
-    client, reviewer, application_with_agreement
+    client, acting_reviewer, application_with_agreement
 ):
     """The artifact is present and only the billing plan is missing, so the
     disabled state cannot be explained by the artifact.
@@ -200,7 +205,7 @@ def test_mark_signed_is_disabled_with_artifact_but_no_billing_plan(
         ]
     )
 
-    client.force_login(reviewer)
+    client.force_login(acting_reviewer)
     url = reverse("admin_hub:agreement", args=[application_with_agreement.pk])
     body = client.get(url).content.decode()
     tags = _signed_button_tags(body)
@@ -208,7 +213,7 @@ def test_mark_signed_is_disabled_with_artifact_but_no_billing_plan(
 
 
 def test_mark_signed_is_enabled_with_a_plan_and_an_artifact(
-    client, reviewer, application_with_agreement
+    client, acting_reviewer, application_with_agreement
 ):
     """Complements the disabled-state tests above: without an enabled case, a
     bug that always renders `disabled` would pass all of them silently."""
@@ -225,11 +230,189 @@ def test_mark_signed_is_enabled_with_a_plan_and_an_artifact(
         "the approved_application fixture's default plan must already be set"
     )
 
-    client.force_login(reviewer)
+    client.force_login(acting_reviewer)
     url = reverse("admin_hub:agreement", args=[application_with_agreement.pk])
     body = client.get(url).content.decode()
     tags = _signed_button_tags(body)
     assert all("disabled" not in tag for tag in tags)
+
+
+def _local_agreement(agreement, *, ready_pdf, artifact):
+    """Turn the fixture's agreement into a local row with optional artifacts."""
+    from apps.agreements.models import Agreement, GeneratedAgreementDocument
+
+    Agreement.objects.filter(pk=agreement.pk).update(
+        document_backend=Agreement.DocumentBackend.LOCAL
+    )
+    agreement.refresh_from_db()
+    agreement.state = agreement.State.SENT
+    agreement.sent_at = timezone.now()
+    if ready_pdf:
+        GeneratedAgreementDocument.objects.create(
+            agreement=agreement,
+            status=GeneratedAgreementDocument.Status.READY,
+            template_version="v1-2026-11",
+            signing_path=agreement.signing_path,
+            snapshot={},
+            provenance={"template_version": "v1-2026-11"},
+            file="agreements/generated/2026/12/ready.pdf",
+            ready_at=timezone.now(),
+        )
+    if artifact:
+        agreement.signed_artifact.save(
+            "signed.pdf", ContentFile(b"%PDF-1.7"), save=False
+        )
+    agreement.save(
+        update_fields=["state", "sent_at", "signed_artifact", "updated_at"]
+    )
+    return agreement
+
+
+def test_local_mark_signed_is_disabled_without_a_ready_pdf(
+    client, acting_reviewer, application_with_agreement
+):
+    """Local signing also needs the prepared PDF, even with an upload."""
+    agreement = application_with_agreement.approved_member.agreements.get(
+        is_current=True
+    )
+    _local_agreement(agreement, ready_pdf=False, artifact=True)
+
+    client.force_login(acting_reviewer)
+    body = client.get(
+        reverse("admin_hub:agreement", args=[application_with_agreement.pk])
+    ).content.decode()
+
+    assert all("disabled" in tag for tag in _signed_button_tags(body))
+    assert "obligāti" in body
+    assert "sagatavots PDF" in body
+    assert "augšupielādēts parakstītais fails" in body
+
+
+def test_local_mark_signed_is_disabled_without_an_uploaded_artifact(
+    client, acting_reviewer, application_with_agreement
+):
+    """A ready PDF alone does not satisfy the local signing contract."""
+    agreement = application_with_agreement.approved_member.agreements.get(
+        is_current=True
+    )
+    _local_agreement(agreement, ready_pdf=True, artifact=False)
+
+    client.force_login(acting_reviewer)
+    body = client.get(
+        reverse("admin_hub:agreement", args=[application_with_agreement.pk])
+    ).content.decode()
+
+    assert all("disabled" in tag for tag in _signed_button_tags(body))
+
+
+def test_local_mark_signed_is_enabled_with_a_ready_pdf_and_artifact(
+    client, acting_reviewer, application_with_agreement
+):
+    agreement = application_with_agreement.approved_member.agreements.get(
+        is_current=True
+    )
+    _local_agreement(agreement, ready_pdf=True, artifact=True)
+
+    client.force_login(acting_reviewer)
+    body = client.get(
+        reverse("admin_hub:agreement", args=[application_with_agreement.pk])
+    ).content.decode()
+
+    assert all("disabled" not in tag for tag in _signed_button_tags(body))
+    # The client-side unlock uses these panel flags when the PDF becomes
+    # ready without a reload while an artifact is already on file.
+    assert 'data-pdf-signing-allowed="true"' in body
+    assert 'data-pdf-has-artifact="true"' in body
+
+
+def test_view_only_staff_never_receives_a_js_unlockable_signing_panel(
+    client, reviewer, application_with_agreement
+):
+    """The polling script may only unlock buttons the account could POST.
+
+    A view-only staff account sees the page, but every review-action endpoint
+    would refuse it. Both the server-rendered disabled state and the panel
+    flag that drives the in-place unlock must therefore honour ``can_change``.
+    """
+    agreement = application_with_agreement.approved_member.agreements.get(
+        is_current=True
+    )
+    _local_agreement(agreement, ready_pdf=True, artifact=True)
+
+    client.force_login(reviewer)
+    body = client.get(
+        reverse("admin_hub:agreement", args=[application_with_agreement.pk])
+    ).content.decode()
+
+    assert all("disabled" in tag for tag in _signed_button_tags(body))
+    assert 'data-pdf-signing-allowed="false"' in body
+    assert 'data-pdf-has-artifact="true"' in body
+
+
+def test_signed_upload_copy_matches_the_backend_formats(
+    client, reviewer, application_with_agreement
+):
+    """The help text must not promise formats the upload service rejects."""
+    client.force_login(reviewer)
+    body = client.get(
+        reverse("admin_hub:agreement", args=[application_with_agreement.pk])
+    ).content.decode()
+
+    assert "PDF vai .edoc" in body
+    assert "PDF, JPG" not in body
+    assert 'accept=".pdf,.edoc"' in body
+
+
+@pytest.mark.parametrize(
+    ("document_status", "expected_visible"),
+    [
+        (None, False),
+        ("pending", True),
+        ("failed", False),
+        ("ready", False),
+    ],
+)
+def test_local_pending_callout_only_shows_for_a_real_pending_job(
+    client,
+    reviewer,
+    application_with_agreement,
+    document_status,
+    expected_visible,
+):
+    from apps.agreements.models import Agreement, GeneratedAgreementDocument
+
+    agreement = application_with_agreement.approved_member.agreements.get(
+        is_current=True
+    )
+    Agreement.objects.filter(pk=agreement.pk).update(
+        document_backend=Agreement.DocumentBackend.LOCAL
+    )
+    agreement.refresh_from_db()
+    if document_status is not None:
+        GeneratedAgreementDocument.objects.create(
+            agreement=agreement,
+            status=document_status,
+            template_version="v1-2026-11",
+            signing_path=agreement.signing_path,
+            snapshot={},
+            provenance={"template_version": "v1-2026-11"},
+            file=(
+                "agreements/generated/2026/12/ready.pdf"
+                if document_status == "ready"
+                else ""
+            ),
+        )
+
+    client.force_login(reviewer)
+    body = client.get(
+        reverse("admin_hub:agreement", args=[application_with_agreement.pk])
+    ).content.decode()
+
+    callout = re.search(
+        r"<div[^>]*data-pdf-pending-callout[^>]*>", body, re.DOTALL
+    )
+    assert callout is not None, "the local panel needs a callout JS can toggle"
+    assert ("hidden" in callout.group(0)) is (not expected_visible)
 
 
 def test_page_shows_the_lifecycle_timeline(
@@ -469,7 +652,7 @@ def test_plan_then_sign_completes_without_leaving_the_agreement_page(
     ],
 )
 def test_step_five_controls_match_the_services_own_state_guards(
-    client, reviewer, application_with_agreement, state, plan_editable, sign_offered
+    client, acting_reviewer, application_with_agreement, state, plan_editable, sign_offered
 ):
     """Every agreement state, against both endpoints' real guards.
 
@@ -503,7 +686,7 @@ def test_step_five_controls_match_the_services_own_state_guards(
         "the plan must be set, so the plan is never what disables the button"
     )
 
-    client.force_login(reviewer)
+    client.force_login(acting_reviewer)
     body = client.get(
         reverse("admin_hub:agreement", args=[application_with_agreement.pk])
     ).content.decode()
@@ -567,16 +750,15 @@ def _detail_block(body: str, marker: str) -> str:
         "void_offered",
         "discontinue_offered",
         "regenerate_offered",
-        "mark_sent_enabled",
         "signing_path_editable",
     ),
     [
-        ("generated", True, False, False, True, True),
-        ("sent", True, False, False, False, True),
-        ("signed", True, True, False, False, True),
-        ("void", False, False, True, False, False),
-        ("superseded", False, False, False, False, False),
-        ("discontinued", False, False, False, False, False),
+        ("generated", True, False, False, True),
+        ("sent", True, False, False, True),
+        ("signed", True, True, False, True),
+        ("void", False, False, True, False),
+        ("superseded", False, False, False, False),
+        ("discontinued", False, False, False, False),
     ],
 )
 def test_agreement_lifecycle_panel_matches_state_and_permission_gates(
@@ -587,7 +769,6 @@ def test_agreement_lifecycle_panel_matches_state_and_permission_gates(
     void_offered,
     discontinue_offered,
     regenerate_offered,
-    mark_sent_enabled,
     signing_path_editable,
 ):
     agreement = application_with_agreement.approved_member.agreements.get(
@@ -611,12 +792,8 @@ def test_agreement_lifecycle_panel_matches_state_and_permission_gates(
     assert ("data-discontinue-membership" in body) is discontinue_offered
     assert ('value="regenerate_agreement"' in body) is regenerate_offered
     assert ('name="signing_path"' in body) is signing_path_editable
-
-    mark_sent = re.search(
-        r'<button[^>]*value="mark_agreement_sent"[^>]*>', body
-    )
-    assert mark_sent is not None
-    assert ("disabled" in mark_sent.group(0)) is (not mark_sent_enabled)
+    assert 'value="mark_agreement_sent"' not in body
+    assert "Atzīmēt kā nosūtītu" not in body
 
 
 def test_terminal_agreement_states_hide_misleading_mutation_controls(
