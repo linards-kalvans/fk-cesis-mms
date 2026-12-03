@@ -28,6 +28,12 @@ AGREEMENT_PROVIDER_DISABLED_MESSAGE = (
 
 # Local generation/lifecycle refusals are raised as stable, PII-free codes.
 _LOCAL_LIFECYCLE_MESSAGES: dict[str, str] = {
+    "document_generation_unavailable": (
+        "Lokālo līguma PDF šobrīd nevar sagatavot."
+    ),
+    "not_retryable": (
+        "Šo līguma PDF nevar sagatavot atkārtoti. Pārlādējiet lapu."
+    ),
     "document_not_ready": "Lokālais līguma PDF vēl nav sagatavots.",
     "document_unavailable": "Lokālais līguma PDF nav pieejams.",
     "document_integrity": "Lokālā līguma PDF pārbaude neizdevās.",

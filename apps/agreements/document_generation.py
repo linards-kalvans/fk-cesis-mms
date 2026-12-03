@@ -294,6 +294,40 @@ def retry_document_generation(
     return cast(GeneratedAgreementDocument, document)
 
 
+def local_document_status(
+    agreement: Agreement | None,
+    document: GeneratedAgreementDocument | None,
+) -> dict[str, object]:
+    """Privacy-safe status/control payload shared by page and polling GET.
+
+    The payload never carries the frozen snapshot, file name, hash or PDF
+    bytes: the authorized download route remains the only way to read a ready
+    artifact. ``can_retry`` mirrors the same control policy the generate/retry
+    services enforce, so a stale pending job is distinguishable from a fresh
+    one without changing either service.
+    """
+    controls = local_document_control_state(agreement, document)
+    if document is None:
+        status = "unrequested"
+    elif (
+        document.status == GeneratedAgreementDocument.Status.READY
+        and document.file.name
+    ):
+        status = "ready"
+    elif document.status == GeneratedAgreementDocument.Status.FAILED:
+        status = "failed"
+    elif document.status == GeneratedAgreementDocument.Status.PENDING:
+        status = "stale_pending" if controls["retry"] else "pending"
+    else:
+        status = "unrequested"
+    return {
+        "status": status,
+        "can_generate": controls["generate"],
+        "can_retry": controls["retry"],
+        "ready": status == "ready",
+    }
+
+
 def get_ready_document(agreement: Agreement) -> GeneratedAgreementDocument:
     """Return the agreement's ready document or fail closed.
 

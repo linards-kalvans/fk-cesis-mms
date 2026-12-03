@@ -14,6 +14,11 @@ urlpatterns = [
         name="correction-messages",
     ),
     path("pieteikumi/<int:pk>/ligums/", views.agreement_view, name="agreement"),
+    path(
+        "pieteikumi/<int:pk>/ligums/pdf/<int:agreement_id>/",
+        views.agreement_pdf_status_view,
+        name="agreement_pdf_status",
+    ),
     path("pieteikumi/<int:pk>/maksajumi/", views.billing_view, name="billing"),
     path("rekini/", views.invoices_view, name="invoices"),
     path("eksporti/", views.exports_view, name="exports"),

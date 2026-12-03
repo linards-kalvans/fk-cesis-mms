@@ -196,10 +196,11 @@ OCR_ENCRYPTION_KEY = os.environ.get("OCR_ENCRYPTION_KEY", "")
 # fail-closed offline mode — no provider calls, queued provider work or
 # lifecycle mutation; staff PDF reads use the verified offline archive only).
 AGREEMENT_PROVIDER_MODE = os.environ.get("AGREEMENT_PROVIDER_MODE") or "stub"
-# Durable route for NEW agreements only: "docuseal" (legacy) or "local".
-# Existing rows keep the backend they were created with. An unsupported value
+# Durable route for NEW agreements only: "local" (default) or "docuseal"
+# (legacy). Existing rows keep the backend they were created with, and the
+# model default stays "docuseal" for historical ORM rows. An unsupported value
 # fails closed at creation time rather than silently defaulting.
-AGREEMENT_DOCUMENT_MODE = os.environ.get("AGREEMENT_DOCUMENT_MODE") or "docuseal"
+AGREEMENT_DOCUMENT_MODE = os.environ.get("AGREEMENT_DOCUMENT_MODE") or "local"
 # Explicit cutoff for NEW DocuSeal sessions. Defaults open to preserve legacy
 # behaviour; setting it false only stops rows without an issued submission.
 AGREEMENT_DOCUSEAL_CREATE_ENABLED = (

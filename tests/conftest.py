@@ -19,6 +19,20 @@ os.environ.setdefault("AGREEMENT_PROVIDER_MODE", "stub")
 os.environ.setdefault("OCR_PROVIDER_MODE", "stub")
 
 
+@pytest.fixture(autouse=True)
+def _pin_legacy_agreement_document_mode(settings):
+    """Keep ordinary fixtures on the legacy backend they were written for.
+
+    Before the local-PDF default, an unset ``AGREEMENT_DOCUMENT_MODE`` meant
+    DocuSeal; hundreds of fixtures build agreements implicitly and assert the
+    provider-era lifecycle. Pinning that setup here avoids rewriting unrelated
+    tests. Local-mode behaviour is covered by tests that set the mode, seed a
+    ``document_backend=local`` row, or read the production default through the
+    isolated settings snapshot subprocess.
+    """
+    settings.AGREEMENT_DOCUMENT_MODE = "docuseal"
+
+
 def pytest_configure(config):
     import django
 
