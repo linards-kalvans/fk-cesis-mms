@@ -17,6 +17,24 @@ Do **not** use archived implementation plans for current planning unless user ex
 
 ## 2. Current implemented baseline
 
+### DocuSeal offline mode — code-only implementation, operational gates open
+
+- Explicit disabled provider fencing and verified archive-backed staff PDF reads are implemented without changing defaults. The additive `agreements/0011_attested_primary_unsigned` migration adds the independently attested primary classification. Capture and reconciliation evidence, tested restore, exact-candidate acceptance and separate approvals remain outstanding; tests alone satisfy no phase or exit gate. No activation, shutdown or re-enable is authorized. Configuration, scope and sequence: `docs/docuseal-offline-mode.md`.
+
+### Legacy agreement archive — local implementation, reconciliation pending
+
+- Bounded MMS inventory, normalized private artifact capture and audited staff retrieval are implemented; the archive does not replace existing document routes. No provider export adapter, deployed-provider evidence, final reconciliation/delta or retirement authorization exists. Operational boundaries and remaining gates: `docs/legacy-agreement-archive.md`.
+
+### WeasyPrint Slice A — local implementation, acceptance pending
+
+- Local generation is implemented with DocuSeal still the default for new rows;
+  deployment, activation and release acceptance remain unapproved. Final isolated
+  PostgreSQL gate: **3273 passed, zero failures or skips**; independent reviews
+  approved after fixes. Exact-image, document-owner, authenticated browser,
+  manual signing and cutoff gates remain open. Evidence and outstanding recovery
+  work: `docs/acceptance/2026-11-26-weasyprint-slice-a.md`; operator guide:
+  `docs/local-agreement-pdfs.md`.
+
 ### Agreement PDF shadow forwarding — local implementation, acceptance pending
 
 - Default-off `AGREEMENT_PDF_SHADOW_ENABLED` mirrors future successful primary

@@ -11,6 +11,7 @@ from django.utils import timezone
 from apps.agreements.models import AgreementPDFShadow
 from apps.agreements.pdf_rendering import render_shadow_pdf, shadow_renderer_provenance
 from apps.agreements.shadow import delete_shadow_file
+from apps.integrations import agreement_platform
 
 
 def _failed(pk, code):
@@ -23,6 +24,9 @@ def render_agreement_pdf_shadow(shadow_id: int) -> None:
     row = AgreementPDFShadow.objects.filter(pk=shadow_id).first()
     if row is None or row.status != "pending":
         return
+    # A job queued before the switch must not render or mutate the pending row
+    # while the provider is explicitly disabled.
+    agreement_platform.ensure_provider_enabled()
     if not getattr(settings, "AGREEMENT_PDF_SHADOW_ENABLED", False):
         _failed(row.pk, "disabled")
         return

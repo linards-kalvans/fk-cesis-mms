@@ -192,8 +192,33 @@ TINY_IDP_API_KEY = os.environ.get("TINY_IDP_API_KEY", "")
 OCR_ENCRYPTION_KEY = os.environ.get("OCR_ENCRYPTION_KEY", "")
 
 # Agreement-platform integration (P5 Slice D — DocuSeal self-hosted).
+# Modes: "stub" (default), "docuseal" (live provider), "disabled" (explicit
+# fail-closed offline mode — no provider calls, queued provider work or
+# lifecycle mutation; staff PDF reads use the verified offline archive only).
 AGREEMENT_PROVIDER_MODE = os.environ.get("AGREEMENT_PROVIDER_MODE") or "stub"
+# Durable route for NEW agreements only: "local" (default) or "docuseal"
+# (legacy). Existing rows keep the backend they were created with, and the
+# model default stays "docuseal" for historical ORM rows. An unsupported value
+# fails closed at creation time rather than silently defaulting.
+AGREEMENT_DOCUMENT_MODE = os.environ.get("AGREEMENT_DOCUMENT_MODE") or "local"
+# Explicit cutoff for NEW DocuSeal sessions. Defaults open to preserve legacy
+# behaviour; setting it false only stops rows without an issued submission.
+AGREEMENT_DOCUSEAL_CREATE_ENABLED = (
+    os.environ.get("AGREEMENT_DOCUSEAL_CREATE_ENABLED", "true").lower() == "true"
+)
 AGREEMENT_PDF_SHADOW_ENABLED = os.environ.get("AGREEMENT_PDF_SHADOW_ENABLED", "false").lower() == "true"
+# Deployment namespace accepted by the legacy archive importer. This is not
+# the provider marker stored on Agreement.external_provider; keep the default
+# "docuseal" unless one deployment needs a distinct opaque namespace.
+LEGACY_ARCHIVE_SOURCE_NAMESPACE = (
+    os.environ.get("LEGACY_ARCHIVE_SOURCE_NAMESPACE") or "docuseal"
+)
+# Non-secret fingerprint of the DocuSeal API base stored with legacy shadow
+# rows. Required in "disabled" mode for offline shadow comparison; leave empty
+# to refuse every offline comparison. Never stores credentials or the raw URL.
+LEGACY_ARCHIVE_SHADOW_API_BASE_FINGERPRINT = (
+    os.environ.get("LEGACY_ARCHIVE_SHADOW_API_BASE_FINGERPRINT") or ""
+)
 DOCUSEAL_API_URL = os.environ.get("DOCUSEAL_API_URL", "")
 DOCUSEAL_API_KEY = os.environ.get("DOCUSEAL_API_KEY", "")
 DOCUSEAL_TEMPLATE_ID = os.environ.get("DOCUSEAL_TEMPLATE_ID", "")

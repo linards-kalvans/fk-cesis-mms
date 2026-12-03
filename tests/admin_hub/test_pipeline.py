@@ -368,3 +368,64 @@ def test_earlier_season_record_from_a_previous_agreement_is_not_flagged(
 
     objects = load_pipeline_objects(approved_application)
     assert objects.mismatched_record is None
+
+
+def test_local_ready_pdf_completes_handover_without_a_manual_send(
+    approved_application,
+):
+    """Local rows use PDF readiness for step 4; staff email it themselves.
+
+    ``sent_at`` belongs to the legacy provider handover and must not gate a
+    local row's pipeline.
+    """
+    from apps.agreements.models import Agreement, GeneratedAgreementDocument
+
+    agreement = approved_application.approved_member.agreements.get(
+        is_current=True
+    )
+    Agreement.objects.filter(pk=agreement.pk).update(
+        document_backend=Agreement.DocumentBackend.LOCAL,
+        sent_at=None,
+    )
+    GeneratedAgreementDocument.objects.create(
+        agreement=agreement,
+        status=GeneratedAgreementDocument.Status.READY,
+        template_version="v1-2026-11",
+        signing_path=agreement.signing_path,
+        snapshot={},
+        provenance={"template_version": "v1-2026-11"},
+        file="agreements/generated/2026/12/ready.pdf",
+    )
+
+    steps = build_pipeline(load_pipeline_objects(approved_application))
+    states = _states(steps)
+
+    assert states["handover"] == "done"
+    assert states["signed"] == "current"
+
+
+def test_local_pending_pdf_keeps_handover_open(approved_application):
+    from apps.agreements.models import Agreement, GeneratedAgreementDocument
+
+    agreement = approved_application.approved_member.agreements.get(
+        is_current=True
+    )
+    Agreement.objects.filter(pk=agreement.pk).update(
+        document_backend=Agreement.DocumentBackend.LOCAL,
+        sent_at=None,
+    )
+    GeneratedAgreementDocument.objects.create(
+        agreement=agreement,
+        status=GeneratedAgreementDocument.Status.PENDING,
+        template_version="v1-2026-11",
+        signing_path=agreement.signing_path,
+        snapshot={"frozen": True},
+        provenance={"template_version": "v1-2026-11"},
+    )
+
+    states = _states(
+        build_pipeline(load_pipeline_objects(approved_application))
+    )
+
+    assert states["handover"] == "current"
+    assert states["signed"] == "available"

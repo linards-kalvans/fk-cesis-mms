@@ -1,4 +1,5 @@
 {% extends "admin_hub/base_hub.html" %}
+{% load static %}
 
 {% block hub_title %}FK Cēsis Admin — {{ member.full_name }} · Līgums{% endblock %}
 {% block hub_page_class %}hub-page--flush{% endblock %}
@@ -77,23 +78,31 @@
               <button type="submit" name="action" value="regenerate_agreement" class="btn btn-secondary">&#8635; Ģenerēt atkārtoti</button>
             </form>
           {% endif %}
-          <form method="post" action="{{ review_action_url }}">
-            {% csrf_token %}
-            <input type="hidden" name="next" value="{{ request.path }}">
-            <button type="submit" name="action" value="mark_agreement_sent"
-                    class="btn btn-primary" {% if not can_mark_sent %}disabled{% endif %}>
-              Atzīmēt kā nosūtītu
-            </button>
-          </form>
         </div>
       </section>
 
       <section class="card">
         <div class="card__head {% if agreement.sent_at %}card__head--done{% endif %}">
-          <span class="card__step">{% if agreement.sent_at %}&#10003;{% else %}4{% endif %}</span>
+          <span class="card__step">{% if agreement.sent_at or local_status.ready %}&#10003;{% else %}4{% endif %}</span>
           <h2 class="anton">Lejupielāde un izsniegšana</h2>
         </div>
         <div class="card__body">
+          <div {% if agreement.document_backend == "local" %}
+                 data-pdf-panel
+                 data-pdf-status-url="{% url 'admin_hub:agreement_pdf_status' application.pk agreement.pk %}"
+                 data-pdf-agreement-id="{{ agreement.pk }}"
+                 data-pdf-initial-status="{{ local_status.status }}"
+                 data-pdf-initial-ready="{% if local_status.ready %}true{% else %}false{% endif %}"
+                 data-pdf-signing-allowed="{% if can_mark_signed and has_billing_plan and can_change %}true{% else %}false{% endif %}"
+                 data-pdf-has-artifact="{% if has_signed_artifact %}true{% else %}false{% endif %}"
+                 data-pdf-label-unrequested="Nav pieprasīts"
+                 data-pdf-label-pending="Gaida apstrādi"
+                 data-pdf-label-stale-pending="Gaida apstrādi (novecojis)"
+                 data-pdf-label-ready="Sagatavots"
+                 data-pdf-label-failed="Neizdevās"
+                 data-pdf-message-timeout="PDF sagatavošana joprojām nav pabeigta. Pārlādējiet lapu, lai pārbaudītu statusu."
+                 data-pdf-message-error="Neizdevās pārbaudīt PDF statusu. Pārlādējiet lapu, lai pārbaudītu statusu."
+               {% endif %}>
           <div class="dltile">
             <div class="dltile__icon">&#128196;</div>
             <div class="dltile__txt">
@@ -101,13 +110,64 @@
               <span>Ģenerēts {{ agreement.generated_at|date:"d.m.Y H:i" }}</span>
             </div>
             {% if agreement_document_ready %}
-              <a class="btn btn-primary"
+              <a class="btn btn-primary" data-pdf-download
                  href="{% url 'admin:registrations_registrationapplication_docuseal_document' application.pk agreement.pk %}?next={{ request.path|urlencode }}">&#8681; Lejupielādēt</a>
             {% else %}
-              <button type="button" class="btn btn-primary" disabled>&#8681; Lejupielādēt</button>
+              <button type="button" class="btn btn-primary" data-pdf-download-disabled disabled>&#8681; Lejupielādēt</button>
+              {% if agreement.document_backend == "local" %}
+                <a class="btn btn-primary" data-pdf-download
+                   href="{% url 'admin:registrations_registrationapplication_docuseal_document' application.pk agreement.pk %}?next={{ request.path|urlencode }}" hidden>&#8681; Lejupielādēt</a>
+              {% endif %}
             {% endif %}
           </div>
-          {% if not agreement_document_ready %}
+          {% if agreement.document_backend == "local" %}
+            <p class="hint" style="margin-top:14px" data-pdf-status
+               role="status" aria-live="polite">
+              Lokālā PDF statuss:
+              <strong data-pdf-status-label>{% if local_document %}{{ local_document.get_status_display }}{% else %}Nav pieprasīts{% endif %}</strong>
+            </p>
+            <p class="pdf-spinner" data-pdf-spinner role="status" aria-live="polite"
+               {% if local_status.status != "pending" %}hidden{% endif %}>
+              <span class="pdf-spinner__dot" aria-hidden="true"></span>
+              PDF tiek sagatavots fonā…
+            </p>
+            <p class="hint" data-pdf-error role="alert"
+               {% if local_status.status != "failed" %}hidden{% endif %}>
+              PDF sagatavošana neizdevās. Pārlādējiet lapu, lai mēģinātu vēlreiz.
+            </p>
+            <p class="hint" data-pdf-timeout role="alert" hidden>
+              PDF sagatavošana joprojām nav pabeigta. Pārlādējiet lapu, lai
+              pārbaudītu statusu.
+            </p>
+            {% if local_can_retry %}
+              <form method="post" action="{{ review_action_url }}" data-pdf-action-form
+                    data-pdf-action="retry_pdf">
+                {% csrf_token %}
+                <input type="hidden" name="next" value="{{ request.path }}">
+                <input type="hidden" name="agreement_id" value="{{ agreement.pk }}">
+                <button type="submit" name="action" value="retry_pdf" class="btn btn-secondary">Mēģināt vēlreiz</button>
+              </form>
+            {% endif %}
+            {% if local_can_generate %}
+              <form method="post" action="{{ review_action_url }}" data-pdf-action-form
+                    data-pdf-action="generate_pdf">
+                {% csrf_token %}
+                <input type="hidden" name="next" value="{{ request.path }}">
+                <input type="hidden" name="agreement_id" value="{{ agreement.pk }}">
+                <button type="submit" name="action" value="generate_pdf" class="btn btn-secondary">Sagatavot PDF</button>
+              </form>
+            {% endif %}
+          {% endif %}
+          {% if agreement.document_backend == "local" %}
+            <div class="callout callout--warn" style="margin-top:14px" data-pdf-pending-callout
+                 {% if not show_pdf_pending_callout %}hidden{% endif %}>
+              <span class="callout__icon">&#9888;</span>
+              <span>
+                Dokuments vēl nav pieejams — tas tiek sagatavots fonā. Atjaunini
+                lapu pēc brīža; ja tas neparādās, pārbaudi līguma sinhronizāciju.
+              </span>
+            </div>
+          {% elif not agreement_document_ready %}
             <div class="callout callout--warn" style="margin-top:14px">
               <span class="callout__icon">&#9888;</span>
               <span>
@@ -116,9 +176,12 @@
               </span>
             </div>
           {% endif %}
+          </div>
           <p class="hint" style="margin-top:14px">
-            Sistēma šobrīd neveic elektronisko parakstīšanu. Izdrukā, izsniedz vecākam
-            un augšupielādē parakstīto eksemplāru zemāk.
+            Sistēma PDF automātiski neizsūta. Lejupielādējiet gatavo PDF un
+            nosūtiet to vecākam pa e-pastu. Elektronisko parakstīšanu sistēma
+            neveic: izdrukājiet, izsniedziet vecākam un augšupielādējiet
+            parakstīto eksemplāru zemāk.
           </p>
         </div>
       </section>
@@ -192,10 +255,16 @@
             <input type="hidden" name="next" value="{{ request.path }}">
             <div class="dropzone">
               <div class="dropzone__icon">&#8679;</div>
-              <strong>Augšupielādē parakstīto līgumu <span class="muted">(neobligāti)</span></strong>
+              <strong>Augšupielādē parakstīto līgumu <span class="muted">{% if local_signing_artifact_required %}(obligāti){% else %}(neobligāti){% endif %}</span></strong>
               <p class="hint" style="margin:6px 0 14px">
-                PDF, JPG vai PNG · glabājas privātajā krātuvē. Parakstīšanu var
-                atzīmēt arī bez faila un pievienot to vēlāk.
+                {% if local_signing_artifact_required %}
+                  PDF vai .edoc · glabājas privātajā krātuvē. Lokālam
+                  līgumam augšupielādējiet parakstīto failu pirms
+                  parakstīšanas atzīmēšanas.
+                {% else %}
+                  PDF vai .edoc · glabājas privātajā krātuvē. Parakstīšanu
+                  var atzīmēt arī bez faila un pievienot to vēlāk.
+                {% endif %}
               </p>
               <input type="file" name="signed_artifact" accept=".pdf,.edoc">
               <div class="row" style="justify-content:center;margin-top:12px">
@@ -230,6 +299,12 @@
               </span>
             </div>
           {% endif %}
+          {% if local_signing_artifact_required %}
+            <p class="hint">
+              Lokālam līgumam pirms parakstīšanas atzīmēšanas nepieciešams
+              sagatavots PDF un augšupielādēts parakstītais fails.
+            </p>
+          {% endif %}
         </div>
         <div class="card__foot">
           <span class="hint">Solis 5 no 8</span>
@@ -242,8 +317,8 @@
                the reviewer's next task is that step, not this one. {% endcomment %}
             <input type="hidden" name="next" value="{% url 'admin_hub:billing' application.pk %}">
             <button type="submit" name="action" value="mark_agreement_signed"
-                    class="btn btn-red"
-                    {% if not has_billing_plan or not can_mark_signed %}disabled{% endif %}>
+                    class="btn btn-red" data-signing-submit
+                    {% if not can_confirm_signed %}disabled{% endif %}>
               Atzīmēt kā parakstītu →
             </button>
           </form>
@@ -479,15 +554,21 @@
       <a class="btn btn-secondary" href="{% url 'admin_hub:cockpit' application.pk %}">← Dati</a>
       <a class="btn btn-secondary" href="{% url 'admin_hub:billing' application.pk %}">Maksas plāns →</a>
       {% comment %} Submits the step-5 form via its id so the primary transition is
-         reachable without scrolling past three cards. The billing plan still
-         gates it, exactly as the in-card button does — the signed artifact
-         does not: mark_agreement_signed never reads it, so a club that signs
-         on paper and files the scan later is not blocked here. {% endcomment %}
+         reachable without scrolling past three cards. It mirrors the in-card
+         button exactly: the billing plan is required, and so are the ready
+         PDF plus uploaded artifact for a local agreement. Legacy rows keep
+         their previous contract, where an artifact is optional. {% endcomment %}
       <button type="submit" form="mark-signed-form" name="action" value="mark_agreement_signed"
-              class="btn btn-red"
-              {% if not has_billing_plan or not can_mark_signed %}disabled{% endif %}>
+              class="btn btn-red" data-signing-submit
+              {% if not can_confirm_signed %}disabled{% endif %}>
         Atzīmēt kā parakstītu →
       </button>
     </div>
   </div>
+{% endblock %}
+
+{% block hub_scripts %}
+  {% if agreement.document_backend == "local" %}
+    <script src="{% static 'admin_hub/agreement_pdf.js' %}" defer></script>
+  {% endif %}
 {% endblock %}

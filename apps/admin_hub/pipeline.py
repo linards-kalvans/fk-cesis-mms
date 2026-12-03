@@ -60,6 +60,10 @@ class PipelineObjects:
     # past season the member legitimately has: those belong to earlier,
     # superseded agreements. See the guard in views._billing_change_route.
     mismatched_record: "BillingRecord | None" = None
+    # Local rows replace the legacy "handed over" marker with PDF readiness:
+    # staff send the artifact themselves, so a manual send step is not a
+    # prerequisite for the rest of the pipeline.
+    local_document_ready: bool = False
 
 
 def load_pipeline_objects(application: RegistrationApplication) -> PipelineObjects:
@@ -73,6 +77,7 @@ def load_pipeline_objects(application: RegistrationApplication) -> PipelineObjec
     invoices: list[BillingInvoice] = []
     next_season_record = None
     mismatched_record = None
+    local_document_ready = False
 
     if member is not None:
         agreement = (
@@ -110,6 +115,21 @@ def load_pipeline_objects(application: RegistrationApplication) -> PipelineObjec
             billing_record = records[0]
         if billing_record is not None:
             invoices = list(billing_record.invoices.all())
+        if (
+            agreement is not None
+            and agreement.document_backend
+            == "local"
+        ):
+            from apps.agreements.models import GeneratedAgreementDocument
+
+            local_document_ready = (
+                GeneratedAgreementDocument.objects.filter(
+                    agreement=agreement,
+                    status=GeneratedAgreementDocument.Status.READY,
+                )
+                .exclude(file="")
+                .exists()
+            )
 
     return PipelineObjects(
         application=application,
@@ -119,6 +139,7 @@ def load_pipeline_objects(application: RegistrationApplication) -> PipelineObjec
         invoices=invoices,
         next_season_record=next_season_record,
         mismatched_record=mismatched_record,
+        local_document_ready=local_document_ready,
     )
 
 
@@ -138,12 +159,21 @@ def build_pipeline(objects: PipelineObjects) -> list[PipelineStep]:
         agreement.billing_plan_id is not None and bool(agreement.first_billing_month)
     )
     pushed = [i for i in objects.invoices if i.external_invoice_id]
+    is_local = (
+        agreement is not None
+        and agreement.document_backend == Agreement.DocumentBackend.LOCAL
+    )
+    handover_done = (
+        objects.local_document_ready
+        if is_local
+        else agreement is not None and agreement.sent_at is not None
+    )
 
     done = {
         "verify": application.status in (status.APPROVED, status.REJECTED),
         "approve": application.status == status.APPROVED,
         "agreement": agreement is not None,
-        "handover": agreement is not None and agreement.sent_at is not None,
+        "handover": handover_done,
         "signed": (
             agreement is not None
             and agreement.state == Agreement.State.SIGNED
@@ -166,7 +196,9 @@ def build_pipeline(objects: PipelineObjects) -> list[PipelineStep]:
         "verify": "",
         "approve": _fmt_date(application.reviewed_at) if done["approve"] else "",
         "agreement": _fmt_date(getattr(agreement, "generated_at", None)),
-        "handover": _fmt_date(getattr(agreement, "sent_at", None)),
+        "handover": (
+            "" if is_local else _fmt_date(getattr(agreement, "sent_at", None))
+        ),
         "signed": _fmt_date(getattr(agreement, "signed_at", None)),
         "invoices": (
             f"{len(pushed)}/{len(objects.invoices)} izrakstīti"

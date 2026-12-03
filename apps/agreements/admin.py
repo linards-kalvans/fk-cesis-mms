@@ -7,15 +7,31 @@ from django.shortcuts import get_object_or_404, redirect
 from django.urls import path
 from django.utils.html import format_html
 
-from apps.agreements.document_proxy import build_agreement_document_response
+from apps.agreements.document_proxy import (
+    ARCHIVE_VIEW_PERMISSION,
+    audit_local_document_access,
+    build_agreement_document_response,
+)
+from apps.agreements.legacy_archive import (
+    LegacyArchiveError,
+    select_staff_pdf_artifact,
+)
 from apps.agreements.messages import get_agreement_error_message
-from apps.agreements.models import Agreement
+from apps.agreements.models import Agreement, GeneratedAgreementDocument
 from apps.agreements.presentation import build_agreement_document_links
 from apps.agreements.signed_artifact_proxy import build_signed_artifact_response
 from apps.core.admin_badges import status_badge
 from apps.core.admin_links import admin_link, admin_links
 from apps.integrations import agreement_platform
-from apps.agreements import shadow_admin  # noqa: F401
+from apps.agreements import (  # noqa: F401
+    legacy_archive_admin,
+    shadow_admin,
+)
+
+_GENERATED_COPY_NOTICE = (
+    "Rāda ģenerēto (neparakstīto) līguma kopiju — "
+    "parakstītais dokuments arhīvā nav pieejams."
+)
 
 
 class AgreementSyncHealthFilter(admin.SimpleListFilter):
@@ -145,6 +161,30 @@ class AgreementAdmin(admin.ModelAdmin):
             raise PermissionDenied
         disposition = request.GET.get("disposition", "inline")
         agreement = get_object_or_404(Agreement, pk=object_id)
+        if disposition not in {"inline", "attachment"}:
+            raise Http404
+        if agreement.document_backend == Agreement.DocumentBackend.LOCAL:
+            # Local rows serve only their immutable private bytes; a stray
+            # external_id never reaches the provider.
+            try:
+                response = build_agreement_document_response(
+                    agreement, disposition=disposition, request=request
+                )
+            except Http404:
+                raise
+            except ValueError:
+                self.message_user(
+                    request,
+                    "Lokālais līguma PDF nav pieejams. Sagatavojiet to no jauna.",
+                    level="error",
+                )
+                return redirect(
+                    "admin:agreements_agreement_change", agreement.pk
+                )
+            audit_local_document_access(
+                agreement, request=request, disposition=disposition
+            )
+            return response
         if not agreement.external_id:
             self.message_user(
                 request,
@@ -156,7 +196,7 @@ class AgreementAdmin(admin.ModelAdmin):
             )
         try:
             return build_agreement_document_response(
-                agreement, disposition=disposition
+                agreement, disposition=disposition, request=request
             )
         except Http404:
             raise
@@ -178,7 +218,14 @@ class AgreementAdmin(admin.ModelAdmin):
 
         extra_context = extra_context or {}
         agreement = self.get_object(request, object_id)
-        if agreement is not None and agreement.external_id:
+        has_local_document = (
+            agreement is not None
+            and agreement.document_backend == Agreement.DocumentBackend.LOCAL
+            and GeneratedAgreementDocument.objects.filter(
+                agreement=agreement
+            ).exists()
+        )
+        if agreement is not None and (agreement.external_id or has_local_document):
 
             def _url_builder(_a):
                 return str(
@@ -191,6 +238,26 @@ class AgreementAdmin(admin.ModelAdmin):
             extra_context["document_links"] = build_agreement_document_links(
                 [agreement], url_builder=_url_builder
             )
+        # Disabled provider mode may serve a generated (unsigned) archive copy
+        # when no signed artifact exists. Derive the warning from archive state
+        # only: no provider call and no byte read on the change page.
+        if (
+            "document_links" in extra_context
+            and agreement is not None
+            and agreement.document_backend == Agreement.DocumentBackend.DOCUSEAL
+            and agreement.external_id
+            and agreement_platform.provider_disabled()
+            and request.user.has_perm(ARCHIVE_VIEW_PERMISSION)
+        ):
+            try:
+                selection = select_staff_pdf_artifact(agreement)
+            except LegacyArchiveError:
+                pass
+            else:
+                if selection.served_copy:
+                    extra_context["generated_copy_notice"] = (
+                        _GENERATED_COPY_NOTICE
+                    )
         # P16-A: only when a signed artifact exists — the change template
         # renders the panel conditionally, never a raw storage URL.
         if agreement is not None and agreement.signed_artifact:
