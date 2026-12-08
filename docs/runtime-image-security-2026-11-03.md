@@ -285,6 +285,58 @@ Private local evidence: `/tmp/opencode/mms-image-security/`, with `baseline.json
 ID, package, path, type, installed/fixed versions, status, severity and sources.
 Raw image inspection, environment files and host reports must not be published.
 
+## OpenSSL trixie-security refresh — 2026-12-08
+
+Incremental fix for failing CI run 48045513382. The earlier sections above
+describe the Bookworm candidates; the Dockerfile has since moved to the floating
+`python:3.14-slim-trixie` tag, and this change only refreshes OS packages.
+
+**Cause.** The base image snapshot ships `libssl3t64`, `openssl` and
+`openssl-provider-legacy` **3.5.9-1~deb13u1**. `trixie-security` already offers
+**3.5.10-1~deb13u1**, but the runtime stage installed only the PDF/compression
+libraries, so those three packages were never refreshed and Trivy reported
+CVE-2026-107494 and CVE-2026-124709 (HIGH, fixed) on each of them — six fixable
+HIGH package/advisory pairs, which correctly failed the gate.
+
+**Change.** The three OpenSSL packages were added to the existing single
+targeted `apt-get install --no-install-recommends` line in the runtime stage.
+No blanket upgrade, no second install, no version pins (so a later
+`trixie-security` revision still installs), no scanner or threshold change.
+`tests/deployment/test_runtime_security_contract.py` now pins the extended
+allowed package set so the exception stays explicit.
+
+**Verified locally (linux/amd64).** Trivy **0.76.1**, `trivy.db` SHA-256
+`ca3f53f24816cbbb815e3c8422463a17df32759d0b8095279eb9206428ddd91e`, one database
+reused for both scans.
+
+| Artifact | Image ID | CRITICAL | HIGH | Fixable HIGH/CRITICAL | Gate exit |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Pre-fix comparison (`:openssl-baseline`) | `sha256:8fd18b9b8ad97283a0f7684419d95d43282da7147d397c119acd54612e9ab5b8` | 0 | 58 | 6 | 1 |
+| Fixed final runtime (`:openssl-fix`) | `sha256:011e3f02ee5fb03dad01d5440305b4ac51dcd47318aba0988a8fa3472b3ddb78` | 0 | 52 | 0 | 0 |
+
+The pre-fix image reproduces the CI gate failure exactly:
+CVE-2026-107494 and CVE-2026-124709 on `libssl3t64`, `openssl` and
+`openssl-provider-legacy` at `3.5.9-1~deb13u1` → fixed `3.5.10-1~deb13u1`. The
+fixed image installs **3.5.10-1~deb13u1** on all three packages, clears those
+six pairs plus 18 MEDIUM and 15 LOW OpenSSL advisories, and introduces no new
+finding of any severity (finding-set diff: removed entries are OpenSSL-only,
+added entries: none). Remaining `openssl` findings are CVE-2026-95690 (MEDIUM)
+and CVE-2026-121481 (LOW), both without a reported fix. The image reports
+`ssl.OPENSSL_VERSION == "OpenSSL 3.5.10 1 Dec 2026"` and `manage.py check`
+passes inside the built image.
+
+**Scope and limits.** Runtime and test changes touch `Dockerfile` and
+`tests/deployment/test_runtime_security_contract.py`; this document and
+`AGENTS.md` record the result. The builder stage
+still carries 3.5.9 and is neither scanned nor shipped. No application code,
+dependency lock, migration or workflow changed; `tests/deployment` is
+**42 passed**, ruff clean, and mypy clean for the edited file (two pre-existing
+`no-any-return` errors live in unrelated uncommitted legacy-archive scripts).
+No commit, push, deploy or CI rerun was performed, so the rebuilt-image
+acceptance challenge and the next real GHCR publication remain open. The
+unpinned base tag and unpinned package versions mean a future base refresh may
+make this install line a no-op, which is intended.
+
 ## Deployment handoff — no rollout performed
 
 **Both local web and local qcluster use the same exact verified image ID:**
