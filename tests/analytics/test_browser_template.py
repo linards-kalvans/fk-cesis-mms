@@ -7,6 +7,17 @@ import pytest
 from django.test import override_settings
 from django.urls import reverse
 
+from apps.analytics.consent import (
+    CONSENT_COOKIE_NAME,
+    CONSENT_GRANTED,
+    encode_consent_choice,
+)
+
+
+def _grant(client):
+    client.cookies[CONSENT_COOKIE_NAME] = encode_consent_choice(CONSENT_GRANTED)
+    return client
+
 
 @pytest.mark.django_db
 @override_settings(ANALYTICS_BROWSER_ENABLED=False, ANALYTICS_PROVIDER="stub")
@@ -26,7 +37,7 @@ def test_parent_page_does_not_render_analytics_script_when_disabled(client):
     ANALYTICS_API_URL="https://plausible.io",
 )
 def test_parent_page_renders_analytics_script_when_enabled(client):
-    response = client.get(reverse("registrations:start-registration"))
+    response = _grant(client).get(reverse("registrations:start-registration"))
 
     assert response.status_code == 200
     assert b"analytics_events.js" in response.content
@@ -57,6 +68,7 @@ def test_admin_index_never_renders_analytics_script(staff_client):
     ANALYTICS_API_URL="https://plausible.io",
 )
 def test_parent_page_bootstraps_referral_code_when_session_has_one(client):
+    _grant(client)
     session = client.session
     session["registration_referral_code"] = "coach-a"
     session.save()
@@ -80,7 +92,7 @@ def test_parent_page_bootstraps_referral_code_when_session_has_one(client):
     ANALYTICS_API_URL="https://plausible.io",
 )
 def test_parent_page_omits_bootstrap_when_no_session_referral(client):
-    response = client.get(reverse("registrations:start-registration"))
+    response = _grant(client).get(reverse("registrations:start-registration"))
 
     assert response.status_code == 200
     assert b"fkAnalyticsBaseProps" not in response.content
@@ -94,6 +106,7 @@ def test_parent_page_omits_bootstrap_when_no_session_referral(client):
     ANALYTICS_API_URL="https://plausible.io",
 )
 def test_parent_page_omits_bootstrap_for_invalid_session_referral(client):
+    _grant(client)
     session = client.session
     session["registration_referral_code"] = "parent@example.com"
     session.save()
@@ -112,7 +125,7 @@ def test_parent_page_omits_bootstrap_for_invalid_session_referral(client):
     ANALYTICS_API_URL="https://umami.example.com",
 )
 def test_parent_page_renders_umami_script_when_enabled(client):
-    response = client.get(reverse("registrations:start-registration"))
+    response = _grant(client).get(reverse("registrations:start-registration"))
 
     assert response.status_code == 200
     assert b"analytics_events.js" in response.content

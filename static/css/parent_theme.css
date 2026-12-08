@@ -1480,3 +1480,109 @@ h1, h2, h3 {
     padding: 2px 0;
   }
 }
+
+/* ---------------------------------------------------------------------------
+ * Analytic consent (2026-12-08)
+ *
+ * The two choices share one class list and one flexible grid track, so the
+ * accept and necessary-only options always have equal weight and equal touch
+ * targets. No JavaScript is involved; the controls are plain POST forms.
+ * ------------------------------------------------------------------------- */
+.fk-consent-banner {
+  background: var(--fk-white);
+  border: 1px solid var(--fk-border);
+  border-left: 4px solid var(--fk-blue);
+  border-radius: var(--fk-radius);
+  box-shadow: var(--fk-shadow-soft);
+  padding: 18px clamp(16px, 3vw, 24px);
+  margin-bottom: 24px;
+}
+
+.fk-consent-banner__title {
+  margin: 0 0 6px;
+  font-size: 20px;
+  color: var(--fk-blue);
+}
+
+.fk-consent-banner__text {
+  margin: 0 0 14px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--fk-muted);
+}
+
+.fk-consent-banner__text a {
+  color: var(--fk-blue);
+  text-decoration: underline;
+}
+
+.fk-consent-choices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  align-items: stretch;
+}
+
+.fk-consent-choice {
+  display: flex;
+  margin: 0;
+}
+
+.fk-consent-button {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 16px;
+  font-size: 14px;
+  white-space: normal;
+  text-align: center;
+}
+
+.fk-consent-footer {
+  border-top: 1px solid var(--fk-border);
+  margin-top: 40px;
+  padding: 20px clamp(16px, 4vw, 32px) 32px;
+}
+
+.fk-consent-footer__inner {
+  max-width: var(--fk-maxw);
+  margin: 0 auto;
+  display: grid;
+  gap: 12px;
+}
+
+.fk-consent-footer__text {
+  margin: 0;
+  font-size: 13px;
+  color: var(--fk-muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+}
+
+.fk-consent-footer__text a {
+  color: var(--fk-blue);
+  text-decoration: underline;
+}
+
+.fk-consent-footer .fk-consent-choices {
+  max-width: 420px;
+}
+
+.fk-list {
+  margin: 0 0 14px;
+  padding-left: 20px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--fk-text);
+}
+
+.fk-list li {
+  margin-bottom: 6px;
+}
+
+@media (max-width: 720px) {
+  .fk-consent-choices {
+    grid-template-columns: 1fr;
+  }
+}

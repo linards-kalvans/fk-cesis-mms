@@ -17,6 +17,12 @@ os.environ.setdefault("Q_CLUSTER_SYNC", "1")
 os.environ.setdefault("INVOICE_PROVIDER_MODE", "stub")
 os.environ.setdefault("AGREEMENT_PROVIDER_MODE", "stub")
 os.environ.setdefault("OCR_PROVIDER_MODE", "stub")
+# Analytics is opt-in and disabled by default; a developer's .env must not
+# change which UI (consent banner) appears or make tests depend on provider
+# settings. Tests that need an enabled channel opt in via override_settings.
+os.environ.setdefault("ANALYTICS_PROVIDER", "stub")
+os.environ.setdefault("ANALYTICS_BROWSER_ENABLED", "false")
+os.environ.setdefault("ANALYTICS_SERVER_ENABLED", "false")
 
 
 @pytest.fixture(autouse=True)

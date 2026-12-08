@@ -5,6 +5,7 @@ from html.parser import HTMLParser
 
 import pytest
 from django.conf import settings
+from django.test import override_settings
 from django.urls import reverse
 
 # English tokens that should never appear in user-visible copy on parent surfaces.
@@ -107,6 +108,29 @@ class TestParentSurfaceCopyContract:
         assert response.status_code == 200
         _assert_no_english_leakage(
             response.content.decode("utf-8"), "/portal/ (empty)"
+        )
+
+    def test_cookie_policy_page_has_no_english_leakage(self, client):
+        url = reverse("analytics:privacy-policy")
+        response = client.get(url)
+        assert response.status_code == 200
+        _assert_no_english_leakage(
+            response.content.decode("utf-8"), "/sikdatnu-politika/"
+        )
+
+    def test_consent_banner_has_no_english_leakage(self, client):
+        with override_settings(
+            ANALYTICS_PROVIDER="plausible",
+            ANALYTICS_BROWSER_ENABLED=True,
+            ANALYTICS_DOMAIN="mms.fkcesis.lv",
+            ANALYTICS_API_URL="https://plausible.io",
+        ):
+            url = reverse("registrations:start-registration")
+            response = client.get(url)
+        assert response.status_code == 200
+        assert b"fk-consent-banner" in response.content
+        _assert_no_english_leakage(
+            response.content.decode("utf-8"), "/register/ (consent banner)"
         )
 
     def test_parent_portal_with_apps_has_no_english_leakage(

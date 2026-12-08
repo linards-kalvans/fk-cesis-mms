@@ -1,0 +1,25 @@
+{% comment %}
+Always-available analytic consent control on parent pages (2026-12-08).
+
+Rendered on every page built on `parent_ui/base_parent_page.html` so the
+choice can be changed or withdrawn from wherever the parent is. While no
+choice is stored yet the banner owns the prompt, and on the policy page the
+body owns the controls, so the footer never duplicates either.
+{% endcomment %}
+<footer class="fk-consent-footer">
+  <div class="fk-consent-footer__inner">
+    <p class="fk-consent-footer__text">
+      <a href="{% url 'analytics:privacy-policy' %}">Sīkdatnes un privātums</a>
+      {% if analytics_consent_choice == "granted" %}
+        <span class="fk-consent-footer__status">Analītika pieņemta</span>
+      {% elif analytics_consent_denied %}
+        <span class="fk-consent-footer__status">Analītika noraidīta</span>
+      {% else %}
+        <span class="fk-consent-footer__status">Analītikas izvēle vēl nav veikta</span>
+      {% endif %}
+    </p>
+    {% if analytics_consent_choice and not analytics_consent_on_policy_page %}
+      {% include "parent_ui/includes/analytics_consent_choices.html" %}
+    {% endif %}
+  </div>
+</footer>

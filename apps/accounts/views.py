@@ -21,6 +21,7 @@ from apps.accounts.services import (
 )
 from apps.accounts.session import PARENT_ACCOUNT_SESSION_KEY
 from apps.analytics import services as analytics_services
+from apps.analytics.consent import consent_dependent_page
 
 
 def _debug_verify_url_for_request(request, raw_token: str) -> str:
@@ -28,6 +29,7 @@ def _debug_verify_url_for_request(request, raw_token: str) -> str:
     return cast(str, request.build_absolute_uri(path))
 
 
+@consent_dependent_page
 def request_magic_link(request):
     """POST /accounts/request-magic-link/ — issue and send a magic link."""
     if request.method == "POST":
@@ -61,6 +63,7 @@ def request_magic_link(request):
     return render(request, "accounts/request_magic_link.html", {"form": form})
 
 
+@consent_dependent_page
 def verify_magic_link(request, token):
     """GET /accounts/verify/<token>/ — consume token, log in."""
     try:
@@ -88,6 +91,7 @@ def logout_view(request):
     return redirect("registrations:start-registration")
 
 
+@consent_dependent_page
 @require_http_methods(["GET", "POST"])
 def verify_one_time_code_view(request: HttpRequest) -> HttpResponse:
     """POST /register/verify/ — verify one-time code, log in, redirect to portal."""

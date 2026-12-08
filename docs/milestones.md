@@ -463,7 +463,7 @@ The dated evidence below preserves earlier automated totals and then-pending bro
 - confirmed/synced invoices are never silently mutated; changes use explicit renewal or adjustment flow
 
 ### P10 — Public-site analytics + registration funnel
-**Status:** Dev complete — provider/dashboard smoke pending before production enablement.
+**Status:** Dev complete — parent opt-in consent gate added 2026-12-08; provider/dashboard smoke pending before production enablement.
 
 **Why tenth**
 - public launch needs basic evidence about what visitors use before more admin-only workflow polish
@@ -473,10 +473,11 @@ The dated evidence below preserves earlier automated totals and then-pending bro
 **Delivered outcome**
 - Platform comparison selected Plausible-first (`stub` + `plausible` provider modes), with Umami as fallback and Matomo/PostHog rejected as too heavy/broad for P10.
 - Browser analytics and server analytics are independently flag-gated (`ANALYTICS_BROWSER_ENABLED`, `ANALYTICS_SERVER_ENABLED`) and disabled by default.
+- Both channels are also gated behind an explicit parent opt-in (2026-12-08): a signed `HttpOnly` consent cookie written by a CSRF-protected POST, deny-by-default for missing/malformed/expired choices, change/withdraw controls on every parent page plus `/sikdatnu-politika/`, and `Vary: Cookie` + private/no-cache headers on consent-dependent HTML. Refusal leaves registration, the portal, the session, and CSRF working.
 - Parent-only browser instrumentation emits fixed page/CTA/empty/error/validation hooks; admin pages never render analytics scripts.
 - Server milestones emit `registration_start`, `email_verified`, and `application_submitted` without blocking user flow on provider failure.
 - Referral attribution supports `/register/?ref=coach-a`, sanitizes to `[a-z0-9_-]` (max 64), consumes the session after first application creation, persists `RegistrationApplication.referral_code`, and sends only the safe `referral_code` property.
-- Payloads are allowlist-only and exclude names, emails, phone numbers, personal IDs, document metadata/filenames, free-text form values, and model PKs.
+- Payloads are allowlist-only for event properties and exclude names, emails, phone numbers, personal IDs, document metadata/filenames, free-text form values, and model PKs. Request metadata (page URL, user agent, and per-adapter/provider the client IP) is sent; provider-side cookies, IP handling, and retention are provider-dependent and unverified here.
 - GDPR/privacy posture and production enablement checklist are documented in `docs/analytics.md`; live provider/dashboard smoke remains required before enabling in production.
 
 ### P11 — Family admin action hub
