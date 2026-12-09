@@ -8,15 +8,17 @@
   {% include "parent_ui/includes/header.html" %}
 
   <div class="fk-page-wrapper">
+    {% analytics_consent_banner %}
     {% block page_content %}{% endblock %}
   </div>
 
+  {% analytics_consent_footer %}
 </div>
 
 {% comment %}
-Analytics (P10) — parent-only. Inclusion tag is a no-op when the browser
-channel is disabled or the provider config is missing, so consumers can
-include it unconditionally.
+Analytics (P10 + consent) — parent-only. Inclusion tag is a no-op when the
+browser channel is disabled, the provider config is missing, or analytics has
+not been explicitly accepted, so consumers can include it unconditionally.
 {% endcomment %}
 {% analytics_browser %}
 {% endblock %}

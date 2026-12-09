@@ -22,7 +22,7 @@ from apps.integrations import ocr as _ocr
 from apps.integrations.name_normalization import normalize_latvian_name
 from apps.integrations.ocr import OCR_SUPPORTED_KINDS
 from apps.integrations.tasks import enqueue_ocr_job
-from apps.members.models import KitSizeOption, Member, TrainingGroup
+from apps.members.models import Guardian, KitSizeOption, Member, TrainingGroup
 from apps.members.services import resolve_guardian_for_account
 from apps.registrations.validators import (
     PERSONAL_ID_FORMAT_MESSAGE,
@@ -99,22 +99,6 @@ MANUAL_P1_FIELDS = (
 # ---------------------------------------------------------------------------
 
 
-def _latest_application(account: ParentAccount) -> RegistrationApplication | None:
-    # Consider both linked applications and unlinked drafts with matching
-    # claimed_email, so prefill works even before verification.
-    linked = account.applications.order_by("-created_at")
-    unlinked = RegistrationApplication.objects.filter(
-        claimed_email__iexact=account.email,
-        parent_account__isnull=True,
-    ).order_by("-created_at")
-    # Merge and pick the most recent
-    combined = list(linked) + list(unlinked)
-    if not combined:
-        return None
-    result: RegistrationApplication | None = max(combined, key=lambda a: a.created_at)
-    return result
-
-
 def _decrypt_extraction_payload(extraction: DocumentExtraction) -> dict[str, Any] | None:
     """Decrypt an extraction payload, returning None on failure."""
     try:
@@ -131,35 +115,41 @@ def _decrypt_extraction_payload(extraction: DocumentExtraction) -> dict[str, Any
 def get_application_prefill(account: ParentAccount | None) -> dict[str, object]:
     """Return prefilled field values for a new registration form.
 
-    Guardian fields are prefilled from the verified account / latest
-    application. Member/child fields are NOT prefilled — the user
-    enters a new child each time.
+    Guardian fields are read from the canonical Guardian row linked to the
+    verified account (email/phone live on the shared ParentAccount), so an
+    existing parent profile is prefilled even when the account has no
+    application yet and is never blanked by starting a new registration.
+    Member/child fields are NOT prefilled — the user enters a new child each time.
 
-    OCR extraction data from prior apps is merged into prefill values.
+    OCR extraction data from prior apps only fills prefill keys whose canonical
+    value is still blank, so a corrected profile is never reverted by a stale
+    extraction from an older identity document.
     """
     if account is None:
         return {}
 
-    latest = _latest_application(account)
     prefill: dict[str, object] = {
         "guardian_email": account.email,
         "guardian_phone": account.phone,
     }
-    if latest is not None:
+    guardian = Guardian.objects.filter(parent_account=account).first()
+    if guardian is not None:
         prefill.update(
             {
-                "guardian_first_name": latest.guardian_first_name,
-                "guardian_family_name": latest.guardian_family_name,
-                "guardian_personal_id": latest.guardian_pid,
-                "guardian_declared_address": latest.guardian_address,
+                "guardian_first_name": guardian.first_name,
+                "guardian_family_name": guardian.family_name,
+                "guardian_personal_id": guardian.personal_id,
+                "guardian_declared_address": guardian.address,
             }
         )
 
-    # Merge OCR-extracted values from prior applications
-    # OCR values take priority when extraction exists; model values used as fallback.
+    # Canonical profile values win. OCR only fills fields the canonical profile
+    # has not filled yet (blank/whitespace), so a stale extraction from an older
+    # identity document can never revert corrected guardian data on a new app.
     ocr_prefill = _merge_ocr_extractions(account)
     for key, value in ocr_prefill.items():
-        prefill[key] = value
+        if not str(prefill.get(key, "") or "").strip():
+            prefill[key] = value
 
     return prefill
 

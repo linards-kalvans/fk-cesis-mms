@@ -200,6 +200,90 @@ def test_prefill_uses_guardian_profile_for_returning_parent():
     assert "guardian_full_name" not in prefill
 
 
+def test_prefill_preserves_complete_profile_without_prior_application():
+    """GET /applications/new/ prefills guardian values even when the parent has
+    no application yet — the canonical Guardian row is the source of truth."""
+    from apps.registrations.services import get_application_prefill
+
+    account = ParentAccount.objects.create(
+        email="noapp@example.com", phone="+37120000001"
+    )
+    Guardian.objects.create(
+        parent_account=account,
+        first_name="Bez",
+        family_name="Pieteikuma",
+        personal_id="010101-33333",
+        address="Adrese 3",
+    )
+
+    prefill = get_application_prefill(account)
+
+    assert prefill["guardian_first_name"] == "Bez"
+    assert prefill["guardian_family_name"] == "Pieteikuma"
+    assert prefill["guardian_personal_id"] == "010101-33333"
+    assert prefill["guardian_declared_address"] == "Adrese 3"
+    assert prefill["guardian_phone"] == "+37120000001"
+    assert prefill["guardian_email"] == "noapp@example.com"
+
+
+def test_prefill_preserves_profile_when_latest_application_has_no_guardian():
+    """Legacy applications may carry no guardian FK; the account's Guardian must
+    still supply prefill values instead of blanking them."""
+    from apps.registrations.services import get_application_prefill
+
+    account = ParentAccount.objects.create(
+        email="legacy-app@example.com", phone="+37120000002"
+    )
+    Guardian.objects.create(
+        parent_account=account,
+        first_name="Mantots",
+        family_name="Profils",
+        personal_id="010101-44444",
+        address="Adrese 4",
+    )
+    RegistrationApplication.objects.create(
+        parent_account=account, guardian=None, claimed_email=account.email
+    )
+
+    prefill = get_application_prefill(account)
+
+    assert prefill["guardian_first_name"] == "Mantots"
+    assert prefill["guardian_family_name"] == "Profils"
+    assert prefill["guardian_personal_id"] == "010101-44444"
+    assert prefill["guardian_declared_address"] == "Adrese 4"
+
+
+def test_prefill_ignores_newer_unlinked_draft_for_guardian_values():
+    """A newer unlinked draft (no guardian FK) must not blank the guardian
+    prefill for an account that already has a populated Guardian."""
+    from apps.registrations.services import get_application_prefill
+
+    account = ParentAccount.objects.create(
+        email="unlinked@example.com", phone="+37120000003"
+    )
+    guardian = Guardian.objects.create(
+        parent_account=account,
+        first_name="Sais",
+        family_name="Profils",
+        personal_id="010101-55555",
+        address="Adrese 5",
+    )
+    RegistrationApplication.objects.create(
+        parent_account=account, guardian=guardian, claimed_email=account.email
+    )
+    # Newer draft, not yet linked to the verified account (pre-verification row).
+    RegistrationApplication.objects.create(
+        parent_account=None, guardian=None, claimed_email=account.email
+    )
+
+    prefill = get_application_prefill(account)
+
+    assert prefill["guardian_first_name"] == "Sais"
+    assert prefill["guardian_family_name"] == "Profils"
+    assert prefill["guardian_personal_id"] == "010101-55555"
+    assert prefill["guardian_declared_address"] == "Adrese 5"
+
+
 def test_make_guardian_helper_links_a_populated_guardian(make_guardian):
     account = ParentAccount.objects.create(email="helper@example.com")
     guardian = make_guardian(

@@ -4,6 +4,10 @@ The single public call site is `track_event(name, props, *, request)`. It
 returns None, never raises, and swallows provider failures behind a logged
 warning. Milestone helpers wrap fixed event names + prop shapes so view
 code cannot drift from the spec catalog.
+
+Server events are opt-in: `track_event` needs the request and its verified
+consent cookie, so a caller that forgets the request sends nothing rather
+than bypassing the gate.
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ import logging
 from django.http import HttpRequest
 
 from apps.analytics import providers
+from apps.analytics.consent import has_analytics_consent
 from apps.analytics.config import analytics_server_configured
 from apps.analytics.sanitize import sanitize_event_props, sanitize_referral_code
 
@@ -27,6 +32,8 @@ def track_event(
     request: HttpRequest | None = None,
 ) -> None:
     if not analytics_server_configured():
+        return
+    if not has_analytics_consent(request):
         return
     clean_props = sanitize_event_props(props)
     try:

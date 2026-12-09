@@ -25,7 +25,9 @@ def test_collectstatic_cannot_implicitly_reinstall_dev_dependencies():
 
 def test_pdf_native_dependencies_are_explicit_and_build_time_only():
     dockerfile = (ROOT / "Dockerfile").read_text()
-    # Native text shaping is required by the default-off PDF renderer. Keep the
+    # Native text shaping is required by the default-off PDF renderer. The
+    # OpenSSL triple refreshes trixie base packages whose security fixes landed
+    # after the base image snapshot (CVE-2026-107494, CVE-2026-124709). Keep the
     # exception narrow: no curl/dev tools/recommends/blanket OS upgrade.
     assert dockerfile.count("apt-get install") == 1
     command = re.search(
@@ -33,8 +35,10 @@ def test_pdf_native_dependencies_are_explicit_and_build_time_only():
         r"\s*&& rm -rf /var/lib/apt/lists/\*", dockerfile, re.S,
     )
     assert command is not None
-    assert set(command.group(1).split()) == {
+    # Line continuations inside the captured block must not become tokens.
+    assert set(command.group(1).replace("\\", " ").split()) == {
         "libpango-1.0-0", "libpangoft2-1.0-0", "libharfbuzz-subset0", "fonts-dejavu-core", "zlib1g", "libzstd1",
+        "openssl", "libssl3t64", "openssl-provider-legacy",
     }
     assert "apt-get upgrade" not in dockerfile
     assert dockerfile.index("apt-get install") < dockerfile.index("USER app")

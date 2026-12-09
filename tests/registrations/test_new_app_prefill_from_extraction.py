@@ -1,10 +1,15 @@
 """P3 — new application form prefill includes OCR-extracted values from prior apps.
 
 Approved plan:
-- New app form GET shows OCR-extracted guardian values when prior app has extraction.
+- New app form GET shows OCR-extracted guardian values when the canonical
+  Guardian profile is still blank for that field.
 - New app form GET shows OCR-extracted member values when prior app has extraction.
 - New app form falls back to model values when no extraction.
 - Guardian auto-reuse: active guardian identity document reused by default on new app.
+
+Precedence (post-canonical-Guardian): the canonical Guardian value wins. OCR only
+fills fields the canonical profile has not filled yet, so a corrected profile is
+never reverted by a stale extraction from an older identity document.
 """
 
 import pytest
@@ -59,8 +64,13 @@ def _ensure_kit_sizes():
 class TestNewAppPrefillFromExtraction:
     """New app form must include OCR-extracted values from prior apps."""
 
-    def test_new_app_form_shows_ocr_guardian_last_name(self, settings):
-        """New app form must show OCR-extracted guardian last_name as prefill."""
+    def test_new_app_form_does_not_overwrite_guardian_name_with_stale_ocr(self, settings):
+        """Canonical guardian name parts win over a stale OCR extraction.
+
+        The prior app stored guardian ("Prior", "Parent"); its identity document
+        OCRs to ("Anna", "Bērziņa"). Starting a new application must keep the
+        canonical profile instead of persisting the stale OCR name.
+        """
         settings.OCR_PROVIDER_MODE = "stub"
         settings.OCR_ENCRYPTION_KEY = "SRsUd5lcWomTf9Bh9PwqxSp9zB7qq7PbyOwspQGZBrw="
 
@@ -101,7 +111,7 @@ class TestNewAppPrefillFromExtraction:
         extraction = DocumentExtraction.objects.get(document=guardian_doc)
         assert extraction.encrypted_payload != ""
 
-        # New app form must show OCR-extracted values
+        # New app form prefill must keep the canonical guardian profile.
         client = Client()
         _login(client, account)
 
@@ -109,9 +119,15 @@ class TestNewAppPrefillFromExtraction:
 
         assert resp.status_code == 200
         content = resp.content.decode()
-        # Stub OCR extracts last_name="Bērziņa" for guardian_identity
-        assert "Bērziņa" in content, (
-            "New app form must prefill OCR-extracted guardian values from prior apps."
+        assert 'value="Prior"' in content, (
+            "Canonical guardian first name must survive a new application."
+        )
+        assert 'value="Parent"' in content, (
+            "Canonical guardian family name must survive a new application."
+        )
+        # Stub OCR name for guardian_identity must not replace canonical values.
+        assert 'value="Bērziņa"' not in content, (
+            "Stale OCR family name must not overwrite the canonical guardian name."
         )
 
     def test_new_app_form_does_not_prefill_member_fields_from_prior_ocr(self, settings):
@@ -161,12 +177,13 @@ class TestNewAppPrefillFromExtraction:
             "New app form must not prefill member OCR name from prior app."
         )
 
-    def test_new_app_form_ocr_wins_over_model_fallback_for_guardian_identity(self, settings):
-        """OCR extraction wins over model value for guardian identity when extraction exists.
+    def test_new_app_form_canonical_guardian_outranks_stale_ocr(self, settings):
+        """Canonical guardian values win over a stale OCR extraction.
 
         The test uploads a guardian identity doc which triggers stub OCR.
         The stub always returns ("Anna", "Bērziņa") for guardian_identity.
-        The new-app form must show the OCR-extracted name, not the model value.
+        The new-app form must keep the canonical guardian name, not the stale
+        document values, so corrected profile data is never reverted.
         """
         settings.OCR_PROVIDER_MODE = "stub"
         settings.OCR_ENCRYPTION_KEY = "SRsUd5lcWomTf9Bh9PwqxSp9zB7qq7PbyOwspQGZBrw="
@@ -208,16 +225,18 @@ class TestNewAppPrefillFromExtraction:
 
         assert resp.status_code == 200
         content = resp.content.decode()
-        # OCR stub returns ("Anna", "Bērziņa") for guardian_identity — OCR wins.
-        assert "Anna" in content and "Bērziņa" in content, (
-            "New app form must show OCR-extracted guardian name parts, not model fallback value."
+        # Canonical profile values survive; stale OCR ("Anna", "Bērziņa") does not win.
+        assert 'value="Fallback"' in content, (
+            "Canonical guardian first name must outrank the OCR extraction."
         )
-        # Model fallback value must not appear in either name-part input.
-        assert 'value="Fallback"' not in content, (
-            "Model fallback first name must not appear when OCR extraction exists."
+        assert 'value="Parent"' in content, (
+            "Canonical guardian family name must outrank the OCR extraction."
         )
-        assert 'value="Parent"' not in content, (
-            "Model fallback family name must not appear when OCR extraction exists."
+        assert 'value="Anna"' not in content, (
+            "Stale OCR first name must not replace the canonical guardian name."
+        )
+        assert 'value="Bērziņa"' not in content, (
+            "Stale OCR family name must not replace the canonical guardian name."
         )
 
 
@@ -277,6 +296,161 @@ def _inject_completed_extraction(
         encrypted_summary=encrypt_json("noop"),
     )
     return app
+
+
+class TestCanonicalGuardianOutranksStaleOcr:
+    """A new application must never persist stale OCR over the canonical Guardian.
+
+    OCR prefills only canonical fields that are still blank, so a corrected
+    parent profile is preserved while first-time OCR prefill still works.
+    """
+
+    @staticmethod
+    def _account_with_guardian(email, phone, **guardian_fields):
+        from apps.members.models import Guardian as GuardianModel
+        from apps.registrations.models import RegistrationApplication
+
+        account = ParentAccount.objects.create(email=email, phone=phone)
+        guardian = GuardianModel.objects.create(
+            parent_account=account, **guardian_fields
+        )
+        RegistrationApplication.objects.create(
+            parent_account=account,
+            guardian=guardian,
+            status=RegistrationApplication.Status.SUBMITTED,
+        )
+        return account, guardian
+
+    def test_new_application_keeps_corrected_profile_over_stale_ocr(self, settings):
+        account, guardian = self._account_with_guardian(
+            "corrected-ocr@example.com",
+            "+37120000050",
+            first_name="Anna",
+            family_name="Ozola",
+            personal_id="010101-77777",
+            address="Cēsis 1",
+        )
+        _inject_completed_extraction(
+            settings,
+            account=account,
+            kind=Document.Kind.GUARDIAN_IDENTITY,
+            first_name="JĀNIS",
+            last_name="BĒRZIŅŠ",
+            personal_id="010101-88888",
+        )
+
+        client = Client()
+        _login(client, account)
+        resp = client.get("/applications/new/", follow=True)
+        assert resp.status_code == 200
+
+        guardian.refresh_from_db()
+        assert guardian.first_name == "Anna"
+        assert guardian.family_name == "Ozola"
+        assert guardian.personal_id == "010101-77777"
+        assert guardian.address == "Cēsis 1"
+        assert resp.context["guardian_profile_locked"] is True, (
+            "A preserved complete profile must still lock the workspace."
+        )
+
+        # Verified email stays untouched and readonly.
+        account.refresh_from_db()
+        assert account.email == "corrected-ocr@example.com"
+        assert (
+            resp.context["form"].fields["guardian_email"].widget.attrs.get("readonly")
+            == "readonly"
+        )
+
+    def test_new_application_fills_blank_profile_fields_from_ocr(self, settings):
+        account, guardian = self._account_with_guardian(
+            "blank-ocr@example.com",
+            "+37120000050",
+            first_name="",
+            family_name="Ozola",
+            personal_id="",
+            address="",
+        )
+        _inject_completed_extraction(
+            settings,
+            account=account,
+            kind=Document.Kind.GUARDIAN_IDENTITY,
+            first_name="JĀNIS",
+            last_name="BĒRZIŅŠ",
+            personal_id="010101-88888",
+        )
+
+        client = Client()
+        _login(client, account)
+        resp = client.get("/applications/new/", follow=True)
+        assert resp.status_code == 200
+
+        guardian.refresh_from_db()
+        # Blank canonical fields are filled from the extraction (normalized)...
+        assert guardian.first_name == "Jānis"
+        assert guardian.personal_id == "010101-88888"
+        # ...while populated canonical fields are preserved.
+        assert guardian.family_name == "Ozola"
+        # OCR supplies no address, and none is invented.
+        assert guardian.address == ""
+        assert resp.context["guardian_profile_locked"] is False
+        assert (
+            "readonly"
+            not in resp.context["form"].fields["guardian_declared_address"].widget.attrs
+        )
+
+    def test_new_application_keeps_blank_profile_when_no_ocr(self, settings):
+        account, guardian = self._account_with_guardian(
+            "blank-no-ocr@example.com",
+            "+37120000050",
+            first_name="",
+            family_name="",
+            personal_id="",
+            address="",
+        )
+
+        client = Client()
+        _login(client, account)
+        resp = client.get("/applications/new/", follow=True)
+        assert resp.status_code == 200
+
+        guardian.refresh_from_db()
+        assert guardian.first_name == ""
+        assert guardian.family_name == ""
+        assert guardian.personal_id == ""
+        assert guardian.address == ""
+        assert resp.context["guardian_profile_locked"] is False
+        assert (
+            "readonly"
+            not in resp.context["form"].fields["guardian_first_name"].widget.attrs
+        )
+
+    def test_new_application_treats_whitespace_profile_field_as_blank(self, settings):
+        account, guardian = self._account_with_guardian(
+            "whitespace-ocr@example.com",
+            "+37120000050",
+            first_name="   ",
+            family_name="Ozola",
+            personal_id="010101-77777",
+            address="Cēsis 1",
+        )
+        _inject_completed_extraction(
+            settings,
+            account=account,
+            kind=Document.Kind.GUARDIAN_IDENTITY,
+            first_name="JĀNIS",
+            last_name="BĒRZIŅŠ",
+            personal_id="010101-88888",
+        )
+
+        client = Client()
+        _login(client, account)
+        resp = client.get("/applications/new/", follow=True)
+        assert resp.status_code == 200
+
+        guardian.refresh_from_db()
+        assert guardian.first_name == "Jānis"
+        assert guardian.family_name == "Ozola"
+        assert guardian.personal_id == "010101-77777"
 
 
 class TestPrefillNormalization:

@@ -52,11 +52,15 @@ RUN .venv/bin/python manage.py collectstatic --noinput --clear
 FROM ${PYTHON_IMAGE} AS runtime
 
 # Optional, default-off agreement PDF comparison renderer. No network assets.
-# Refresh existing compression libraries (CVE-2026-85091, CVE-2026-124851).
-# Keep upgrades targeted; no blanket OS upgrade.
+# Refresh existing compression libraries (CVE-2026-85091, CVE-2026-124851) and
+# OpenSSL (CVE-2026-107494, CVE-2026-124709); the current trixie base image
+# predates those trixie-security fixes. Keep upgrades targeted; no blanket OS
+# upgrade and no version pins, so a newer security revision still installs.
+# libssl3t64 is trixie-specific; a renamed package must fail the build.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-dejavu-core zlib1g libzstd1 \
+      openssl libssl3t64 openssl-provider-legacy \
  && rm -rf /var/lib/apt/lists/*
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

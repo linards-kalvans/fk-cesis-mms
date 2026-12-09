@@ -1,0 +1,70 @@
+{% extends "parent_ui/base_parent_page.html" %}
+{% load static %}
+
+{% block page_title %}Sīkdatnes un privātums — FK Cēsis MMS{% endblock %}
+
+{% block page_content %}
+<p class="fk-eyebrow">FK Cēsis MMS</p>
+<h1 class="fk-page-title">Sīkdatnes un privātums</h1>
+<p class="fk-page-intro">Šajā lapā aprakstīts, kādas sīkdatnes izmanto pieteikumu sistēma un kā mainīt analītikas izvēli.</p>
+
+<section class="fk-section-card">
+  <div class="fk-section-header">
+    <div class="fk-section-title-wrap">
+      <h2>Nepieciešamās sīkdatnes</h2>
+    </div>
+  </div>
+  <div class="fk-section-body">
+    <p>Sistēma vienmēr izmanto sīkdatnes, bez kurām pieteikšanās un formas nevar darboties:</p>
+    <ul class="fk-list">
+      <li><strong>Sesijas sīkdatne</strong> — saglabā jūsu pieteikšanos starp lapām.</li>
+      <li><strong>Formu aizsardzības sīkdatne (CSRF)</strong> — aizsargā formas pret svešiem pieprasījumiem.</li>
+    </ul>
+    <p>Lai atcerētos jūsu analītikas izvēli, tiek saglabāta arī izvēles sīkdatne ar izvēli un tās derīguma pārbaudei nepieciešamo informāciju.</p>
+    <p>Pieteikšanās un pieteikuma iesniegšana darbojas arī tad, ja analītiku noraidāt.</p>
+  </div>
+</section>
+
+<section class="fk-section-card">
+  <div class="fk-section-header">
+    <div class="fk-section-title-wrap">
+      <h2>Analītika (neobligāta)</h2>
+    </div>
+  </div>
+  <div class="fk-section-body">
+    <p>Ja pieņemat analītiku, klubs apkopo apmeklējuma statistiku: lapu skatījumus un dažus saskarnes notikumus, piemēram, pieteikuma sākšanu vai iesniegšanu.</p>
+    <p>Statistikā netiek iekļauti jūsu ievadītie dati — vārdi, e-pasts, tālrunis, personas kods, adrese vai dokumentu saturs.</p>
+    <p>Analītikas pieprasījumi var ietvert arī tehnisku informāciju:</p>
+    <ul class="fk-list">
+      <li><strong>Pārlūka analītika</strong> — pilnu apmeklētās lapas adresi, tostarp vaicājuma parametrus, iepriekšējās lapas adresi, lapas nosaukumu, pārlūka datus un, ja ir norādīts, atsauces kodu.</li>
+      <li><strong>Servera notikumi</strong> — lapas adresi, pārlūka datus (User-Agent), notikuma nosaukumu un iepriekš noteiktus parametrus, piemēram, pieteikuma statusu un atsauces kodu.</li>
+    </ul>
+    <p>Pieteikuma lapas adresē ir redzams arī pieteikuma identifikators sistēmā.</p>
+    <p>Papildus var tikt nosūtīta IP adrese. Kādus datus faktiski saņem analītikas pakalpojums, nosaka tā iestatījumi.</p>
+    <p>Vai analītikas pakalpojums izmanto papildu sīkdatnes, nosaka tā iestatījumi.</p>
+    <p>Analītikas pakalpojumu, tā iestatījumus un datu glabāšanas termiņu nosaka klubs. Šī lapa neapraksta konkrētu pakalpojuma sniedzēju.</p>
+    <p>Analītika netiek ieslēgta, kamēr analītikas izvēle nav veikta vai tā ir noraidīta.</p>
+  </div>
+</section>
+
+<section class="fk-section-card">
+  <div class="fk-section-header">
+    <div class="fk-section-title-wrap">
+      <h2>Jūsu izvēle</h2>
+    </div>
+  </div>
+  <div class="fk-section-body">
+    <p>
+      {% if analytics_consent_choice == "granted" %}
+        Pašlaik esat pieņēmuši analītiku. Izvēli varat mainīt vai atsaukt jebkurā laikā.
+      {% elif analytics_consent_choice == "denied" %}
+        Pašlaik esat izvēlējušies tikai nepieciešamās sīkdatnes. Izvēli varat mainīt jebkurā laikā.
+      {% else %}
+        Analītikas izvēle vēl nav veikta, tāpēc analītika netiek izmantota. Izvēli varat veikt tagad.
+      {% endif %}
+    </p>
+    <p>Atsaucot piekrišanu, turpmāka apmeklējuma statistika vairs netiek sūtīta. Jau nosūtītā statistika un analītikas pakalpojuma jau saglabātie dati netiek automātiski dzēsti.</p>
+    {% include "parent_ui/includes/analytics_consent_choices.html" %}
+  </div>
+</section>
+{% endblock %}

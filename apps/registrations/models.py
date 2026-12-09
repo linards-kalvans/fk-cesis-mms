@@ -186,10 +186,25 @@ class RegistrationApplication(TimeStampedModel):
     @property
     def guardian_profile_populated(self) -> bool:
         """True when this application's canonical Guardian profile is already
-        filled (returning parent). Drives the locked-profile UX in Slice C."""
+        complete (returning parent). Drives the locked-profile UX in Slice C.
+
+        Completeness mirrors the parent submit contract
+        (``RegistrationApplicationForm.submit_required_fields``): first name,
+        family name, personal id, phone and address. The verified email is
+        excluded because it is the OTP identity and never parent-editable.
+        Whitespace-only values do not count as filled.
+        """
         if self.guardian_id is None:
             return False
-        return bool(self.guardian.first_name.strip() and self.guardian.family_name.strip())
+        guardian = self.guardian
+        required_values = (
+            guardian.first_name,
+            guardian.family_name,
+            guardian.personal_id,
+            guardian.address,
+            guardian.phone,
+        )
+        return all(str(value or "").strip() for value in required_values)
 
 
 class ApplicationCorrectionMessage(models.Model):

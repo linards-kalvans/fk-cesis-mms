@@ -34,6 +34,7 @@ from apps.agreements.services import (
 )
 from apps.agreements.signed_artifact_proxy import build_signed_artifact_response
 from apps.analytics import services as analytics_services
+from apps.analytics.consent import consent_dependent_page
 from apps.analytics.sanitize import sanitize_referral_code
 from apps.billing.models import BillingInvoice
 from apps.billing.parent_portal import parent_invoice_groups
@@ -153,6 +154,7 @@ def _parent_can_view_application(
     return result
 
 
+@consent_dependent_page
 def new_application(request: HttpRequest) -> HttpResponse:
     """GET /applications/new/ — bootstrap a fresh draft + redirect to workspace.
 
@@ -245,6 +247,7 @@ def new_application(request: HttpRequest) -> HttpResponse:
 # ---------------------------------------------------------------------------
 
 
+@consent_dependent_page
 def application_workspace(request: HttpRequest, application_id: int) -> HttpResponse:
     """Unified application workspace — editable for draft/fix, read-only otherwise."""
     application = get_object_or_404(RegistrationApplication, pk=application_id)
@@ -466,6 +469,7 @@ def redirect_to_workspace(request: HttpRequest, application_id: int) -> HttpResp
     return redirect("registrations:application-workspace", application_id=application.id)
 
 
+@consent_dependent_page
 def start_registration(request: HttpRequest) -> HttpResponse:
     """Guardian email entry route.
 
@@ -549,6 +553,7 @@ def edit_registration(request: HttpRequest, application_id: int) -> HttpResponse
     return redirect("registrations:application-workspace", application_id=application.id)
 
 
+@consent_dependent_page
 def submit_registration(request: HttpRequest, application_id: int) -> HttpResponse:
     application = get_object_or_404(RegistrationApplication, pk=application_id)
     account = _current_parent_account(request)
@@ -630,6 +635,7 @@ def _portal_primary_application(account: ParentAccount) -> RegistrationApplicati
     return cast(RegistrationApplication | None, application)
 
 
+@consent_dependent_page
 def parent_portal(request: HttpRequest) -> HttpResponse:
     account = _current_parent_account(request)
     if account is None:
