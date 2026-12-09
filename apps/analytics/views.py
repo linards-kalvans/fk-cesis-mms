@@ -9,16 +9,14 @@ Two routes:
 - ``GET /sikdatnu-politika/`` — the parent-facing explanation of necessary
   cookies and optional analytics, plus the same accept / necessary-only
   controls, so the choice can be changed or withdrawn from any parent page.
+  The page it was opened from arrives as ``next``; its own controls send that
+  origin back so a choice made here still returns the visitor to their page.
 """
 
 from __future__ import annotations
 
-from typing import cast
-
 from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import redirect, render
-from django.urls import reverse
-from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 
 from apps.analytics.consent import (
@@ -27,23 +25,18 @@ from apps.analytics.consent import (
     read_consent_choice,
     set_consent_cookie,
 )
+from apps.analytics.targets import consent_return_target, local_target_or_fallback
 
 
 def _safe_redirect_target(request: HttpRequest) -> str:
     """Return a validated local ``next`` target, else the registration entry.
 
-    Only same-host http/https targets pass; everything else (external hosts,
-    scheme-relative URLs, junk) falls back to a known parent page so the
-    endpoint can never be used as an open redirect.
+    Only same-host http/https targets pass; external hosts, scheme-relative
+    URLs, backslash or percent-encoded escapes, credential-bearing paths, and
+    self-referential targets fall back to a known parent page, so the endpoint
+    can never be used as an open redirect or a redirect loop.
     """
-    target = str(request.POST.get("next") or "").strip()
-    if target.startswith("/") and url_has_allowed_host_and_scheme(
-        target,
-        allowed_hosts={request.get_host()},
-        require_https=request.is_secure(),
-    ):
-        return target
-    return cast(str, reverse("registrations:start-registration"))
+    return local_target_or_fallback(request.POST.get("next"), request)
 
 
 @require_POST
@@ -62,5 +55,10 @@ def privacy_policy(request: HttpRequest) -> HttpResponse:
     return render(
         request,
         "analytics/privacy_policy.html",
-        {"analytics_consent_choice": read_consent_choice(request)},
+        {
+            "analytics_consent_choice": read_consent_choice(request),
+            # The page the visitor opened the policy from, so the body controls
+            # return there instead of bouncing back to the policy page.
+            "analytics_consent_next": consent_return_target(request),
+        },
     )

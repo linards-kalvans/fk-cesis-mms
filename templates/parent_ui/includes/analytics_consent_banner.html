@@ -4,6 +4,10 @@ First-visit analytic opt-in prompt (2026-12-08).
 Rendered only while analytics is configured and no valid choice is stored.
 The two choices are rendered by the shared controls partial so they carry
 equal visual weight. No JavaScript is involved.
+
+The policy link carries this page as its return target, so opening the policy
+and then choosing returns the parent here instead of leaving them on the
+policy page.
 {% endcomment %}
 {% if analytics_consent_prompt_needed %}
 <section class="fk-consent-banner" role="region" aria-label="Sīkdatņu izvēle">
@@ -12,7 +16,7 @@ equal visual weight. No JavaScript is involved.
     <p class="fk-consent-banner__text">
       Nepieciešamās sīkdatnes nodrošina pieteikšanos un drošu formu iesniegšanu, un tās vienmēr ir ieslēgtas.
       Ja pieņemat analītiku, klubs apkopo apmeklējuma statistiku, lai uzlabotu pakalpojumu.
-      <a href="{% url 'analytics:privacy-policy' %}">Uzzināt vairāk</a>
+      <a href="{{ analytics_consent_policy_url }}">Uzzināt vairāk</a>
     </p>
   </div>
   {% include "parent_ui/includes/analytics_consent_choices.html" %}

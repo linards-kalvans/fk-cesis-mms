@@ -4,16 +4,22 @@ Shared analytic consent controls (2026-12-08).
 Both choices use the same markup, class list, and button size so neither is
 visually favoured. The forms are plain POST forms with a CSRF token, so the
 choice works without JavaScript and cannot be made through a GET request.
+
+`analytics_consent_next` is the validated local page to return to (see
+`apps.analytics.targets`); the view and the consent tags always supply it. It
+is never derived from the current URL here, so choosing from the policy page
+returns the parent to the page that opened the policy instead of reloading the
+policy page with a nested return target.
 {% endcomment %}
 <div class="fk-consent-choices">
   <form method="post" action="{% url 'analytics:set-consent' %}" class="fk-consent-choice">
     {% csrf_token %}
-    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+    <input type="hidden" name="next" value="{{ analytics_consent_next }}">
     <button type="submit" name="choice" value="granted" class="fk-button fk-consent-button">Pieņemt analītiku</button>
   </form>
   <form method="post" action="{% url 'analytics:set-consent' %}" class="fk-consent-choice">
     {% csrf_token %}
-    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+    <input type="hidden" name="next" value="{{ analytics_consent_next }}">
     <button type="submit" name="choice" value="denied" class="fk-button fk-consent-button">Tikai nepieciešamās</button>
   </form>
 </div>

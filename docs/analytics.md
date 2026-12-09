@@ -5,6 +5,9 @@
 *2026-12-08: both channels are now gated behind an explicit parent opt-in. See
 "Consent gate" below; the earlier no-consent behaviour no longer applies.*
 
+*2026-12-09: the consent controls return the parent to the page they came from
+instead of the cookie policy page. See "Consent gate" below.*
+
 ## Platform selection
 
 | Platform | GDPR/privacy | Funnel/events | Ops burden | Verdict |
@@ -73,6 +76,31 @@ following the session-cookie settings).
   which is CSRF-protected and returns 405 for GET. An unknown choice is a 400 and
   writes nothing; `next` is validated against the current host, so the endpoint
   cannot be used as an open redirect.
+- Return targets are validated in one place, `apps/analytics/targets.py`, at both
+  boundaries: the controls render only a validated local target, and the POST
+  endpoint re-validates the submitted value. External hosts, scheme-relative URLs,
+  backslash and percent-encoded (`%2f`, `%5c`) escapes, control characters,
+  over-long targets, the POST-only consent endpoint itself, policy targets that
+  already carry their own `next`, and credential-bearing magic-link paths
+  (`/accounts/verify/<token>/`) all fall back to a known parent page.
+- Path guards compare one shared, decoded and slash-normalized form of the path,
+  so `/%73ikdatnu-izvele/`, `/sikdatnu-izvele`, `/sikdatnu-izvele/./` and
+  repeatedly encoded variants are all recognised as the consent endpoint. The
+  decode budget is shared by every guard and bounded; a value that is still
+  changing at the cap is rejected instead of classified. The URL is split into
+  path and query *before* decoding, so an encoded `%23` cannot turn the rest of a
+  query into a fragment and hide a nested `next` — and an encoded `?` or `#`
+  inside a decoded path is rejected outright.
+- The policy page renders no browser analytics at all, even with consent granted:
+  its own URL carries the page of origin (with that page's query string) in the
+  `next` parameter, and a browser provider reports the visited URL. Accept and
+  withdraw stay available because they are plain POST forms that need no script.
+- Choosing from the policy page returns the parent to the page they opened it from:
+  the banner ("Uzzināt vairāk") and footer ("Sīkdatnes un privātums") links carry
+  the current path and query string, and the policy page resolves that `next`
+  instead of submitting its own URL. A direct policy visit, or a missing/unusable
+  value, returns to the registration entry page (`/register/`). Revisiting the
+  policy page keeps the same origin rather than nesting one target inside another.
 - Any missing cookie, bad signature, expired cookie, wrong-purpose signature,
   non-string payload, or unknown value reads as "undecided" and denies.
 - `{% analytics_browser %}` renders nothing (script, tracker, referral bootstrap)
@@ -317,6 +345,7 @@ Before enabling analytics in production:
 |---|---|
 | `apps/analytics/config.py` | Env-driven settings helpers (`analytics_browser_configured`, `analytics_server_configured`). |
 | `apps/analytics/consent.py` | Signed consent cookie: encode/read, default deny, `has_analytics_consent()`. |
+| `apps/analytics/targets.py` | Validated local return targets for the consent controls (origin propagation, fallback, open-redirect and loop rejection). |
 | `apps/analytics/views.py` | `POST /sikdatnu-izvele/` (only consent writer) and `GET /sikdatnu-politika/`. |
 | `apps/analytics/providers.py` | Provider boundary: `send_event(name, props, request)`. Dispatches on `ANALYTICS_PROVIDER`. |
 | `apps/analytics/services.py` | `track_event()` + milestone helpers (`track_registration_start`, `track_email_verified`, `track_application_submitted`); refuses without request and consent. |
@@ -324,5 +353,5 @@ Before enabling analytics in production:
 | `apps/analytics/templatetags/analytics_tags.py` | `{% analytics_browser %}`, `{% analytics_consent_banner %}`, `{% analytics_consent_footer %}`. |
 | `templates/analytics/browser.html` | Browser script partial (provider script + stub + tracker JS). |
 | `templates/analytics/privacy_policy.html` | Parent cookie/privacy page with the change control (no provider or retention claims). |
-| `templates/parent_ui/includes/analytics_consent_{banner,footer,choices}.html` | Opt-in prompt, always-available change control, and the shared equal-weight choice forms. |
+| `templates/parent_ui/includes/analytics_consent_{banner,footer,choices}.html` | Opt-in prompt, always-available change control, and the shared equal-weight choice forms; the policy links carry the page of origin and the forms submit the validated return target. |
 | `static/js/analytics_events.js` | Declarative event tracker (click + impression via `data-analytics-*` attributes). |

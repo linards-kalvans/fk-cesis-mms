@@ -5,11 +5,15 @@ Rendered on every page built on `parent_ui/base_parent_page.html` so the
 choice can be changed or withdrawn from wherever the parent is. While no
 choice is stored yet the banner owns the prompt, and on the policy page the
 body owns the controls, so the footer never duplicates either.
+
+The policy link carries this page as its return target (on the policy page
+itself it carries the page the visitor opened it from), so a choice returns
+to the page the parent was reading instead of back to the policy.
 {% endcomment %}
 <footer class="fk-consent-footer">
   <div class="fk-consent-footer__inner">
     <p class="fk-consent-footer__text">
-      <a href="{% url 'analytics:privacy-policy' %}">Sīkdatnes un privātums</a>
+      <a href="{{ analytics_consent_policy_url }}">Sīkdatnes un privātums</a>
       {% if analytics_consent_choice == "granted" %}
         <span class="fk-consent-footer__status">Analītika pieņemta</span>
       {% elif analytics_consent_denied %}
