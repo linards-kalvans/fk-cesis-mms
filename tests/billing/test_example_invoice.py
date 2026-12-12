@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -658,6 +659,26 @@ def test_expands_missing_fonts_to_an_explicit_error(monkeypatch, tmp_path):
         render_approved_example()
 
 
+def test_structurally_damaged_bold_font_fails_closed(monkeypatch, tmp_path):
+    """A table directory pointing outside the file must not fall back to regular."""
+    regular, bold = example_invoice._font_paths()
+    (tmp_path / "DejaVuSans.ttf").write_bytes(regular.read_bytes())
+    damaged = bytearray(bold.read_bytes())
+    table_count = struct.unpack_from(">H", damaged, 4)[0]
+    for index in range(table_count):
+        record = 12 + index * 16
+        if damaged[record : record + 4] == b"hhea":
+            struct.pack_into(">II", damaged, record + 8, len(damaged) + 4096, 36)
+            break
+    else:
+        pytest.fail("the bundled bold font has no hhea table")
+    (tmp_path / "DejaVuSans-Bold.ttf").write_bytes(damaged)
+    monkeypatch.setattr(example_invoice, "_font_directory", lambda: tmp_path)
+
+    with pytest.raises(RuntimeError, match="font_unavailable"):
+        render_approved_example()
+
+
 def test_invalid_bundled_font_fails_closed(monkeypatch, tmp_path):
     """A corrupt approved face must not let WeasyPrint substitute another font."""
     regular, _bold = example_invoice._font_paths()
@@ -666,6 +687,16 @@ def test_invalid_bundled_font_fails_closed(monkeypatch, tmp_path):
     monkeypatch.setattr(example_invoice, "_font_directory", lambda: tmp_path)
 
     with pytest.raises(RuntimeError, match="font_unavailable"):
+        render_approved_example()
+
+
+def test_corrupt_logo_fails_closed(monkeypatch, tmp_path):
+    """Alt text instead of the mandatory image must never become a PDF."""
+    corrupt = tmp_path / "fk-cesis-logo.png"
+    corrupt.write_bytes(b"not-a-png")
+    monkeypatch.setattr(example_invoice, "_logo_path", lambda: corrupt)
+
+    with pytest.raises(RuntimeError, match="asset_unavailable"):
         render_approved_example()
 
 

@@ -251,8 +251,12 @@ def _validate_font(path: Path) -> None:
 
     try:
         font = TTFont(path, recalcTimestamp=False, recalcBBoxes=False)
-        for table in ("head", "maxp", "cmap"):
-            font[table]
+        # Decompile every table, not only the ones needed for bolding: a table
+        # whose directory entry points outside the file is only detected when
+        # its bytes are actually read.
+        for tag in font.keys():
+            if tag != "GlyphOrder":
+                font[tag]
     except Exception:
         raise RuntimeError("font_unavailable") from None
 
@@ -280,6 +284,28 @@ def _require_logo() -> Path:
     if not path.is_file():
         raise RuntimeError("asset_unavailable")
     return path
+
+
+def _read_logo() -> bytes:
+    """Read and decode the approved logo; an unusable asset is unavailable.
+
+    WeasyPrint catches image-loading errors and draws alt text instead, which
+    would return a document without its mandatory image. The asset is decoded
+    here first so a corrupt file fails closed before any render.
+    """
+    from io import BytesIO
+
+    from PIL import Image
+
+    try:
+        data = _require_logo().read_bytes()
+        with Image.open(BytesIO(data)) as image:
+            if image.format != "PNG" or image.width < 1 or image.height < 1:
+                raise ValueError("invalid_logo")
+            image.load()
+    except Exception:
+        raise RuntimeError("asset_unavailable") from None
+    return data
 
 
 class _ExampleAssetFetcher:
@@ -382,10 +408,7 @@ def render_example_invoice(snapshot: object) -> bytes:
     """
     fields = validate_snapshot(snapshot)
     regular, bold = _font_paths()
-    try:
-        logo_bytes = _require_logo().read_bytes()
-    except OSError:
-        raise RuntimeError("asset_unavailable") from None
+    logo_bytes = _read_logo()
     fetcher = _ExampleAssetFetcher(
         AssetFetcher({regular.as_uri(), bold.as_uri()}), logo_bytes
     )
