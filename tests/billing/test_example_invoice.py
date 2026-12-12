@@ -690,6 +690,37 @@ def test_invalid_bundled_font_fails_closed(monkeypatch, tmp_path):
         render_approved_example()
 
 
+def test_truncated_logo_fails_closed(monkeypatch, tmp_path):
+    """A PNG cut inside IDAT must not render a partial crest."""
+    approved = example_invoice._logo_path().read_bytes()
+    truncated = tmp_path / "fk-cesis-logo.png"
+    truncated.write_bytes(approved[: len(approved) // 2])
+    monkeypatch.setattr(example_invoice, "_logo_path", lambda: truncated)
+
+    with pytest.raises(RuntimeError, match="asset_unavailable"):
+        render_approved_example()
+
+
+def test_logo_with_a_corrupt_idat_crc_fails_closed(monkeypatch, tmp_path):
+    """A chunk CRC mismatch is corruption even when Pillow can decode it."""
+    damaged = bytearray(example_invoice._logo_path().read_bytes())
+    offset = 8
+    while offset + 12 <= len(damaged):
+        length = struct.unpack_from(">I", damaged, offset)[0]
+        if damaged[offset + 4 : offset + 8] == b"IDAT":
+            damaged[offset + 8 + length] ^= 1
+            break
+        offset += 12 + length
+    else:
+        pytest.fail("the approved logo has no IDAT chunk")
+    corrupt = tmp_path / "fk-cesis-logo.png"
+    corrupt.write_bytes(damaged)
+    monkeypatch.setattr(example_invoice, "_logo_path", lambda: corrupt)
+
+    with pytest.raises(RuntimeError, match="asset_unavailable"):
+        render_approved_example()
+
+
 def test_corrupt_logo_fails_closed(monkeypatch, tmp_path):
     """Alt text instead of the mandatory image must never become a PDF."""
     corrupt = tmp_path / "fk-cesis-logo.png"

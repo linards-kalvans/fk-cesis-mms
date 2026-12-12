@@ -286,12 +286,64 @@ def _require_logo() -> Path:
     return path
 
 
+def _validate_png(data: bytes) -> None:
+    """Require a complete, CRC-valid PNG program.
+
+    Pillow's loader can return a partially decoded image for truncated input
+    without raising (its tolerance is also exposed as a mutable process-global
+    flag), so the container is checked explicitly: every chunk must be complete
+    and match its CRC, the IDAT data must form one complete zlib stream, and
+    IEND must end the file. Any failure means the approved asset is unusable.
+    """
+    import zlib
+
+    signature = b"\x89PNG\r\n\x1a\n"
+    if not data.startswith(signature):
+        raise ValueError("invalid_png")
+
+    offset = len(signature)
+    compressed = bytearray()
+    saw_idat = False
+    while offset < len(data):
+        if offset + 8 > len(data):
+            raise ValueError("truncated_png")
+        length = int.from_bytes(data[offset : offset + 4], "big")
+        kind = data[offset + 4 : offset + 8]
+        payload_start = offset + 8
+        payload_end = payload_start + length
+        if payload_end + 4 > len(data):
+            raise ValueError("truncated_png")
+        payload = data[payload_start:payload_end]
+        expected_crc = int.from_bytes(data[payload_end : payload_end + 4], "big")
+        if zlib.crc32(kind + payload) & 0xFFFFFFFF != expected_crc:
+            raise ValueError("corrupt_png")
+        offset = payload_end + 4
+        if kind == b"IDAT":
+            saw_idat = True
+            compressed.extend(payload)
+        elif kind == b"IEND":
+            if length != 0 or offset != len(data):
+                raise ValueError("corrupt_png")
+            break
+    else:
+        raise ValueError("truncated_png")
+
+    if not saw_idat:
+        raise ValueError("corrupt_png")
+    decompressor = zlib.decompressobj()
+    decompressor.decompress(bytes(compressed))
+    decompressor.flush()
+    if not decompressor.eof or decompressor.unused_data:
+        raise ValueError("truncated_png")
+
+
 def _read_logo() -> bytes:
     """Read and decode the approved logo; an unusable asset is unavailable.
 
     WeasyPrint catches image-loading errors and draws alt text instead, which
-    would return a document without its mandatory image. The asset is decoded
-    here first so a corrupt file fails closed before any render.
+    would return a document without its mandatory image. The asset is validated
+    and decoded here first so a corrupt or truncated file fails closed before
+    any render.
     """
     from io import BytesIO
 
@@ -299,6 +351,7 @@ def _read_logo() -> bytes:
 
     try:
         data = _require_logo().read_bytes()
+        _validate_png(data)
         with Image.open(BytesIO(data)) as image:
             if image.format != "PNG" or image.width < 1 or image.height < 1:
                 raise ValueError("invalid_logo")
