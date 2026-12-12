@@ -1,6 +1,6 @@
 """Offline synthetic invoice example — accountant review only.
 
-Contract revision 2. This is deliberately not a billing feature. The renderer
+Contract revision 3. This is deliberately not a billing feature. The renderer
 accepts exactly one approved snapshot (the immutable constants below) and never
 reads a model, database, credential, mail or provider. The PDF is marked as a
 non-issued example, carries no legal invoice number and makes no approved VAT
@@ -16,9 +16,9 @@ The renderer is deliberately independent of Django settings, so importing or
 calling it never initialises Django, never opens the application ``.env`` and
 never reads a credential. It uses a standalone template engine rooted at this
 repository's ``templates/`` directory. Side effects of
-:func:`render_example_invoice`: it reads the two bundled DejaVu font files, lets
-WeasyPrint create its own temporary font directory, and returns PDF bytes. It
-never writes a document itself.
+:func:`render_example_invoice`: it reads the two bundled DejaVu font files and
+the approved club logo, lets WeasyPrint create its own temporary font
+directory, and returns PDF bytes. It never writes a document itself.
 
 This module intentionally exposes no command-line or filesystem-writing
 interface. It returns PDF bytes and the caller decides where an isolated copy
@@ -33,16 +33,17 @@ isolated directory.
 
 from __future__ import annotations
 
+import calendar
 from datetime import date
 from pathlib import Path
 from types import MappingProxyType
-from typing import Mapping
+from typing import Any, Mapping
 
 import pymupdf
 from django.template import Context, Engine
 from weasyprint import HTML
 from weasyprint.text.fonts import FontConfiguration
-from weasyprint.urls import FatalURLFetchingError
+from weasyprint.urls import FatalURLFetchingError, URLFetcherResponse
 
 from apps.agreements.pdf_rendering import AssetFetcher
 
@@ -56,6 +57,13 @@ from apps.agreements.pdf_rendering import AssetFetcher
 # renderer works in a bare interpreter and never triggers settings (or .env)
 # loading.
 _BASE_DIR = Path(__file__).resolve().parents[2]
+
+# Locked presentation literals: the coverage period is an ISO month, the line
+# code marks the row as a sample, and the VAT rate/amount are dash/zero
+# placeholders whose treatment the accountant has not confirmed.
+ITEM_CODE = "PARAUGS-2027-01"
+VAT_RATE = "\u2014"  # EM DASH
+VAT_AMOUNT = "0.00"
 
 # The only accepted example: the club's public requisites plus fixed fictional
 # parties, service, period, amount and dates. Read-only, so no caller can widen
@@ -80,7 +88,10 @@ APPROVED_FIELDS: Mapping[str, str] = MappingProxyType(
         "child_name": "Rūdis Paraugs",
         "child_personal_id": "020202-88888",
         "service": "Fiktīvas futbola nodarbības",
-        "coverage": "janvāris 2027",
+        "coverage": "2027-01",
+        "item_code": ITEM_CODE,
+        "vat_rate": VAT_RATE,
+        "vat_amount": VAT_AMOUNT,
         "issue_date": "2026-12-20",
         "due_date": "2027-01-10",
         "amount": "50.00",
@@ -97,23 +108,31 @@ _MAX_PDF_BYTES = 20 * 1024 * 1024
 _MAX_PDF_PAGES = 20
 
 _FONT_ASSETS = ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf")
+_LOGO_ASSET = "static/img/fk-cesis-logo.png"
 
-# Locative month names for the long Latvian invoice dates ("2026. gada
-# 20. decembrī"), indexed by month number.
-_LATVIAN_MONTHS = (
-    "janvārī",
-    "februārī",
-    "martā",
-    "aprīlī",
-    "maijā",
-    "jūnijā",
-    "jūlijā",
-    "augustā",
-    "septembrī",
-    "oktobrī",
-    "novembrī",
-    "decembrī",
-)
+# The fixed Europe/Riga clock as a TrueType ``head`` timestamp: Unix seconds
+# for 2026-12-20 12:00 (EET) plus the 1904-to-1970 offset of 2 082 844 800
+# seconds. WeasyPrint compiles its subset fonts with fontTools, whose default
+# ``recalcTimestamp`` writes the wall clock into ``head.modified``, so pinning
+# that field is what makes the returned bytes reproducible for the fixed clock.
+#
+# This deliberately relies on the installed renderer coupling rather than a
+# direct pin: fontTools and pydyf are transitive WeasyPrint dependencies, and
+# the writer exposes each embedded font program as a pydyf stream tagged
+# ``/Length1``. If a renderer update changes that shape, the finisher below
+# fails closed and the determinism tests fail loudly; adding separate pins here
+# would duplicate versions that WeasyPrint already owns.
+_FIXED_CLOCK_UNIX = 1_797_760_800
+_MAC_EPOCH_OFFSET = 2_082_844_800  # 1904-01-01 to 1970-01-01, in seconds
+_PINNED_FONT_TIMESTAMP = _FIXED_CLOCK_UNIX + _MAC_EPOCH_OFFSET
+
+# WeasyPrint names an embedded image resource after the MD5 of its URL. Serving
+# the logo from this fixed virtual URL keeps that name independent of the
+# checkout path; the fetcher below returns only the bytes read from the approved
+# in-repo asset.
+_LOGO_URL = "mms-asset://example/fk-cesis-logo.png"
+
+_FONT_SIGNATURES = (b"\x00\x01\x00\x00", b"OTTO", b"true", b"typ1")
 
 _TEMPLATE_ENGINE: Engine | None = None
 
@@ -161,14 +180,27 @@ def approved_snapshot() -> dict[str, dict[str, str]]:
     return {"fields": dict(APPROVED_FIELDS)}
 
 
-def format_latvian_date(iso_date: str) -> str:
-    """Render an ISO date as the long Latvian invoice form.
+def format_numeric_date(iso_date: str) -> str:
+    """Render an ISO date as the locked dotted numeric form.
 
-    ``2026-12-20`` becomes ``2026. gada 20. decembrī``. Only the frozen ISO
-    constants are ever passed here; malformed input raises ``ValueError``.
+    ``2026-12-20`` becomes ``20.12.2026``. Only the frozen ISO constants are
+    ever passed here; malformed input raises ``ValueError``.
     """
     parsed = date.fromisoformat(iso_date)
-    return f"{parsed.year}. gada {parsed.day}. {_LATVIAN_MONTHS[parsed.month - 1]}"
+    return f"{parsed.day:02d}.{parsed.month:02d}.{parsed.year:04d}"
+
+
+def format_periods(coverage: str) -> str:
+    """Render the locked ``Periods`` value for an ISO month.
+
+    ``2027-01`` becomes ``2027-01 (01.01.2027–31.01.2027)`` with a U+2013 EN
+    DASH in the range. Only the frozen coverage constant is ever passed here.
+    """
+    year_text, month_text = coverage.split("-")
+    year, month = int(year_text), int(month_text)
+    start = date(year, month, 1)
+    end = date(year, month, calendar.monthrange(year, month)[1])
+    return f"{coverage} ({start:%d.%m.%Y}\u2013{end:%d.%m.%Y})"
 
 
 def format_amount(amount: str, currency: str) -> str:
@@ -182,9 +214,13 @@ def _display_fields(fields: Mapping[str, str]) -> dict[str, str]:
     """Add the derived display strings; all inputs are canonical constants."""
     return {
         **fields,
-        "issue_date_long": format_latvian_date(fields["issue_date"]),
-        "due_date_long": format_latvian_date(fields["due_date"]),
+        "issue_date_numeric": format_numeric_date(fields["issue_date"]),
+        "due_date_numeric": format_numeric_date(fields["due_date"]),
+        "periods": format_periods(fields["coverage"]),
         "total": format_amount(fields["amount"], fields["currency"]),
+        "vat_amount_display": format_amount(
+            fields["vat_amount"], fields["currency"]
+        ),
     }
 
 
@@ -204,6 +240,23 @@ def _font_directory() -> Path:
     return _BASE_DIR / "apps/agreements/pdf_assets/v1_2026_11_fonts"
 
 
+def _validate_font(path: Path) -> None:
+    """Require a usable approved font program; a corrupt face is unavailable.
+
+    WeasyPrint falls back to another font when a declared face cannot be used,
+    which would silently substitute an unapproved typeface. Every bundled face
+    is therefore parsed before rendering, exactly like a missing file.
+    """
+    from fontTools.ttLib import TTFont
+
+    try:
+        font = TTFont(path, recalcTimestamp=False, recalcBBoxes=False)
+        for table in ("head", "maxp", "cmap"):
+            font[table]
+    except Exception:
+        raise RuntimeError("font_unavailable") from None
+
+
 def _font_paths() -> tuple[Path, Path]:
     # The bundled DejaVu faces pin the rendered text independently of the host
     # font packages; they are read only and never modified.
@@ -211,7 +264,113 @@ def _font_paths() -> tuple[Path, Path]:
     paths = tuple(directory / name for name in _FONT_ASSETS)
     if not all(path.is_file() for path in paths):
         raise RuntimeError("font_unavailable")
+    for path in paths:
+        _validate_font(path)
     return paths[0], paths[1]
+
+
+def _logo_path() -> Path:
+    return _BASE_DIR / _LOGO_ASSET
+
+
+def _require_logo() -> Path:
+    # The approved club asset is the document's only embedded image. A missing
+    # file fails closed; there is no network or substitute-asset fallback.
+    path = _logo_path()
+    if not path.is_file():
+        raise RuntimeError("asset_unavailable")
+    return path
+
+
+class _ExampleAssetFetcher:
+    """Serve the approved logo at a fixed URL plus the exact bundled fonts.
+
+    The logo bytes come only from the approved in-repo asset. Every other URL
+    is delegated to the exact-allowlist ``AssetFetcher``, so an unknown resource
+    still fails closed.
+    """
+
+    _fail_on_errors = True
+
+    def __init__(self, assets: AssetFetcher, logo_bytes: bytes):
+        self._assets = assets
+        self._logo_bytes = logo_bytes
+
+    def __call__(self, url, headers=None):
+        if url == _LOGO_URL:
+            return URLFetcherResponse(
+                url,
+                body=self._logo_bytes,
+                headers={"Content-Type": "image/png"},
+            )
+        return self._assets(url)
+
+
+def _pin_font_timestamps(_document: Any, pdf: Any) -> None:
+    """Pin embedded font timestamps so identical input yields identical bytes.
+
+    WeasyPrint hands its PDF writer one ``/Length1`` stream per embedded font
+    program. Each program is recompiled with fontTools' timestamp recalculation
+    disabled and the fixed clock written into ``head.modified``, so the returned
+    bytes no longer depend on the wall clock. The stream shape is coupled to the
+    installed renderer (see the constants above); any stream that claims to be
+    a font program but cannot be read or recompiled fails closed with
+    ``deterministic_render_unavailable`` instead of silently emitting bytes
+    whose reproducibility cannot be guaranteed.
+    """
+    from io import BytesIO
+
+    import pydyf
+    from fontTools.ttLib import TTFont
+
+    def unavailable() -> RuntimeError:
+        return RuntimeError("deterministic_render_unavailable")
+
+    pinned = 0
+    for stream in pdf.objects:
+        if not isinstance(stream, pydyf.Stream):
+            continue
+
+        tagged = "Length1" in stream.extra
+        pieces = stream.stream
+        # Image streams carry lazy image objects; a font program is always a
+        # byte stream. Skipping the former is not a font-shape shortcut: a
+        # program that is not tagged below still fails closed.
+        if not tagged and (
+            not pieces or not isinstance(pieces[0], (bytes, bytearray))
+        ):
+            continue
+
+        # A join or type failure is an unexpected writer shape; never skip it.
+        try:
+            data = b"".join(stream.stream)
+        except Exception:
+            raise unavailable() from None
+
+        font_program = data[:4] in _FONT_SIGNATURES
+        if tagged and not font_program:
+            raise unavailable()
+        # A font program without the writer's tag would be embedded but never
+        # pinned, so every program must be accounted for before returning.
+        if font_program and not tagged:
+            raise unavailable()
+        if not tagged:
+            continue
+
+        try:
+            font = TTFont(BytesIO(data), recalcTimestamp=False, recalcBBoxes=False)
+            font["head"].modified = _PINNED_FONT_TIMESTAMP
+            buffer = BytesIO()
+            font.save(buffer)
+        except Exception:
+            raise unavailable() from None
+
+        pinned_font = buffer.getvalue()
+        stream.stream = [pinned_font]
+        stream.extra["Length1"] = len(pinned_font)
+        pinned += 1
+    if not pinned:
+        raise unavailable()
 
 
 def render_example_invoice(snapshot: object) -> bytes:
@@ -223,7 +382,13 @@ def render_example_invoice(snapshot: object) -> bytes:
     """
     fields = validate_snapshot(snapshot)
     regular, bold = _font_paths()
-    fetcher = AssetFetcher({regular.as_uri(), bold.as_uri()})
+    try:
+        logo_bytes = _require_logo().read_bytes()
+    except OSError:
+        raise RuntimeError("asset_unavailable") from None
+    fetcher = _ExampleAssetFetcher(
+        AssetFetcher({regular.as_uri(), bold.as_uri()}), logo_bytes
+    )
     fonts = FontConfiguration()
     template = _template_engine().get_template("billing/example_invoice.html")
     html = template.render(
@@ -232,11 +397,14 @@ def render_example_invoice(snapshot: object) -> bytes:
                 "fields": _display_fields(fields),
                 "regular_font": regular.as_uri(),
                 "bold_font": bold.as_uri(),
+                "logo": _LOGO_URL,
             }
         )
     )
     try:
-        pdf = HTML(string=html, url_fetcher=fetcher).write_pdf(font_config=fonts)
+        pdf = HTML(string=html, url_fetcher=fetcher).write_pdf(
+            font_config=fonts, finisher=_pin_font_timestamps
+        )
     except FatalURLFetchingError:
         # WeasyPrint 70's fatal resource error derives from BaseException; keep
         # it inside the renderer boundary instead of leaking it to callers.

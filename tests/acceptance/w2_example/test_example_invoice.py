@@ -1,4 +1,4 @@
-"""Offline synthetic invoice acceptance for contract revision 2.
+"""Offline synthetic invoice acceptance for contract revision 3.
 
 Public interface under test: ``apps.billing.example_invoice``.
 
@@ -10,6 +10,11 @@ Public interface under test: ``apps.billing.example_invoice``.
 Both return PDF bytes. The suite never supplies caller-invented seller, party or
 amount values, never touches a database, and blocks every external boundary
 (socket, HTTP, mail, background jobs, providers) for the whole render.
+
+Revision 3 supersedes revision 2's date, period and VAT presentation and locks
+the user-supplied v3 visual reference (club logo, header/meta/line-item/totals/
+payment structure). The locked reference PDF and its archives are not stored in
+this repository and are never read here.
 """
 
 import builtins
@@ -17,6 +22,7 @@ import io
 import os
 import re
 import socket
+import struct
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -60,6 +66,8 @@ MONTH_YEAR_LEADING = re.compile(
 MONTH_YEAR_TRAILING = re.compile(
     r"\b" + _MONTH_GROUP + r"\w*\s+(20\d\d)\b", re.IGNORECASE
 )
+PERIODS = re.compile(r"Periods\s*:", re.IGNORECASE)
+VAT_LINE = re.compile(r"PVN likme\s*:", re.IGNORECASE)
 
 AMOUNT = re.compile(
     r"(?:€|EUR)\s*50[.,]00|50[.,]00\s*(?:€|EUR)", re.IGNORECASE
@@ -73,16 +81,31 @@ PLACEHOLDER_NUMBER = re.compile(
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 PERSONAL_ID = re.compile(r"\b\d{6}-\d{5}\b")
 
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
 
 def _compact(value: str) -> str:
     return re.sub(r"\s+", "", value)
 
 
-def _pages(pdf: bytes) -> list[str]:
+def _inspect(pdf: bytes) -> tuple[list[str], list[tuple[int, int]]]:
     with pymupdf.open(stream=pdf, filetype="pdf") as document:
         pages = [" ".join(page.get_text().split()) for page in document]
+        images: list[tuple[int, int]] = []
+        for page in document:
+            for image in page.get_images(full=True):
+                info = document.extract_image(image[0])
+                images.append((int(info["width"]), int(info["height"])))
     assert pages, "rendered PDF has no pages"
-    return pages
+    return pages, images
+
+
+def _png_dimensions(path: Path) -> tuple[int, int]:
+    """Read the IHDR size of the approved asset; no image library needed."""
+    header = path.read_bytes()[:24]
+    assert header[:8] == PNG_SIGNATURE, path
+    width, height = struct.unpack(">II", header[16:24])
+    return width, height
 
 
 def _long_dates(text: str) -> set[tuple[int, int, int]]:
@@ -94,12 +117,16 @@ def _long_dates(text: str) -> set[tuple[int, int, int]]:
     return dates
 
 
+def _dotted_dates(text: str) -> set[tuple[int, int, int]]:
+    return {(int(year), int(month), int(day))
+            for day, month, year in DATE_DOTTED.findall(text)}
+
+
 def _all_dates(text: str) -> set[tuple[int, int, int]]:
     dates = _long_dates(text)
     for year, month, day in DATE_ISO.findall(text):
         dates.add((int(year), int(month), int(day)))
-    for day, month, year in DATE_DOTTED.findall(text):
-        dates.add((int(year), int(month), int(day)))
+    dates.update(_dotted_dates(text))
     return dates
 
 
@@ -211,13 +238,14 @@ def rendered(invoice_snapshot, monkeypatch, tmp_path, caplog):
 
     assert isinstance(pdf, bytes)
     assert isinstance(pdf_no_arg, bytes)
-    pages = _pages(pdf)
-    pages_no_arg = _pages(pdf_no_arg)
+    pages, images = _inspect(pdf)
+    pages_no_arg, _ = _inspect(pdf_no_arg)
     return SimpleNamespace(
         pdf=pdf,
         pdf_no_arg=pdf_no_arg,
         pages=pages,
         pages_no_arg=pages_no_arg,
+        images=images,
         text=" ".join(pages),
         text_no_arg=" ".join(pages_no_arg),
         log=caplog.text,
@@ -315,43 +343,43 @@ def test_only_approved_identities_and_accounts_appear(rendered, club, synthetic)
     assert emails <= {club["email"]}, emails
     personal_ids = set(PERSONAL_ID.findall(text))
     assert personal_ids == {synthetic["child_personal_id"]}, personal_ids
-    # The supplied sample is a customer invoice and carries a signatory block;
-    # a synthetic example must not reproduce an officer identity.
+    # The supplied reference is a customer invoice and carries a signatory
+    # block; a synthetic example must not reproduce an officer identity.
     assert "valdes priekšsēdētāj" not in text.casefold()
 
 
 # EXAMPLE-04 -----------------------------------------------------------------
 
 
-def test_issue_and_due_dates_are_long_form_and_due_on_the_tenth(rendered):
-    long_dates = _long_dates(rendered.text)
-    assert (2026, 12, 20) in long_dates
-    assert (2027, 1, 10) in long_dates
-
-
-JANUARY_2027 = re.compile(
-    r"\b2027-01\b|\b01[./]2027\b|janvār\w*\s+2027|2027\.\s*gada\s+janvār\w*",
-    re.IGNORECASE,
-)
-COVERAGE_STATEMENT = re.compile(
-    r"Pārklājuma periods\s*:?\s*[^.]{0,60}"
-    r"|Pārklājums\s*:?\s*[^.]{0,60}"
-    r"|par\s+2027\.\s*gada\s+janvār\w*"
-    r"|par\s+janvār\w*\s+2027",
-    re.IGNORECASE,
-)
-
-
-def test_coverage_is_january_2027_and_no_other_2027_month(rendered):
+def test_dates_are_numeric_and_due_on_the_tenth(rendered, reference):
     text = rendered.text
-    coverage = [
-        match.group(0)
-        for match in COVERAGE_STATEMENT.finditer(text)
-        if JANUARY_2027.search(match.group(0))
-    ]
-    assert coverage, "no coverage statement naming January 2027"
-    pairs = _month_years(text)
-    assert {pair for pair in pairs if pair[0] == 2027} == {(2027, 1)}
+    assert reference["issue_date_numeric"] in text
+    assert reference["due_date_numeric"] in text
+    dotted = _dotted_dates(text)
+    assert (2026, 12, 20) in dotted
+    assert (2027, 1, 10) in dotted
+    # Revision 3 retires the long Latvian date form; keeping both would let a
+    # stale value coexist with the locked numeric one.
+    assert _long_dates(text) == set(), sorted(_long_dates(text))
+
+
+def test_periods_line_names_january_2027_and_no_other_2027_month(
+    rendered, reference
+):
+    text = rendered.text
+    compact = _compact(text)
+    assert _compact(reference["periods"]) in compact, (
+        "the exact locked Periods line is missing"
+    )
+    assert "Pārklājuma" not in text, "the retired coverage label is still present"
+    match = PERIODS.search(text)
+    assert match, "the Periods line is missing"
+    window = text[match.start(): match.start() + 160]
+    assert re.search(r"nav izrakst|paraug", window, re.IGNORECASE), (
+        "the Periods line is not accompanied by a non-issued status"
+    )
+    pairs = {pair for pair in _month_years(text) if pair[0] == 2027}
+    assert pairs == {(2027, 1)}, pairs
 
 
 def test_amount_is_fifty_euro(rendered):
@@ -361,7 +389,9 @@ def test_amount_is_fifty_euro(rendered):
 # EXAMPLE-05 -----------------------------------------------------------------
 
 
-def test_ninja_title_and_meta_block_are_reproduced(rendered):
+def test_reference_header_and_meta_block_are_reproduced(
+    rendered, synthetic
+):
     text = rendered.text
     assert re.search(r"\bRĒĶINS\b", text)
     for label in (
@@ -372,9 +402,16 @@ def test_ninja_title_and_meta_block_are_reproduced(rendered):
         "Summa apmaksai",
     ):
         assert label in text, label
+    # Locked v3 issuer block: labelled rows, not an inline contact line.
+    for label in ("Reģ. Nr.", "Konts", "Web", "E-pasts", "Tālrunis"):
+        assert label in text, label
+    assert synthetic["guardian_name"] in text
 
 
-def test_ninja_line_item_table_is_reproduced(rendered):
+def test_reference_line_item_table_and_notes_are_reproduced(
+    rendered, synthetic, reference
+):
+    text = rendered.text
     for label in (
         "Pozīcija",
         "Apraksts",
@@ -382,10 +419,13 @@ def test_ninja_line_item_table_is_reproduced(rendered):
         "Daudzums",
         "Pozīcija kopā",
     ):
-        assert label in rendered.text, label
+        assert label in text, label
+    assert reference["item_code"] in text, "the placeholder line code is missing"
+    assert "Personas kods" in text
+    assert synthetic["child_personal_id"] in text
 
 
-def test_ninja_totals_and_bank_transfer_block_are_reproduced(rendered):
+def test_reference_totals_and_bank_transfer_block_are_reproduced(rendered):
     text = rendered.text
     assert "Kopā" in text
     assert re.search(
@@ -406,6 +446,18 @@ def test_payment_reference_names_the_placeholder_number(rendered):
     assert PLACEHOLDER_NUMBER.search(number), number
 
 
+def test_club_logo_is_embedded_from_the_approved_asset(rendered):
+    root = Path(__file__).resolve().parents[3]
+    asset = root / "static/img/fk-cesis-logo.png"
+    width, height = _png_dimensions(asset)
+    assert len(rendered.images) == 1, rendered.images
+    embedded_width, embedded_height = rendered.images[0]
+    assert embedded_width > 0 and embedded_height > 0
+    assert abs(embedded_width / embedded_height - width / height) < 0.01, (
+        "the embedded image is not the approved club logo asset"
+    )
+
+
 # EXAMPLE-06 -----------------------------------------------------------------
 
 
@@ -422,16 +474,19 @@ def test_number_is_a_non_legal_placeholder(rendered):
     assert not re.search(r"\bMMS-\d", text)
 
 
-def test_vat_treatment_is_explicitly_unapproved(rendered):
+def test_vat_line_is_exact_and_explicitly_unapproved(rendered, reference):
     text = rendered.text
+    compact = _compact(text)
+    assert _compact(reference["vat_line"]) in compact, (
+        "the exact locked PVN line is missing"
+    )
+    match = VAT_LINE.search(text)
+    assert match, "the PVN rate line is missing"
+    window = text[match.start(): match.start() + 200]
     assert re.search(
-        r"PVN[^.]{0,160}(?:neapstiprin|nav apstiprin|nesaskaņ|nav saskaņ|"
-        r"neattiecas)",
-        text,
-        re.IGNORECASE,
-    ) or re.search(
-        r"(?:neapstiprin|nesaskaņ)[^.]{0,80}PVN", text, re.IGNORECASE
-    ), "no unapproved-VAT statement"
+        r"neapstiprin|nav apstiprin|nesaskaņ|nav saskaņ", window, re.IGNORECASE
+    ), "the PVN line is not accompanied by an unapproved status"
+    assert not re.search(r"\bMMS-\d", text)
 
 
 def test_every_page_marks_the_document_as_a_non_issued_sample(rendered):

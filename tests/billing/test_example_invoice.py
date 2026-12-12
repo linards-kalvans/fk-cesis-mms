@@ -1,10 +1,12 @@
 """Developer tests for the offline synthetic invoice example renderer.
 
-Revision 2 of the frozen contract keeps the revision-1 safety posture: the
+Revision 3 of the frozen contract keeps the revision-1 safety posture: the
 renderer accepts exactly one approved snapshot, rejects everything else before
 any comparison, never renders the guardian sentinel, and writes no document.
-The example carries the club's real public requisites and an Invoice Ninja-like
-layout; every party, the service and the amounts stay fictional.
+The example carries the club's real public requisites and the locked reference
+layout; every party, the service and the amounts stay fictional. Dates are
+dotted numeric, the period line is the locked ``Periods`` form and the VAT line
+is the locked dash/zero presentation accompanied by an unapproved status.
 
 The module intentionally has no CLI and no filesystem-writing surface: it
 returns PDF bytes and the caller writes an isolated copy. The tests pin that
@@ -19,11 +21,13 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
@@ -33,7 +37,8 @@ from apps.billing.example_invoice import (
     APPROVED_FIELDS,
     GUARDIAN_PERSONAL_ID_SENTINEL,
     format_amount,
-    format_latvian_date,
+    format_numeric_date,
+    format_periods,
     render_approved_example,
     render_example_invoice,
 )
@@ -59,12 +64,18 @@ EXPECTED_FIELDS = {
     "child_name": "Rūdis Paraugs",
     "child_personal_id": "020202-88888",
     "service": "Fiktīvas futbola nodarbības",
-    "coverage": "janvāris 2027",
+    "coverage": "2027-01",
+    "item_code": "PARAUGS-2027-01",
+    "vat_rate": "\u2014",
+    "vat_amount": "0.00",
     "issue_date": "2026-12-20",
     "due_date": "2027-01-10",
     "amount": "50.00",
     "currency": "EUR",
 }
+
+PERIODS_LITERAL = "Periods: 2027-01 (01.01.2027\u201331.01.2027)"
+VAT_LITERAL = "PVN likme: \u2014; PVN summa: 0,00 \u20ac"
 
 
 class _HostileStr(str):
@@ -168,6 +179,171 @@ def test_returns_pdf_bytes(example_pdf):
     assert example_pdf.startswith(b"%PDF-")
 
 
+def test_renders_byte_identical_pdfs_regardless_of_wall_clock(monkeypatch):
+    """Contract rev 3 line 52: rendering is deterministic for the fixed clock.
+
+    fontTools writes the wall clock into the embedded font ``head`` table by
+    default; the renderer pins it to the fixed clock. Two renders under
+    different simulated times must therefore return the same bytes.
+    """
+    import time
+
+    pdfs = []
+    for stamp in (1_700_000_000, 1_800_000_000):
+        monkeypatch.setattr(time, "time", lambda stamp=stamp: stamp)
+        pdfs.append(render_approved_example())
+
+    assert pdfs[0] == pdfs[1]
+
+
+def test_pinned_font_timestamp_is_the_fixed_clock_in_absolute_terms():
+    """Independent of the module: 1904-01-01 to 1970-01-01 is 2 082 844 800 s."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    fixed_clock = datetime(2026, 12, 20, 12, 0, tzinfo=ZoneInfo("Europe/Riga"))
+    assert int(fixed_clock.timestamp()) == 1_797_760_800
+    assert example_invoice._MAC_EPOCH_OFFSET == 2_082_844_800
+    assert example_invoice._PINNED_FONT_TIMESTAMP == 3_880_605_600
+
+
+def test_embedded_fonts_carry_the_fixed_clock_timestamp():
+    """Pins the mechanism, not only the outcome: a silent no-op would drift."""
+    import io
+
+    import pymupdf
+    from fontTools.ttLib import TTFont
+
+    pdf = render_approved_example()
+    stamps = set()
+    with pymupdf.open(stream=pdf, filetype="pdf") as document:
+        for xref in range(1, document.xref_length()):
+            if not document.xref_is_stream(xref):
+                continue
+            if document.xref_get_key(xref, "Length1")[0] != "int":
+                continue
+            parsed = TTFont(
+                io.BytesIO(document.xref_stream(xref)), recalcTimestamp=False
+            )
+            stamps.add(parsed["head"].modified)
+
+    assert stamps == {example_invoice._PINNED_FONT_TIMESTAMP} == {3_880_605_600}
+
+
+def test_font_pinning_fails_closed_without_embedded_fonts():
+    class _Pdf:
+        objects = []
+
+    with pytest.raises(RuntimeError, match="deterministic_render_unavailable"):
+        example_invoice._pin_font_timestamps(None, _Pdf())
+
+
+def test_font_pinning_fails_closed_for_an_unrecognised_length1_stream():
+    """A skippable bad stream would leave a silently non-reproducible PDF."""
+    import pydyf
+
+    font_program = example_invoice._font_paths()[0].read_bytes()
+    recognised = pydyf.Stream(
+        [font_program],
+        pydyf.Dictionary({"Length1": len(font_program)}),
+        compress=False,
+    )
+    unrecognised = pydyf.Stream(
+        [b"not a font program"],
+        pydyf.Dictionary({"Length1": 18}),
+        compress=False,
+    )
+
+    with pytest.raises(RuntimeError, match="deterministic_render_unavailable"):
+        example_invoice._pin_font_timestamps(
+            None, SimpleNamespace(objects=[unrecognised, recognised])
+        )
+
+
+def test_font_pinning_fails_closed_for_a_font_program_without_length1():
+    """A writer that drops the tag must not leave one program unpinned."""
+    import pydyf
+
+    program = example_invoice._font_paths()[0].read_bytes()
+    tagged = pydyf.Stream(
+        [program], pydyf.Dictionary({"Length1": len(program)}), compress=False
+    )
+    untagged = pydyf.Stream([program], pydyf.Dictionary({}), compress=False)
+
+    with pytest.raises(RuntimeError, match="deterministic_render_unavailable"):
+        example_invoice._pin_font_timestamps(
+            None, SimpleNamespace(objects=[tagged, untagged])
+        )
+
+
+def test_font_pinning_maps_join_type_errors_to_a_deterministic_error():
+    import pydyf
+
+    stream = pydyf.Stream(
+        ["text pieces cannot be joined into a font"],
+        pydyf.Dictionary({"Length1": 39}),
+        compress=False,
+    )
+
+    with pytest.raises(RuntimeError, match="deterministic_render_unavailable"):
+        example_invoice._pin_font_timestamps(None, SimpleNamespace(objects=[stream]))
+
+
+def test_font_pinning_maps_font_parse_errors_to_a_deterministic_error():
+    import pydyf
+
+    stream = pydyf.Stream(
+        [b"\x00\x01\x00\x00garbage"],
+        pydyf.Dictionary({"Length1": 11}),
+        compress=False,
+    )
+
+    with pytest.raises(RuntimeError, match="deterministic_render_unavailable"):
+        example_invoice._pin_font_timestamps(None, SimpleNamespace(objects=[stream]))
+
+
+def test_render_is_identical_across_checkout_paths_and_hash_seeds(tmp_path):
+    """WeasyPrint names image resources after the URL; the path must not leak."""
+    roots = []
+    for name in ("checkout-a", "checkout-b-with-a-longer-name"):
+        target = tmp_path / name
+        for sub in ("apps", "templates", "static"):
+            shutil.copytree(
+                PROJECT_ROOT / sub,
+                target / sub,
+                ignore=shutil.ignore_patterns("__pycache__"),
+            )
+        roots.append(target)
+
+    renders = []
+    for root, seed in zip(roots, ("1", "2")):
+        tempdir = tmp_path / f"tmp-{seed}"
+        tempdir.mkdir()
+        output = tmp_path / f"render-{seed}.pdf"
+        env = _clean_env(tempdir)
+        env["PYTHONHASHSEED"] = seed
+        env["PYTHONPATH"] = str(root)
+        script = (
+            "from apps.billing.example_invoice import render_approved_example\n"
+            f"open({str(output)!r}, 'wb').write(render_approved_example())\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=180,
+        )
+        assert result.returncode == 0, result.stderr
+        # The renderer returns bytes; it must not drop a document in TMPDIR.
+        assert not list(tempdir.rglob("*.pdf"))
+        assert not list(tempdir.rglob("*.html"))
+        renders.append(output.read_bytes())
+
+    assert renders[0] == renders[1]
+
+
 def test_renders_the_public_club_requisites(example_text):
     compact = _compact(example_text)
     for marker in (
@@ -205,27 +381,39 @@ def test_parent_personal_id_is_never_rendered(example_text):
     assert GUARDIAN_PERSONAL_ID_SENTINEL not in example_text
 
 
-def test_renders_fixed_long_dates_coverage_and_amount(example_text):
-    assert "2026. gada 20. decembrī" in example_text
-    assert "2027. gada 10. janvārī" in example_text
-    assert "janvāris 2027" in example_text
+def test_renders_numeric_dates_locked_periods_and_amount(example_text):
+    compact = _compact(example_text)
+    assert "20.12.2026" in compact
+    assert "10.01.2027" in compact
+    assert _compact(PERIODS_LITERAL) in compact
     assert "50,00 €" in example_text
-    assert "2027-01" not in example_text
+    # Revision 3 retires the long Latvian form and the coverage glossary.
+    assert "gada" not in example_text
+    assert "Pārklājuma" not in example_text
 
 
-def test_renders_the_ninja_structure(example_text):
+def test_renders_the_reference_structure(example_text):
     for label in (
         "RĒĶINS",
         "Rēķina numurs",
         "Rēķina datums",
         "Apmaksas termiņš",
         "Kopējais rēķins",
-        "Kopā",
+        "Summa apmaksai",
+        "Reģ. Nr.",
+        "Konts",
+        "Web",
+        "E-pasts",
+        "Tālrunis",
         "Pozīcija",
         "Apraksts",
         "Vienības cena",
         "Daudzums",
         "Pozīcija kopā",
+        "PARAUGS-2027-01",
+        "Personas kods",
+        "Periods",
+        "Kopā",
         "Apmaksāts līdz rēķina izrakstīšanas datumam",
         "Apmaksa ar bankas pārskaitījumu",
         "Saņēmējs",
@@ -253,6 +441,31 @@ def test_marks_example_as_non_issued_without_legal_number_or_approved_vat(
     assert "nav izrakst" in folded
     assert "nav juridisks numurs" in folded
     assert re.search(r"PVN[^.]{0,160}nav apstiprin", example_text)
+
+
+def test_locked_vat_line_is_present_and_explicitly_unapproved(example_text):
+    assert _compact(VAT_LITERAL) in _compact(example_text)
+    match = re.search(r"PVN likme\s*:", example_text)
+    assert match
+    window = example_text[match.start() : match.start() + 200]
+    assert re.search(r"nav apstiprin", window, re.IGNORECASE)
+
+
+def test_periods_line_carries_non_issued_and_unapproved_status(example_text):
+    """Contract rev 3 lines 92-93: neither locked line may stand isolated."""
+    match = re.search(r"Periods\s*:", example_text)
+    assert match
+    window = example_text[match.start() : match.start() + 200]
+    assert re.search(r"nav izrakst", window, re.IGNORECASE), window
+    assert re.search(r"nav apstiprin", window, re.IGNORECASE), window
+
+
+def test_vat_line_carries_non_issued_and_unapproved_status(example_text):
+    match = re.search(r"PVN likme\s*:", example_text)
+    assert match
+    window = example_text[match.start() : match.start() + 220]
+    assert re.search(r"nav izrakst", window, re.IGNORECASE), window
+    assert re.search(r"nav apstiprin", window, re.IGNORECASE), window
 
 
 def test_no_unapproved_legal_or_officer_claim_appears(example_text):
@@ -302,6 +515,9 @@ def test_guardian_sentinel_key_may_be_omitted():
         ("child_personal_id", "151210-22222"),
         ("service", "Futbola treniņi"),
         ("coverage", "2027-02"),
+        ("item_code", "MMS-2027-01"),
+        ("vat_rate", "21"),
+        ("vat_amount", "8.14"),
         ("issue_date", "2026-12-21"),
         ("due_date", "2027-01-11"),
         ("amount", "75.00"),
@@ -411,18 +627,23 @@ def test_rejects_malformed_snapshot(snapshot):
 @pytest.mark.parametrize(
     ("iso_date", "expected"),
     [
-        ("2026-12-20", "2026. gada 20. decembrī"),
-        ("2027-01-10", "2027. gada 10. janvārī"),
-        ("2027-03-01", "2027. gada 1. martā"),
+        ("2026-12-20", "20.12.2026"),
+        ("2027-01-10", "10.01.2027"),
+        ("2027-03-01", "01.03.2027"),
     ],
 )
-def test_formats_long_latvian_dates(iso_date, expected):
-    assert format_latvian_date(iso_date) == expected
+def test_formats_numeric_latvian_dates(iso_date, expected):
+    assert format_numeric_date(iso_date) == expected
 
 
-def test_rejects_a_malformed_long_date():
+def test_rejects_a_malformed_numeric_date():
     with pytest.raises(ValueError):
-        format_latvian_date("2026-13-01")
+        format_numeric_date("2026-13-01")
+
+
+def test_formats_the_locked_periods_value():
+    assert "Periods: " + format_periods("2027-01") == PERIODS_LITERAL
+    assert format_periods("2027-02") == "2027-02 (01.02.2027\u201328.02.2027)"
 
 
 def test_formats_the_amount_in_latvian_style():
@@ -434,6 +655,26 @@ def test_expands_missing_fonts_to_an_explicit_error(monkeypatch, tmp_path):
     monkeypatch.setattr(example_invoice, "_font_directory", lambda: tmp_path)
 
     with pytest.raises(RuntimeError, match="font_unavailable"):
+        render_approved_example()
+
+
+def test_invalid_bundled_font_fails_closed(monkeypatch, tmp_path):
+    """A corrupt approved face must not let WeasyPrint substitute another font."""
+    regular, _bold = example_invoice._font_paths()
+    (tmp_path / "DejaVuSans.ttf").write_bytes(regular.read_bytes())
+    (tmp_path / "DejaVuSans-Bold.ttf").write_bytes(b"not-a-font")
+    monkeypatch.setattr(example_invoice, "_font_directory", lambda: tmp_path)
+
+    with pytest.raises(RuntimeError, match="font_unavailable"):
+        render_approved_example()
+
+
+def test_expands_a_missing_logo_to_an_explicit_error(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        example_invoice, "_logo_path", lambda: tmp_path / "fk-cesis-logo.png"
+    )
+
+    with pytest.raises(RuntimeError, match="asset_unavailable"):
         render_approved_example()
 
 
@@ -473,6 +714,7 @@ def test_sample_can_be_generated_from_the_render_api(tmp_path):
 
 def test_rendering_writes_no_document_artifact(monkeypatch, tmp_path):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
 
     pdf = render_example_invoice(_snapshot())
 
