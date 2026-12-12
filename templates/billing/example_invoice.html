@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="lv"><head><meta charset="utf-8"><title>Rēķina paraugs</title>
+<style>
+@font-face {font-family: Body; src: url('{{ regular_font }}');}
+@font-face {font-family: Body; font-weight: bold; src: url('{{ bold_font }}');}
+@page {
+  size: A4;
+  margin: 14mm 16mm 15mm;
+  @top-right {content: "PARAUGS"; font-family: Body; font-size: 7.5pt; color: #a3131a;}
+  @bottom-left {content: "PARAUGS — NAV IZRAKSTĪTS RĒĶINS"; font-family: Body; font-size: 7.5pt; color: #a3131a;}
+  @bottom-right {content: counter(page) " / " counter(pages); font-family: Body; font-size: 8pt; color: #5a5a5a;}
+}
+* {box-sizing: border-box;}
+body {font-family: Body, sans-serif; font-size: 9.5pt; line-height: 1.38; color: #1c1c1c; margin: 0;}
+p {margin: 0;}
+.sample {border: 1.2pt solid #a3131a; background: #fdf1f1; padding: 4pt 8pt; margin-bottom: 9pt;}
+.sample strong {display: block; font-size: 10.5pt; color: #a3131a; margin-bottom: 1pt;}
+.sample p {font-size: 8.5pt; color: #5c1f22;}
+.header {width: 100%; border-collapse: collapse; margin-bottom: 8pt;}
+.header td {vertical-align: top;}
+.brand {width: 70%;}
+.kicker {font-size: 8pt; color: #6b6b6b; margin-bottom: 1pt;}
+.brand h1 {font-size: 16.5pt; line-height: 1.15; color: #0f0851; margin: 0 0 2pt;}
+.brand .line {font-size: 8.7pt; color: #333; margin-bottom: 1pt;}
+.doc {width: 30%; text-align: right;}
+.doc-title {font-size: 22pt; font-weight: bold; color: #0f0851; line-height: 1; margin-bottom: 2pt;}
+.doc-sub {font-size: 8pt; color: #a3131a;}
+.rule {border-top: 1.6pt solid #0f0851; margin-bottom: 8pt;}
+.section-title {font-size: 8.2pt; font-weight: bold; color: #0f0851; margin-bottom: 2pt;}
+table.meta {width: 100%; border-collapse: collapse; table-layout: fixed; margin-bottom: 9pt;}
+table.meta th {width: 58mm; text-align: left; font-weight: bold; vertical-align: top; padding: 2.2pt 6pt 2.2pt 0; border-bottom: 0.4pt solid #dcdcdc;}
+table.meta td {vertical-align: top; padding: 2.2pt 0; border-bottom: 0.4pt solid #dcdcdc;}
+.client {margin-bottom: 10pt;}
+.client .name {font-size: 10.3pt; font-weight: bold; color: #0f0851; margin-bottom: 0;}
+.client .detail {font-size: 8.7pt; color: #333; margin-bottom: 0;}
+.client .role {font-size: 7.7pt; color: #777; margin-top: 3pt; margin-bottom: 0;}
+table.items {width: 100%; border-collapse: collapse; margin-bottom: 8pt;}
+table.items thead th {background: #0f0851; color: #ffffff; font-size: 8.5pt; font-weight: bold; text-align: left; padding: 5pt 6pt;}
+table.items tbody td {padding: 5pt 6pt; border-bottom: 0.5pt solid #d6d6d6; vertical-align: top; font-size: 9pt;}
+table.items .num {width: 14mm;}
+table.items .price, table.items .sum {width: 30mm;}
+table.items .qty {width: 22mm;}
+table.items .right {text-align: right;}
+table.items .service {font-weight: bold;}
+table.items .coverage {font-size: 8pt; color: #666;}
+table.totals {width: 100mm; margin-left: auto; border-collapse: collapse; margin-bottom: 10pt;}
+table.totals th {text-align: left; font-weight: normal; font-size: 8.7pt; padding: 2.6pt 0 2.6pt 6pt; color: #444;}
+table.totals td {text-align: right; white-space: nowrap; font-weight: bold; padding: 2.6pt 0 2.6pt 6pt; border-bottom: 0.4pt solid #dcdcdc;}
+table.totals tr.due th {font-weight: bold; color: #0f0851;}
+table.totals tr.due td {font-size: 10.3pt; color: #0f0851; border-top: 1pt solid #0f0851;}
+.bank {background: #f4f4f8; border-left: 3pt solid #0f0851; padding: 6pt 9pt; margin-bottom: 8pt;}
+.bank-title {font-weight: bold; font-size: 9.3pt; color: #0f0851; margin-bottom: 3pt;}
+table.bank-grid {width: 100%; border-collapse: collapse;}
+table.bank-grid th {width: 30mm; text-align: left; font-weight: normal; color: #555; font-size: 8.5pt; padding: 1.4pt 0;}
+table.bank-grid td {font-size: 8.7pt; font-weight: bold; padding: 1.4pt 0;}
+.bank-ref {margin-top: 4pt; padding-top: 4pt; border-top: 0.4pt solid #c9c9d6; font-size: 8.7pt; color: #333;}
+footer {border-top: 0.6pt solid #a3131a; padding-top: 4pt; font-size: 7.8pt; color: #444;}
+footer p {margin: 0 0 1.5pt;}
+</style></head>
+<body>
+
+<div class="sample">
+<strong>PARAUGS — NAV IZRAKSTĪTS RĒĶINS</strong>
+<p>Sintētisks piemērs grāmatvedības pārbaudei. Nav juridisks numurs, nav juridiski saistošs un nav nepieciešama apmaksa.</p>
+</div>
+
+<table class="header"><tr>
+<td class="brand">
+<p class="kicker">{{ fields.seller_legal_form }}</p>
+<h1>{{ fields.seller_name }}</h1>
+<p class="line">Reģ. Nr. {{ fields.seller_registration_id }}</p>
+<p class="line">{{ fields.seller_street }}, {{ fields.seller_city }}, {{ fields.seller_municipality }}, {{ fields.seller_postcode }}</p>
+<p class="line">{{ fields.seller_web }} · {{ fields.seller_email }} · {{ fields.seller_phone }}</p>
+<p class="line">Banka {{ fields.bank_name }} · IBAN {{ fields.bank_iban }}</p>
+</td>
+<td class="doc">
+<p class="doc-title">RĒĶINS</p>
+<p class="doc-sub">paraugs</p>
+</td>
+</tr></table>
+<div class="rule"></div>
+
+<p class="section-title">Rēķina informācija</p>
+<table class="meta">
+<tr><th>Rēķina numurs</th><td><strong>{{ fields.invoice_number }}</strong> (nav juridisks numurs)</td></tr>
+<tr><th>Rēķina datums</th><td>{{ fields.issue_date_long }}</td></tr>
+<tr><th>Apmaksas termiņš</th><td>{{ fields.due_date_long }}</td></tr>
+<tr><th>Kopējais rēķins</th><td>{{ fields.total }}</td></tr>
+<tr><th>Summa apmaksai</th><td><strong>{{ fields.total }}</strong></td></tr>
+</table>
+
+<div class="client">
+<p class="section-title">Klients</p>
+<p class="role">Maksātājs</p>
+<p class="name">{{ fields.guardian_name }}</p>
+<p class="role">Dalībnieks</p>
+<p class="name">{{ fields.child_name }}</p>
+<p class="detail">Personas kods {{ fields.child_personal_id }}</p>
+</div>
+
+<table class="items">
+<thead><tr>
+<th class="num">Pozīcija</th>
+<th>Apraksts</th>
+<th class="price right">Vienības cena</th>
+<th class="qty right">Daudzums</th>
+<th class="sum right">Pozīcija kopā</th>
+</tr></thead>
+<tbody><tr>
+<td class="num">1</td>
+<td><span class="service">{{ fields.service }}</span><br><span class="coverage">Pārklājuma periods: {{ fields.coverage }}</span></td>
+<td class="price right">{{ fields.total }}</td>
+<td class="qty right">1</td>
+<td class="sum right">{{ fields.total }}</td>
+</tr></tbody>
+</table>
+
+<table class="totals">
+<tr><th>Kopā</th><td>{{ fields.total }}</td></tr>
+<tr><th>Apmaksāts līdz rēķina izrakstīšanas datumam</th><td>0,00 €</td></tr>
+<tr class="due"><th>Summa apmaksai</th><td>{{ fields.total }}</td></tr>
+</table>
+
+<div class="bank">
+<p class="bank-title">Apmaksa ar bankas pārskaitījumu</p>
+<table class="bank-grid">
+<tr><th>Saņēmējs</th><td>{{ fields.seller_legal_form }} “{{ fields.seller_name }}”</td></tr>
+<tr><th>Reģ. Nr.</th><td>{{ fields.seller_registration_id }}</td></tr>
+<tr><th>Banka</th><td>{{ fields.bank_name }}</td></tr>
+<tr><th>IBAN</th><td>{{ fields.bank_iban }}</td></tr>
+<tr><th>SWIFT/BIC</th><td>{{ fields.bank_swift }}</td></tr>
+</table>
+<p class="bank-ref">Maksājuma mērķī norādiet rēķina numuru <strong>{{ fields.invoice_number }}</strong>.</p>
+</div>
+
+<footer>
+<p><strong>ŠIS DOKUMENTS IR SINTĒTISKS PARAUGS.</strong> Tas nav izrakstīts rēķins, tam nav juridiska rēķina numura un tas nav juridiski saistošs. Puses, pakalpojums un summas, izņemot kluba publiskos rekvizītus, ir izdomātas.</p>
+<p>PVN apstrāde nav apstiprināta; PVN likme un summa nav piemērota. Grāmatvedības likums šai paraugpildījumam nav piemērojams.</p>
+</footer>
+
+</body></html>
