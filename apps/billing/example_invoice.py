@@ -46,8 +46,6 @@ from weasyprint import HTML
 from weasyprint.text.fonts import FontConfiguration
 from weasyprint.urls import FatalURLFetchingError, URLFetcherResponse
 
-from apps.agreements.pdf_rendering import AssetFetcher
-
 # The PDF stack is loaded at import time. WeasyPrint's import performs native
 # library discovery (cffi -> ctypes.util.find_library -> ldconfig), i.e.
 # third-party import work, not rendering. Keeping it here leaves the audited
@@ -110,6 +108,26 @@ _MAX_PDF_PAGES = 20
 
 _FONT_ASSETS = ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf")
 _LOGO_ASSET = "static/img/fk-cesis-logo.png"
+
+# The two approved bundled faces, pinned by the same SHA-256 digests the
+# production agreement renderer records for them. Parsing alone cannot reject a
+# structurally valid but unapproved substitute (for example another shipped
+# face renamed into the bold slot), so exact byte identity is required. The
+# verified bytes are then served from memory; no font path is read again, so a
+# file cannot change between the check and the render.
+_FONT_SHA256 = MappingProxyType(
+    {
+        "DejaVuSans.ttf": (
+            "ae7b7855e115a5966d8b1b3f80f254ccc117ec86f9965e202ee2940453837280"
+        ),
+        "DejaVuSans-Bold.ttf": (
+            "5c1247acef7f2b8522a31742c76d6adcb5569bacc0be7ceaa4dc39dd252ce895"
+        ),
+    }
+)
+_MAX_FONT_BYTES = 1_048_576
+_REGULAR_FONT_URL = "mms-asset://example/DejaVuSans.ttf"
+_BOLD_FONT_URL = "mms-asset://example/DejaVuSans-Bold.ttf"
 
 # The approved club crest, pinned by the same SHA-256 digest the production
 # agreement renderer records for that asset. Exact byte identity is the only
@@ -250,37 +268,31 @@ def _font_directory() -> Path:
     return _BASE_DIR / "apps/agreements/pdf_assets/v1_2026_11_fonts"
 
 
-def _validate_font(path: Path) -> None:
-    """Require a usable approved font program; a corrupt face is unavailable.
+def _read_font(directory: Path, name: str) -> bytes:
+    """Read one approved face with a bounded read and an exact digest check.
 
-    WeasyPrint falls back to another font when a declared face cannot be used,
-    which would silently substitute an unapproved typeface. Every bundled face
-    is therefore parsed before rendering, exactly like a missing file.
+    A missing, oversized or byte-different program is unavailable, exactly like
+    an absent file; there is no fallback to a substitute face.
     """
-    from fontTools.ttLib import TTFont
-
     try:
-        font = TTFont(path, recalcTimestamp=False, recalcBBoxes=False)
-        # Decompile every table, not only the ones needed for bolding: a table
-        # whose directory entry points outside the file is only detected when
-        # its bytes are actually read.
-        for tag in font.keys():
-            if tag != "GlyphOrder":
-                font[tag]
-    except Exception:
+        with (directory / name).open("rb") as handle:
+            data = handle.read(_MAX_FONT_BYTES + 1)
+    except OSError:
         raise RuntimeError("font_unavailable") from None
-
-
-def _font_paths() -> tuple[Path, Path]:
-    # The bundled DejaVu faces pin the rendered text independently of the host
-    # font packages; they are read only and never modified.
-    directory = _font_directory()
-    paths = tuple(directory / name for name in _FONT_ASSETS)
-    if not all(path.is_file() for path in paths):
+    if len(data) > _MAX_FONT_BYTES:
         raise RuntimeError("font_unavailable")
-    for path in paths:
-        _validate_font(path)
-    return paths[0], paths[1]
+    if hashlib.sha256(data).hexdigest() != _FONT_SHA256[name]:
+        raise RuntimeError("font_unavailable")
+    return data
+
+
+def _font_bytes() -> tuple[bytes, bytes]:
+    # The bundled DejaVu faces pin the rendered text independently of the host
+    # font packages; they are read once, verified and served from memory.
+    directory = _font_directory()
+    return _read_font(directory, "DejaVuSans.ttf"), _read_font(
+        directory, "DejaVuSans-Bold.ttf"
+    )
 
 
 def _logo_path() -> Path:
@@ -318,27 +330,26 @@ def _read_logo() -> bytes:
 
 
 class _ExampleAssetFetcher:
-    """Serve the approved logo at a fixed URL plus the exact bundled fonts.
+    """Serve the pinned logo and font bytes at fixed URLs.
 
-    The logo bytes come only from the approved in-repo asset. Every other URL
-    is delegated to the exact-allowlist ``AssetFetcher``, so an unknown resource
-    still fails closed.
+    Validation and rendering share these exact in-memory bytes, so a file
+    cannot change between the digest check and its use. Any other URL fails
+    closed.
     """
 
     _fail_on_errors = True
 
-    def __init__(self, assets: AssetFetcher, logo_bytes: bytes):
-        self._assets = assets
-        self._logo_bytes = logo_bytes
+    def __init__(self, assets: Mapping[str, tuple[bytes, str]]):
+        self._assets = dict(assets)
 
     def __call__(self, url, headers=None):
-        if url == _LOGO_URL:
-            return URLFetcherResponse(
-                url,
-                body=self._logo_bytes,
-                headers={"Content-Type": "image/png"},
-            )
-        return self._assets(url)
+        asset = self._assets.get(url)
+        if asset is None:
+            raise FatalURLFetchingError("Resource outside PDF asset allowlist")
+        body, content_type = asset
+        return URLFetcherResponse(
+            url, body=body, headers={"Content-Type": content_type}
+        )
 
 
 def _pin_font_timestamps(_document: Any, pdf: Any) -> None:
@@ -416,10 +427,14 @@ def render_example_invoice(snapshot: object) -> bytes:
     written.
     """
     fields = validate_snapshot(snapshot)
-    regular, bold = _font_paths()
+    regular, bold = _font_bytes()
     logo_bytes = _read_logo()
     fetcher = _ExampleAssetFetcher(
-        AssetFetcher({regular.as_uri(), bold.as_uri()}), logo_bytes
+        {
+            _REGULAR_FONT_URL: (regular, "font/ttf"),
+            _BOLD_FONT_URL: (bold, "font/ttf"),
+            _LOGO_URL: (logo_bytes, "image/png"),
+        }
     )
     fonts = FontConfiguration()
     template = _template_engine().get_template("billing/example_invoice.html")
@@ -427,8 +442,8 @@ def render_example_invoice(snapshot: object) -> bytes:
         Context(
             {
                 "fields": _display_fields(fields),
-                "regular_font": regular.as_uri(),
-                "bold_font": bold.as_uri(),
+                "regular_font": _REGULAR_FONT_URL,
+                "bold_font": _BOLD_FONT_URL,
                 "logo": _LOGO_URL,
             }
         )

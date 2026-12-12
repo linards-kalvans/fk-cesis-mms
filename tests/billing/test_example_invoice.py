@@ -20,6 +20,7 @@ evidence.
 from __future__ import annotations
 
 import hashlib
+from io import BytesIO
 import os
 import re
 import shutil
@@ -165,6 +166,10 @@ def _png_with_half_raster(source: bytes) -> bytes:
     return bytes(rebuilt)
 
 
+def _approved_font(name: str) -> bytes:
+    return (example_invoice._font_directory() / name).read_bytes()
+
+
 @pytest.fixture(scope="module")
 def example_pdf() -> bytes:
     return render_example_invoice(_snapshot())
@@ -277,7 +282,7 @@ def test_font_pinning_fails_closed_for_an_unrecognised_length1_stream():
     """A skippable bad stream would leave a silently non-reproducible PDF."""
     import pydyf
 
-    font_program = example_invoice._font_paths()[0].read_bytes()
+    font_program = _approved_font("DejaVuSans.ttf")
     recognised = pydyf.Stream(
         [font_program],
         pydyf.Dictionary({"Length1": len(font_program)}),
@@ -299,7 +304,7 @@ def test_font_pinning_fails_closed_for_a_font_program_without_length1():
     """A writer that drops the tag must not leave one program unpinned."""
     import pydyf
 
-    program = example_invoice._font_paths()[0].read_bytes()
+    program = _approved_font("DejaVuSans.ttf")
     tagged = pydyf.Stream(
         [program], pydyf.Dictionary({"Length1": len(program)}), compress=False
     )
@@ -695,9 +700,8 @@ def test_expands_missing_fonts_to_an_explicit_error(monkeypatch, tmp_path):
 
 def test_structurally_damaged_bold_font_fails_closed(monkeypatch, tmp_path):
     """A table directory pointing outside the file must not fall back to regular."""
-    regular, bold = example_invoice._font_paths()
-    (tmp_path / "DejaVuSans.ttf").write_bytes(regular.read_bytes())
-    damaged = bytearray(bold.read_bytes())
+    (tmp_path / "DejaVuSans.ttf").write_bytes(_approved_font("DejaVuSans.ttf"))
+    damaged = bytearray(_approved_font("DejaVuSans-Bold.ttf"))
     table_count = struct.unpack_from(">H", damaged, 4)[0]
     for index in range(table_count):
         record = 12 + index * 16
@@ -715,13 +719,91 @@ def test_structurally_damaged_bold_font_fails_closed(monkeypatch, tmp_path):
 
 def test_invalid_bundled_font_fails_closed(monkeypatch, tmp_path):
     """A corrupt approved face must not let WeasyPrint substitute another font."""
-    regular, _bold = example_invoice._font_paths()
-    (tmp_path / "DejaVuSans.ttf").write_bytes(regular.read_bytes())
+    (tmp_path / "DejaVuSans.ttf").write_bytes(_approved_font("DejaVuSans.ttf"))
     (tmp_path / "DejaVuSans-Bold.ttf").write_bytes(b"not-a-font")
     monkeypatch.setattr(example_invoice, "_font_directory", lambda: tmp_path)
 
     with pytest.raises(RuntimeError, match="font_unavailable"):
         render_approved_example()
+
+
+def test_font_digest_pins_match_the_exact_approved_assets():
+    assert dict(example_invoice._FONT_SHA256) == {
+        "DejaVuSans.ttf": (
+            "ae7b7855e115a5966d8b1b3f80f254ccc117ec86f9965e202ee2940453837280"
+        ),
+        "DejaVuSans-Bold.ttf": (
+            "5c1247acef7f2b8522a31742c76d6adcb5569bacc0be7ceaa4dc39dd252ce895"
+        ),
+    }
+    for name, digest in example_invoice._FONT_SHA256.items():
+        assert hashlib.sha256(_approved_font(name)).hexdigest() == digest
+    regular, bold = example_invoice._font_bytes()
+    assert regular == _approved_font("DejaVuSans.ttf")
+    assert bold == _approved_font("DejaVuSans-Bold.ttf")
+
+
+def test_substituted_valid_bold_font_fails_closed(monkeypatch, tmp_path):
+    """A structurally valid but unapproved face must not take the bold slot."""
+    (tmp_path / "DejaVuSans.ttf").write_bytes(_approved_font("DejaVuSans.ttf"))
+    (tmp_path / "DejaVuSans-Bold.ttf").write_bytes(
+        _approved_font("DejaVuSansMono-Bold.ttf")
+    )
+    monkeypatch.setattr(example_invoice, "_font_directory", lambda: tmp_path)
+
+    with pytest.raises(RuntimeError, match="font_unavailable"):
+        render_approved_example()
+
+
+def test_modified_but_valid_bold_font_fails_closed(monkeypatch, tmp_path):
+    """A recompiled, still-valid bold face differs from the pinned bytes."""
+    from fontTools.ttLib import TTFont
+
+    modified = TTFont(
+        BytesIO(_approved_font("DejaVuSans-Bold.ttf")), recalcTimestamp=False
+    )
+    modified["head"].modified += 1
+    buffer = BytesIO()
+    modified.save(buffer)
+    (tmp_path / "DejaVuSans.ttf").write_bytes(_approved_font("DejaVuSans.ttf"))
+    (tmp_path / "DejaVuSans-Bold.ttf").write_bytes(buffer.getvalue())
+    monkeypatch.setattr(example_invoice, "_font_directory", lambda: tmp_path)
+
+    with pytest.raises(RuntimeError, match="font_unavailable"):
+        render_approved_example()
+
+
+def test_render_uses_the_validated_font_bytes_after_the_source_is_removed(
+    monkeypatch, tmp_path
+):
+    """No second path read between the digest check and the render."""
+    (tmp_path / "DejaVuSans.ttf").write_bytes(_approved_font("DejaVuSans.ttf"))
+    (tmp_path / "DejaVuSans-Bold.ttf").write_bytes(
+        _approved_font("DejaVuSans-Bold.ttf")
+    )
+    monkeypatch.setattr(example_invoice, "_font_directory", lambda: tmp_path)
+    real_read = example_invoice._read_font
+
+    def read_then_remove(directory, name):
+        data = real_read(directory, name)
+        (directory / name).unlink()
+        return data
+
+    monkeypatch.setattr(example_invoice, "_read_font", read_then_remove)
+
+    pdf = render_approved_example()
+
+    assert pdf.startswith(b"%PDF-")
+    assert not list(tmp_path.iterdir())
+
+
+def test_example_asset_fetcher_rejects_unknown_urls():
+    from weasyprint.urls import FatalURLFetchingError
+
+    fetcher = example_invoice._ExampleAssetFetcher({})
+
+    with pytest.raises(FatalURLFetchingError):
+        fetcher("file:///etc/passwd")
 
 
 def test_logo_digest_pin_matches_the_exact_approved_asset():
