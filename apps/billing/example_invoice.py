@@ -34,6 +34,7 @@ isolated directory.
 from __future__ import annotations
 
 import calendar
+import hashlib
 from datetime import date
 from pathlib import Path
 from types import MappingProxyType
@@ -109,6 +110,15 @@ _MAX_PDF_PAGES = 20
 
 _FONT_ASSETS = ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf")
 _LOGO_ASSET = "static/img/fk-cesis-logo.png"
+
+# The approved club crest, pinned by the same SHA-256 digest the production
+# agreement renderer records for that asset. Exact byte identity is the only
+# check that rejects every non-approved variant - truncated data, damaged chunk
+# CRCs, a substituted image, or a valid container carrying an incomplete raster
+# - without depending on a decoder's mutable truncation tolerance. The read is
+# bounded so an oversized file can never be hashed in full.
+_LOGO_SHA256 = "aeb1a361a28615d7dc0df0eb83377c881e8a62f8b75efc3745eef4ae0abe8244"
+_MAX_LOGO_BYTES = 1_048_576
 
 # The fixed Europe/Riga clock as a TrueType ``head`` timestamp: Unix seconds
 # for 2026-12-20 12:00 (EET) plus the 1904-to-1970 offset of 2 082 844 800
@@ -286,78 +296,24 @@ def _require_logo() -> Path:
     return path
 
 
-def _validate_png(data: bytes) -> None:
-    """Require a complete, CRC-valid PNG program.
-
-    Pillow's loader can return a partially decoded image for truncated input
-    without raising (its tolerance is also exposed as a mutable process-global
-    flag), so the container is checked explicitly: every chunk must be complete
-    and match its CRC, the IDAT data must form one complete zlib stream, and
-    IEND must end the file. Any failure means the approved asset is unusable.
-    """
-    import zlib
-
-    signature = b"\x89PNG\r\n\x1a\n"
-    if not data.startswith(signature):
-        raise ValueError("invalid_png")
-
-    offset = len(signature)
-    compressed = bytearray()
-    saw_idat = False
-    while offset < len(data):
-        if offset + 8 > len(data):
-            raise ValueError("truncated_png")
-        length = int.from_bytes(data[offset : offset + 4], "big")
-        kind = data[offset + 4 : offset + 8]
-        payload_start = offset + 8
-        payload_end = payload_start + length
-        if payload_end + 4 > len(data):
-            raise ValueError("truncated_png")
-        payload = data[payload_start:payload_end]
-        expected_crc = int.from_bytes(data[payload_end : payload_end + 4], "big")
-        if zlib.crc32(kind + payload) & 0xFFFFFFFF != expected_crc:
-            raise ValueError("corrupt_png")
-        offset = payload_end + 4
-        if kind == b"IDAT":
-            saw_idat = True
-            compressed.extend(payload)
-        elif kind == b"IEND":
-            if length != 0 or offset != len(data):
-                raise ValueError("corrupt_png")
-            break
-    else:
-        raise ValueError("truncated_png")
-
-    if not saw_idat:
-        raise ValueError("corrupt_png")
-    decompressor = zlib.decompressobj()
-    decompressor.decompress(bytes(compressed))
-    decompressor.flush()
-    if not decompressor.eof or decompressor.unused_data:
-        raise ValueError("truncated_png")
-
-
 def _read_logo() -> bytes:
-    """Read and decode the approved logo; an unusable asset is unavailable.
+    """Read the approved crest and require its exact pinned bytes.
 
-    WeasyPrint catches image-loading errors and draws alt text instead, which
-    would return a document without its mandatory image. The asset is validated
-    and decoded here first so a corrupt or truncated file fails closed before
-    any render.
+    WeasyPrint catches image-loading errors and draws alt text instead, and a
+    decoder may tolerate truncated or incomplete data, so a damaged asset could
+    otherwise yield a document with a partial or missing crest. The exact
+    approved bytes are required instead; a missing, oversized or different
+    asset fails closed before any render.
     """
-    from io import BytesIO
-
-    from PIL import Image
-
     try:
-        data = _require_logo().read_bytes()
-        _validate_png(data)
-        with Image.open(BytesIO(data)) as image:
-            if image.format != "PNG" or image.width < 1 or image.height < 1:
-                raise ValueError("invalid_logo")
-            image.load()
-    except Exception:
+        with _require_logo().open("rb") as handle:
+            data = handle.read(_MAX_LOGO_BYTES + 1)
+    except OSError:
         raise RuntimeError("asset_unavailable") from None
+    if len(data) > _MAX_LOGO_BYTES:
+        raise RuntimeError("asset_unavailable")
+    if hashlib.sha256(data).hexdigest() != _LOGO_SHA256:
+        raise RuntimeError("asset_unavailable")
     return data
 
 

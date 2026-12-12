@@ -19,6 +19,7 @@ evidence.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -27,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -129,6 +131,38 @@ def _clean_env(tmp_path: Path) -> dict[str, str]:
     env["TMPDIR"] = str(tmp_path)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
+
+
+def _png_with_half_raster(source: bytes) -> bytes:
+    """Rebuild a PNG whose IDAT carries only half the raster scanlines.
+
+    Chunk CRCs, zlib EOF and IEND all stay valid; only the pixel data is
+    incomplete, which is exactly what a tolerant decoder can accept.
+    """
+    signature = b"\x89PNG\r\n\x1a\n"
+    assert source.startswith(signature)
+    chunks = []
+    offset = len(signature)
+    while offset < len(source):
+        length = struct.unpack_from(">I", source, offset)[0]
+        kind = source[offset + 4 : offset + 8]
+        payload = source[offset + 8 : offset + 8 + length]
+        chunks.append((kind, payload))
+        offset += 12 + length
+
+    raster = zlib.decompress(b"".join(data for tag, data in chunks if tag == b"IDAT"))
+    compressed = zlib.compress(raster[: len(raster) // 2])
+    rebuilt = bytearray(signature)
+    for kind, payload in chunks:
+        if kind in (b"IDAT", b"IEND"):
+            continue
+        rebuilt += struct.pack(">I", len(payload)) + kind + payload
+        rebuilt += struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF)
+    rebuilt += struct.pack(">I", len(compressed)) + b"IDAT" + compressed
+    rebuilt += struct.pack(">I", zlib.crc32(b"IDAT" + compressed) & 0xFFFFFFFF)
+    rebuilt += struct.pack(">I", 0) + b"IEND"
+    rebuilt += struct.pack(">I", zlib.crc32(b"IEND") & 0xFFFFFFFF)
+    return bytes(rebuilt)
 
 
 @pytest.fixture(scope="module")
@@ -687,6 +721,47 @@ def test_invalid_bundled_font_fails_closed(monkeypatch, tmp_path):
     monkeypatch.setattr(example_invoice, "_font_directory", lambda: tmp_path)
 
     with pytest.raises(RuntimeError, match="font_unavailable"):
+        render_approved_example()
+
+
+def test_logo_digest_pin_matches_the_exact_approved_asset():
+    approved = example_invoice._logo_path().read_bytes()
+
+    assert example_invoice._LOGO_SHA256 == (
+        "aeb1a361a28615d7dc0df0eb83377c881e8a62f8b75efc3745eef4ae0abe8244"
+    )
+    assert hashlib.sha256(approved).hexdigest() == example_invoice._LOGO_SHA256
+    assert example_invoice._read_logo() == approved
+
+
+def test_valid_container_with_a_short_raster_fails_closed(monkeypatch, tmp_path):
+    """CRCs, zlib EOF and IEND can all be valid while the raster is incomplete."""
+    approved = example_invoice._logo_path().read_bytes()
+    damaged = tmp_path / "fk-cesis-logo.png"
+    damaged.write_bytes(_png_with_half_raster(approved))
+    monkeypatch.setattr(example_invoice, "_logo_path", lambda: damaged)
+
+    with pytest.raises(RuntimeError, match="asset_unavailable"):
+        render_approved_example()
+
+
+def test_a_different_valid_png_fails_closed(monkeypatch, tmp_path):
+    """Only the exact approved crest is accepted, not merely a valid image."""
+    substitute = tmp_path / "fk-cesis-logo.png"
+    substitute.write_bytes((PROJECT_ROOT / "static/img/favicon.png").read_bytes())
+    monkeypatch.setattr(example_invoice, "_logo_path", lambda: substitute)
+
+    with pytest.raises(RuntimeError, match="asset_unavailable"):
+        render_approved_example()
+
+
+def test_oversized_logo_fails_closed(monkeypatch, tmp_path):
+    oversized = tmp_path / "fk-cesis-logo.png"
+    oversized.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 4096)
+    monkeypatch.setattr(example_invoice, "_logo_path", lambda: oversized)
+    monkeypatch.setattr(example_invoice, "_MAX_LOGO_BYTES", 1024)
+
+    with pytest.raises(RuntimeError, match="asset_unavailable"):
         render_approved_example()
 
 
