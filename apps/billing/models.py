@@ -402,6 +402,7 @@ class NativeInvoiceDocument(TimeStampedModel):
         ]
         permissions = [
             ("issue_native_invoice", "Can issue native invoices"),
+            ("deliver_native_invoice", "Can deliver native invoices (test sink)"),
         ]
 
     @property
@@ -410,3 +411,50 @@ class NativeInvoiceDocument(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"{self.number_display} — {self.covered_month}"
+
+
+class NativeInvoiceDeliveryAttempt(TimeStampedModel):
+    """Durable record of one synthetic test delivery of an issued document.
+
+    Exactly one attempt exists per document (``OneToOneField``): the initial
+    delivery reserves it, in its own committed transaction, *before* the
+    synthetic sink is touched. A repeated or concurrent confirmation therefore
+    reuses the existing attempt and never sends a second message.
+
+    ``pending`` is the committed intent. ``accepted`` means the in-memory sink
+    accepted the message — never delivery to a person; ``failed`` means the
+    sink raised; ``unknown`` means the sink returned an uncertain result. No
+    automatic retry exists, and only redacted outcome data is stored: never the
+    recipient address, the portal link or a raw exception message.
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Nav pabeigts — jāpārbauda manuāli"
+        ACCEPTED = "accepted", "Pieņemts (sintētisks sinks)"
+        FAILED = "failed", "Neizdevās"
+        UNKNOWN = "unknown", "Nezināms"
+
+    document = models.OneToOneField(
+        NativeInvoiceDocument,
+        on_delete=models.PROTECT,
+        related_name="delivery_attempt",
+    )
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.PENDING
+    )
+    # Redacted classification only ("sink_exception", "sink_uncertain", ...).
+    outcome_code = models.CharField(max_length=64, blank=True, default="")
+    requested_by = models.ForeignKey(
+        "auth.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="native_invoice_delivery_attempts",
+    )
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = "native invoice test delivery attempt"
+
+    def __str__(self) -> str:
+        return f"{self.document_id} — {self.status}"

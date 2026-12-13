@@ -1,0 +1,84 @@
+{% comment %}
+Staff confirmation for one synthetic test delivery (W2 D3). Read-only facts and
+one CSRF-protected POST: the recipient and the only link are derived on the
+server, never from this form.
+{% endcomment %}
+<!doctype html>
+<html lang="lv">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Testa rēķina piegāde — {{ document.number_display }}</title>
+  <style>
+    body {font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 46rem; color: #1c1c1c;}
+    h1 {font-size: 1.4rem; margin-bottom: .25rem;}
+    .sub {color: #555; margin-top: 0;}
+    table.facts {border-collapse: collapse; width: 100%; margin: 1.25rem 0;}
+    table.facts th {text-align: left; width: 16rem; padding: .35rem 0; border-bottom: 1px solid #ddd;}
+    table.facts td {padding: .35rem 0; border-bottom: 1px solid #ddd;}
+    .notice {background: #fdf1f1; border-left: 4px solid #ce1c20; padding: .65rem .85rem; margin: 1rem 0;}
+    .settled {background: #eef6ee; border-left: 4px solid #2f7d32; padding: .65rem .85rem; margin: 1rem 0;}
+    button {font-size: 1rem; padding: .6rem 1.1rem;}
+    a {color: #0f0851;}
+  </style>
+</head>
+<body>
+  <h1>Testa rēķina piegāde</h1>
+  <p class="sub">{{ document.series }} · {{ document.number_display }} · {{ document.covered_month }}</p>
+
+  <div class="notice">
+    Šis ir vietējs un sintētisks testa sūtījums. Adresāts un vienīgā saite tiek
+    noteikti serverī (aktuālais verified vecāka konts un SITE_URL). Sūtījums
+    nekad nenonāk pie īsta adresāta un neizmanto SMTP vai pakalpojumu sniedzēju.
+  </div>
+
+  <table class="facts">
+    <tr><th>Biedrs</th><td>{{ document.member_name }}</td></tr>
+    <tr><th>Vecāks</th><td>{{ document.guardian_name }}</td></tr>
+    <tr><th>Norēķinu plāns</th><td>{{ document.plan_name }} ({{ document.season }})</td></tr>
+    <tr><th>Rēķina numurs</th><td>{{ document.number_display }}</td></tr>
+    <tr><th>Pārklātais mēnesis</th><td>{{ document.covered_month }}</td></tr>
+    <tr><th>Summa</th><td>{{ amount }}</td></tr>
+    <tr><th>Adresāts (sintētisks)</th><td>{{ recipient|default:"—" }}</td></tr>
+    {% if attempt %}
+    <tr><th>Piegādes statuss</th><td data-delivery-status="{{ attempt.status }}">{{ attempt.get_status_display }} ({{ attempt.status }})</td></tr>
+    {% endif %}
+  </table>
+
+  {% if attempt.status == "accepted" %}
+  <div class="settled">
+    Sintētiskais sinks ir pieņēmis sūtījumu. Tas nav apstiprinājums par reālu
+    piegādi un nemaina maksājuma statusu.
+  </div>
+  {% elif attempt.status == "pending" %}
+  <div class="notice">
+    Šis mēģinājums nav pabeigts ({{ attempt.status }}): piegādes iznākums nav
+    zināms. Tas jāpārbauda manuāli; automātiska atkārtošana nav pieejama un
+    sūtījums netiks atkārtots.
+  </div>
+  {% elif attempt %}
+  <div class="notice">
+    Šis mēģinājums ir beidzies ar statusu „{{ attempt.status }}” un netiks
+    automātiski atkārtots. Pārbaudiet to manuāli.
+  </div>
+  {% endif %}
+
+  <form method="post">
+    {% csrf_token %}
+    {% if attempt %}
+    <button type="submit" disabled>Piegādāt testa rēķinu</button>
+    <p class="sub">
+      Šim rēķinam jau ir viens piegādes mēģinājums. Automātiska atkārtošana nav
+      pieejama; mēģinājums paliek nemainīgs.
+    </p>
+    {% else %}
+    <button type="submit">Piegādāt testa rēķinu</button>
+    {% endif %}
+  </form>
+
+  <p>
+    <a href="{{ download_url }}">Lejupielādēt rēķina PDF</a> ·
+    <a href="{{ record_url }}">Atgriezties pie norēķinu ieraksta</a>
+  </p>
+</body>
+</html>

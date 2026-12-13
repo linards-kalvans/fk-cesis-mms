@@ -171,6 +171,29 @@
 {% include "parent_ui/includes/empty_state.html" with title="Nav rēķinu" body="Šobrīd nav izsūtītu rēķinu." %}
 {% endif %}
 
+{% if native_deliveries %}
+<div class="fk-section-head">
+  <h2>Vietējie testa rēķini</h2>
+</div>
+<section class="fk-invoice-groups">
+  {% for row in native_deliveries %}
+  <article class="fk-invoice-card">
+    <header class="fk-invoice-head">
+      <h3 class="fk-invoice-name">{{ row.member_name }}</h3>
+      <div class="fk-invoice-meta">
+        <span>Rēķins: {{ row.number_display }}</span>
+        <span>Mēnesis: {{ row.covered_month }}</span>
+      </div>
+    </header>
+    <p class="fk-invoice-muted">
+      Šis ir vietējs sintētisks testa rēķins. Maksājuma statuss nav pārbaudīts.
+    </p>
+    <a class="fk-button fk-button--secondary fk-button--small" href="{{ row.download_url }}">Lejupielādēt rēķinu</a>
+  </article>
+  {% endfor %}
+</section>
+{% endif %}
+
 <div class="fk-helper-card">
   <div class="fk-helper-copy">
     <div class="fk-helper-icon">ⓘ</div>

@@ -16,10 +16,16 @@ from django.core import signing
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
-from apps.billing import native_issuance
-from apps.billing.models import BillingRecord, NativeInvoiceDocument
+from apps.accounts.models import ParentAccount
+from apps.accounts.session import PARENT_ACCOUNT_SESSION_KEY
+from apps.billing import native_delivery, native_issuance
+from apps.billing.models import (
+    BillingRecord,
+    NativeInvoiceDeliveryAttempt,
+    NativeInvoiceDocument,
+)
 from apps.core.audit import record_audit_event
 from apps.core.models import AuditEvent
 
@@ -196,6 +202,130 @@ def native_invoice_download(request, document_id: int) -> HttpResponse:
     )
     if event is None:
         # No un-audited access to issued evidence.
+        raise RuntimeError("native invoice access audit unavailable")
+
+    response = HttpResponse(
+        pdf, content_type=document.content_type or "application/pdf"
+    )
+    response["Content-Disposition"] = (
+        f'attachment; filename="{document.number_display}.pdf"'
+    )
+    response["X-Content-Type-Options"] = "nosniff"
+    return _no_store(response)
+
+
+# ---------------------------------------------------------------------------
+# W2 D3 — synthetic test delivery and the private parent download
+# ---------------------------------------------------------------------------
+
+
+@require_http_methods(["GET", "POST"])
+def native_invoice_delivery(request, document_id: int) -> HttpResponse:
+    """Confirm and perform one synthetic test delivery of an issued document.
+
+    GET renders the read-only confirmation (CSRF-protected POST). POST performs
+    the single delivery: the recipient and the only link are resolved on the
+    server, the intent commits before the synthetic sink is touched, and a
+    repeated/concurrent confirmation can never send twice.
+    """
+    if not native_delivery.delivery_enabled():
+        raise Http404("native invoice test delivery is disabled")
+    if not request.user.is_authenticated:
+        return redirect_to_login(request.get_full_path(), reverse("admin:login"))
+    if not native_delivery.user_can_deliver(request.user):
+        raise Http404("native invoice test delivery")
+
+    document = get_object_or_404(
+        NativeInvoiceDocument.objects.select_related(
+            "billing_record__member__guardian__parent_account",
+            "billing_record__plan",
+        ),
+        pk=document_id,
+    )
+
+    if request.method == "POST":
+        try:
+            attempt, _created = native_delivery.deliver(
+                document, actor=request.user, request=request
+            )
+        except native_delivery.DeliveryRejected as exc:
+            return HttpResponse(exc.code, status=exc.status, content_type="text/plain")
+        return redirect("billing:native-delivery", document.pk)
+
+    attempt = NativeInvoiceDeliveryAttempt.objects.filter(document=document).first()
+    try:
+        recipient = native_delivery.recipient_for(document)
+    except native_delivery.DeliveryRejected:
+        recipient = ""
+    context = {
+        "document": document,
+        "attempt": attempt,
+        "recipient": recipient,
+        "amount": native_issuance.format_money(
+            document.amount, document.currency or "EUR"
+        ),
+        "download_url": reverse("billing:native-download", args=[document.pk]),
+        "record_url": reverse(
+            "admin:billing_billingrecord_change", args=[document.billing_record_id]
+        ),
+    }
+    return _no_store(render(request, "billing/native_delivery.html", context))
+
+
+@require_GET
+def native_parent_download(request, document_id: int) -> HttpResponse:
+    """Stream the delivered canonical PDF to the owning verified parent.
+
+    The same rule as the portal listing is applied here *live, on every
+    request*: the local test-delivery gate must be on, the document must stay
+    inside the TEST series, the account must still be active, it must currently
+    own the document through the canonical ParentAccount → Guardian → Member →
+    BillingRecord relation, and the one delivery attempt must be accepted.
+    Anonymous callers — and inactive accounts holding an existing session —
+    follow the existing parent sign-in flow. A foreign family, an undelivered
+    document and an unverifiable PDF (absent or mismatched SHA-256) are 404, so
+    cross-family evidence is never revealed. Bytes are verified with the shared
+    ``canonical_pdf`` helper before serving.
+    """
+    account_id = request.session.get(PARENT_ACCOUNT_SESSION_KEY)
+    if not account_id:
+        return redirect("registrations:start-registration")
+    account = (
+        ParentAccount.objects.filter(pk=account_id, is_active=True).first()
+        if str(account_id).isdigit()
+        else None
+    )
+    if account is None:
+        return redirect("registrations:start-registration")
+
+    document = (
+        NativeInvoiceDocument.objects.select_related(
+            "billing_record__member__guardian__parent_account"
+        )
+        .filter(pk=document_id)
+        .first()
+    )
+    if document is None or not native_delivery.parent_can_read(document, account):
+        raise Http404("native invoice")
+
+    try:
+        pdf = native_delivery.canonical_pdf(document)
+    except native_delivery.DeliveryRejected:
+        raise Http404("native invoice evidence corrupted") from None
+
+    event = record_audit_event(
+        action=str(AuditEvent.Action.NATIVE_INVOICE_ACCESS),
+        actor_label=f"parent-account:{account.pk}",
+        request=request,
+        target=document,
+        metadata={
+            "series": document.series,
+            "number": document.number,
+            "covered_month": document.covered_month,
+        },
+    )
+    if event is None:
+        # No un-audited access to delivered evidence.
         raise RuntimeError("native invoice access audit unavailable")
 
     response = HttpResponse(

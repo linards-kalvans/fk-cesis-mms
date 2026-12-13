@@ -207,6 +207,22 @@ class BillingRecordAdmin(admin.ModelAdmin):
             fields = [field for field in fields if field != "native_issuance"]
         return fields
 
+    def change_view(self, request, object_id, form_url="", extra_context=None):
+        """Expose the test-delivery link only where it can actually be used.
+
+        The link needs both the local test-delivery gate and the distinct
+        active-staff delivery capability; the issuance PDF links and every other
+        staff permission path stay exactly as they were.
+        """
+        from apps.billing import native_delivery
+
+        extra_context = dict(extra_context or {})
+        extra_context["native_delivery_allowed"] = bool(
+            native_delivery.delivery_enabled()
+            and native_delivery.user_can_deliver(request.user)
+        )
+        return super().change_view(request, object_id, form_url, extra_context)
+
     def save_model(self, request, obj, form, change):
         # Capture the persisted original BEFORE super() so we can audit
         # both the DRAFT→CONFIRMED status transition (legacy behaviour)

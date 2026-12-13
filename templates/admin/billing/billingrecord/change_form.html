@@ -10,5 +10,19 @@
             formmethod="post">Apstiprināt ierakstu</button>
   </div>
   {% endif %}
+  {% if native_delivery_allowed and original %}
+  <div class="module" style="margin-bottom:1rem">
+    <h2>Testa rēķina piegāde</h2>
+    <p class="help">
+      Vietējs un sintētisks testsūtījums: adresāts un saite tiek noteikti
+      serverī, un sūtījums nenonāk pie īsta adresāta.
+    </p>
+    {% for document in original.native_invoices.all %}
+      <p><a href="{% url 'billing:native-delivery' document.pk %}">{{ document.number_display }} — {{ document.covered_month }}</a></p>
+    {% empty %}
+      <p>Nav izrakstītu native rēķinu.</p>
+    {% endfor %}
+  </div>
+  {% endif %}
   {{ block.super }}
 {% endblock %}

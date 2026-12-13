@@ -15,8 +15,13 @@ from django.db.models import Q
 from django.urls import reverse
 
 from apps.accounts.models import ParentAccount
+from apps.billing import native_delivery
 from apps.billing.messages import PAYMENT_STATUS_LABELS
-from apps.billing.models import BillingInvoice
+from apps.billing.models import (
+    BillingInvoice,
+    NativeInvoiceDeliveryAttempt,
+    NativeInvoiceDocument,
+)
 
 
 def parent_invoice_groups(account: ParentAccount) -> list[dict[str, Any]]:
@@ -76,3 +81,44 @@ def parent_invoice_groups(account: ParentAccount) -> list[dict[str, Any]]:
             }
         )
     return list(groups.values())
+
+
+def parent_native_deliveries(account: ParentAccount) -> list[dict[str, Any]]:
+    """Accepted synthetic test deliveries for the parent's family.
+
+    The listing applies the same rule as the private download
+    (``native_delivery.parent_can_read``): the local test-delivery gate must be
+    on, the document must stay inside the TEST series, the account must be
+    active and must currently own the document through ParentAccount → Guardian
+    → Member → BillingRecord, and the single attempt must be accepted. A
+    pending/failed/unknown attempt is never listed as delivered, and the portal
+    never infers a payment or overdue state from a test delivery.
+    """
+    if not native_delivery.delivery_enabled() or not getattr(
+        account, "is_active", False
+    ):
+        return []
+    documents = (
+        NativeInvoiceDocument.objects.filter(
+            billing_record__member__guardian__parent_account=account,
+            delivery_attempt__status=NativeInvoiceDeliveryAttempt.Status.ACCEPTED,
+        )
+        .select_related("billing_record__member", "billing_record__plan")
+        .order_by("-issue_date", "-pk")
+    )
+    return [
+        {
+            "document": document,
+            "member_name": document.billing_record.member.full_name,
+            "number_display": document.number_display,
+            "covered_month": document.covered_month,
+            "issue_date": document.issue_date,
+            "amount": document.amount,
+            "currency": document.currency,
+            "download_url": reverse(
+                "billing:native-parent-download", args=[document.pk]
+            ),
+        }
+        for document in documents
+        if native_delivery.parent_can_read(document, account)
+    ]

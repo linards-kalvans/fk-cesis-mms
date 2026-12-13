@@ -22,4 +22,16 @@ urlpatterns = [
         native_views.native_invoice_download,
         name="native-download",
     ),
+    # W2 D3 — synthetic test delivery (staff confirmation + POST) and the
+    # private, ownership-scoped parent download of the delivered document.
+    path(
+        "native/invoices/documents/<int:document_id>/delivery/",
+        native_views.native_invoice_delivery,
+        name="native-delivery",
+    ),
+    path(
+        "native/invoices/documents/<int:document_id>/parent-download/",
+        native_views.native_parent_download,
+        name="native-parent-download",
+    ),
 ]

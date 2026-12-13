@@ -37,7 +37,7 @@ from apps.analytics import services as analytics_services
 from apps.analytics.consent import consent_dependent_page
 from apps.analytics.sanitize import sanitize_referral_code
 from apps.billing.models import BillingInvoice
-from apps.billing.parent_portal import parent_invoice_groups
+from apps.billing.parent_portal import parent_invoice_groups, parent_native_deliveries
 from apps.documents.models import Document, MedicalPermit
 from apps.documents.medical_permits import (
     can_parent_upload_application_medical_permit,
@@ -742,6 +742,7 @@ def parent_portal(request: HttpRequest) -> HttpResponse:
             "primary_application": _portal_primary_application(account),
             "greeting_name": greeting_name,
             "invoice_groups": parent_invoice_groups(account),
+            "native_deliveries": parent_native_deliveries(account),
             "artifact_groups": artifact_groups,
         },
     )

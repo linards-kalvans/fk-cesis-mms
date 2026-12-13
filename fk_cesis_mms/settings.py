@@ -248,6 +248,15 @@ INVOICE_NINJA_NUMBER_PREFIX = os.environ.get("INVOICE_NINJA_NUMBER_PREFIX") or "
 # out of scope for this slice.
 NATIVE_INVOICE_SERIES = os.environ.get("NATIVE_INVOICE_SERIES", "")
 
+# Native invoice synthetic test delivery (W2 D3). Off by default: the local,
+# test-only delivery endpoint fails closed (404) until this is explicitly
+# enabled. Delivery never reaches SMTP or a provider — the sink is hardwired to
+# Django's in-memory backend regardless of EMAIL_BACKEND.
+NATIVE_INVOICE_TEST_DELIVERY_ENABLED = (
+    os.environ.get("NATIVE_INVOICE_TEST_DELIVERY_ENABLED", "false").lower()
+    in {"1", "true", "yes"}
+)
+
 # Localization / time zone. Datetimes are stored in UTC (USE_TZ); TIME_ZONE is
 # the project's local zone used for `timezone.localtime()` and admin rendering.
 # This also fixes the local hour interpreted by the nightly payment-sync schedule

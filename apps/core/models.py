@@ -115,6 +115,14 @@ class AuditEvent(models.Model):
             "native_invoice_downloaded",
             "Native invoice downloaded",
         )
+        NATIVE_INVOICE_DELIVERY = (
+            "native_invoice_delivery",
+            "Native invoice test delivery",
+        )
+        NATIVE_INVOICE_ACCESS = (
+            "native_invoice_access",
+            "Native invoice accessed by parent",
+        )
 
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,
