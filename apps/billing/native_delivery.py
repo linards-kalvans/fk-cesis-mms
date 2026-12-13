@@ -34,7 +34,9 @@ from typing import cast
 from urllib.parse import urlparse
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.mail import EmailMessage
+from django.core.validators import URLValidator
 from django.db import IntegrityError, transaction
 from django.urls import reverse
 from django.utils import timezone
@@ -66,6 +68,11 @@ MESSAGE_BODY = (
     "Šis sūtījums ir paredzēts tikai vietējai testēšanai — tas nav nodots "
     "īstam adresātam.\n"
 )
+
+
+# Rejects illegal hostname characters (e.g. "bad|host") before the narrower
+# origin/path/credential/port checks run below.
+_HTTPS_URL_VALIDATOR = URLValidator(schemes=["https"])
 
 
 class DeliveryRejected(Exception):
@@ -220,6 +227,13 @@ def site_origin() -> str:
     into the message link.
     """
     raw = str(getattr(settings, "SITE_URL", "") or "").strip()
+    try:
+        # A full URL check first: it rejects illegal hostname characters
+        # (``https://bad|host``), credentials-in-host forms and blank ports,
+        # while keeping ``localhost`` and valid IPv6 literals valid.
+        _HTTPS_URL_VALIDATOR(raw)
+    except (ValidationError, ValueError):
+        raise DeliveryRejected("site_url_invalid", 409) from None
     try:
         parsed = urlparse(raw)
         port = parsed.port

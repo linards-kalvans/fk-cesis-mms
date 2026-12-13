@@ -104,7 +104,11 @@ were not edited.
    `urlsplit` parse error, raise the same controlled `site_url_invalid`
    refusal before any intent exists. The message link is rebuilt from the
    validated host and port, so a malformed `netloc` can never leak into it.
-   A valid numeric port is preserved (e.g. `https://host:8443`).
+   A valid numeric port is preserved (e.g. `https://host:8443`). Django's
+   `URLValidator(schemes=["https"])` runs first, so illegal hostname characters
+   (`https://bad|host`), credential-like forms and blank ports are refused
+   before the exact-origin/path/port checks; `localhost` and valid IPv6
+   literals stay valid.
 2. **The recipient must be verified for its exact current address.**
    `recipient_verified()` requires durable evidence bound to the current
    normalized address, with no new account schema, backfill, mail or auth-flow

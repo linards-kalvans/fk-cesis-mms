@@ -328,6 +328,7 @@ def test_live_or_inactive_recipient_is_refused(
         "https://club.example.invalid:",
         "https://club.example.invalid:0",
         "https://club.example.invalid:65536",
+        "https://bad|host",
     ],
 )
 def test_invalid_site_url_is_refused_before_side_effects(
@@ -348,6 +349,14 @@ def test_unverifiable_evidence_is_refused_before_the_sink(
     assert confirm(staff_client, document).status_code == 409
     assert not attempts(document).exists()
     assert mail.outbox == []
+
+
+@pytest.mark.parametrize(
+    "host_url", ["https://localhost", "https://[::1]:8443"]
+)
+def test_site_origin_keeps_localhost_and_valid_ipv6(settings, host_url):
+    settings.SITE_URL = host_url
+    assert native_delivery.site_origin() == host_url
 
 
 def test_valid_https_port_is_kept_in_the_only_link(scenario, staff_client, settings):
