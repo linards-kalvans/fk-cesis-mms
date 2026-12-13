@@ -682,4 +682,3 @@ class BillingAdjustmentAdmin(admin.ModelAdmin):
         if skipped:
             parts.append(f"Izlaisti {skipped} (neizdevušies tikai).")
         self.message_user(request, " ".join(parts))
-
