@@ -32,6 +32,13 @@ server, never from this form.
     nekad nenonāk pie īsta adresāta un neizmanto SMTP vai pakalpojumu sniedzēju.
   </div>
 
+  {% if not recipient %}
+  <div class="notice">
+    Adresāts nav pieejams: aktīvā vecāka konts vai tā verificētā adrese
+    neatbilst prasībām, tāpēc piegāde netiks veikta.
+  </div>
+  {% endif %}
+
   <table class="facts">
     <tr><th>Biedrs</th><td>{{ document.member_name }}</td></tr>
     <tr><th>Vecāks</th><td>{{ document.guardian_name }}</td></tr>

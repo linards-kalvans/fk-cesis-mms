@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -29,7 +29,9 @@ from django.core import mail
 from django.db import transaction
 from django.test import Client
 from django.urls import reverse
+from django.utils import timezone
 
+from apps.accounts.models import EmailVerificationCode, MagicLinkToken
 from apps.billing import native_delivery
 from apps.billing.models import (
     BillingInvoice,
@@ -68,6 +70,14 @@ def parent_url(document):
     return reverse("billing:native-parent-download", args=[document.pk])
 
 
+def consume_verification_code(email):
+    """Establish the durable consumed-code proof for *email*."""
+    from apps.accounts.services import issue_one_time_code, verify_one_time_code
+
+    code = issue_one_time_code(email)
+    return verify_one_time_code(email, code)
+
+
 @pytest.fixture
 def scenario(settings, tmp_path):
     from apps.members.models import Member
@@ -79,6 +89,9 @@ def scenario(settings, tmp_path):
     guardian = make_guardian(
         full_name="Līga Parauga", email="synthetic@example.invalid"
     )
+    # The current synthetic address carries consumed one-time-code evidence, the
+    # same local proof the frozen acceptance fixture establishes.
+    consume_verification_code(guardian.parent_account.email)
     member = Member.objects.create(full_name="Rūdis Paraugs", guardian=guardian)
     plan = MembershipPlan.objects.create(
         name="Synthetic",
@@ -305,7 +318,17 @@ def test_live_or_inactive_recipient_is_refused(
 
 @pytest.mark.parametrize(
     "site_url",
-    ["", "club.example.invalid", "http://club.example.invalid", "https://club.example.invalid/portal/", "https://"],
+    [
+        "",
+        "club.example.invalid",
+        "http://club.example.invalid",
+        "https://club.example.invalid/portal/",
+        "https://",
+        "https://club.example.invalid:abc",
+        "https://club.example.invalid:",
+        "https://club.example.invalid:0",
+        "https://club.example.invalid:65536",
+    ],
 )
 def test_invalid_site_url_is_refused_before_side_effects(
     scenario, staff_client, settings, site_url
@@ -325,6 +348,82 @@ def test_unverifiable_evidence_is_refused_before_the_sink(
     assert confirm(staff_client, document).status_code == 409
     assert not attempts(document).exists()
     assert mail.outbox == []
+
+
+def test_valid_https_port_is_kept_in_the_only_link(scenario, staff_client, settings):
+    settings.SITE_URL = "https://club.example.invalid:8443"
+    document = make_document(scenario)
+    assert confirm(staff_client, document).status_code == 302
+    links = re.findall(r"https?://[^\s<>\"']+", mail.outbox[0].body)
+    assert len(links) == 1
+    assert urlsplit(links[0]).netloc == "club.example.invalid:8443"
+    assert urlsplit(links[0]).path == parent_url(document)
+
+
+def test_recipient_requires_consumed_verification_evidence(scenario, staff_client):
+    document = make_document(scenario)
+    account = scenario.member.guardian.parent_account
+    # Remove the fixture proof: a live .invalid address alone is not verified.
+    EmailVerificationCode.objects.filter(email__iexact=account.email).delete()
+    assert confirm(staff_client, document).status_code == 422
+    assert not attempts(document).exists()
+
+    # An issued-but-unconsumed code proves nothing.
+    EmailVerificationCode.objects.create(
+        email=account.email,
+        code_hash="unconsumed-code",
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
+    assert confirm(staff_client, document).status_code == 422
+
+    # A consumed magic link issued for the account (no claimed email) proves
+    # nothing about the address.
+    MagicLinkToken.objects.create(
+        account=account,
+        token_hash="account-issued-consumed",
+        expires_at=timezone.now() + timedelta(minutes=5),
+        used_at=timezone.now(),
+    )
+    # A claimed-email token for this address that was never consumed is not
+    # proof either.
+    MagicLinkToken.objects.create(
+        account=account,
+        claimed_email=account.email,
+        token_hash="claimed-unconsumed",
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
+    assert confirm(staff_client, document).status_code == 422
+    assert not attempts(document).exists()
+    assert mail.outbox == []
+
+
+def test_consumed_claimed_email_magic_link_is_evidence(scenario, staff_client):
+    document = make_document(scenario)
+    account = scenario.member.guardian.parent_account
+    EmailVerificationCode.objects.filter(email__iexact=account.email).delete()
+    MagicLinkToken.objects.create(
+        account=account,
+        claimed_email=account.email,
+        token_hash="claimed-consumed",
+        expires_at=timezone.now() + timedelta(minutes=5),
+        used_at=timezone.now(),
+    )
+    assert confirm(staff_client, document).status_code == 302
+    assert mail.outbox[0].to == [account.email]
+
+
+def test_different_current_address_needs_its_own_proof(scenario, staff_client):
+    document = make_document(scenario)
+    account = scenario.member.guardian.parent_account
+    account.email = "moved@example.invalid"
+    account.save(update_fields=["email"])
+    # The proof bound to the previous address does not carry over.
+    assert confirm(staff_client, document).status_code == 422
+    assert not attempts(document).exists()
+
+    consume_verification_code("moved@example.invalid")
+    assert confirm(staff_client, document).status_code == 302
+    assert mail.outbox[0].to == ["moved@example.invalid"]
 
 
 # ---------------------------------------------------------------------------

@@ -92,6 +92,35 @@ Three review findings were repaired narrowly:
 The hardwired `locmem` sink, the TEST-only series boundary, the Latvian portal
 copy and the absence of queues/SMTP/provider actions are unchanged.
 
+## Post-acceptance repair (blockers in the final verdict)
+
+Two concrete blockers from the independent acceptance verdict were repaired;
+the acceptance owner's frozen red cases and consumed-proof fixture (`1c1c67e`)
+were not edited.
+
+1. **Malformed HTTPS ports are refused.** `site_origin()` now parses the origin
+   inside a guard and validates the *port* as well as the scheme/host: a
+   nonnumeric, blank (`https://host:`), zero or out-of-range port, and any
+   `urlsplit` parse error, raise the same controlled `site_url_invalid`
+   refusal before any intent exists. The message link is rebuilt from the
+   validated host and port, so a malformed `netloc` can never leak into it.
+   A valid numeric port is preserved (e.g. `https://host:8443`).
+2. **The recipient must be verified for its exact current address.**
+   `recipient_verified()` requires durable evidence bound to the current
+   normalized address, with no new account schema, backfill, mail or auth-flow
+   change: a **consumed** `EmailVerificationCode` matching that address, or a
+   **consumed, account-bound claimed-email** `MagicLinkToken` whose claimed
+   address is the same current address. An unconsumed record, an
+   account-issued token without a claimed address, and evidence for a previous
+   address never count — a different current address needs its own proof. The
+   check runs in `recipient_for()` before the intent is reserved, so an
+   unverified address produces no attempt and no sink call. The confirmation
+   page states that delivery is unavailable when the recipient does not
+   qualify.
+
+Ownership for verified parent sessions (download and portal listing) is
+unchanged.
+
 Existing issuance, numbering, canonical PDF bytes, payment records and provider
 paths are untouched; the delivery flow only reads the issued evidence row.
 
@@ -121,7 +150,7 @@ Product code:
 
 Tests (developer, not frozen):
 
-- `tests/billing/test_native_delivery.py` (new) — 35 tests covering the
+- `tests/billing/test_native_delivery.py` (new) — 43 tests covering the
   default-off gate, the distinct capability (endpoint *and* service), non-TEST
   series, live/inactive recipients, invalid `SITE_URL`, unverifiable evidence,
   refusal of an enclosing transaction, reservation-audit failure aborting
@@ -130,8 +159,10 @@ Tests (developer, not frozen):
   committed before the sink, repeats/`pending` reuse (reported as unresolved),
   `failed`/`unknown` durability without retry or exception-text leakage,
   per-request ownership (live reassignment and tamper), inactive-account
-  denial, the gate/series/integrity-gated portal listing, the redacted audit
-  and the gated admin link.
+  denial, the gate/series/integrity-gated portal listing, the redacted audit,
+  the gated admin link, malformed/valid HTTPS ports, and the consumed
+  OTP / consumed claimed-email magic-link verification evidence (including
+  unconsumed records and a changed current address).
 
 `ACCEPTANCE.md`, `tests/acceptance/` and `TEST-REPORT.md` were not modified.
 
@@ -179,17 +210,22 @@ uv run --no-sync python manage.py makemigrations --check --dry-run
 
 ## Results (this candidate)
 
-- `tests/billing/test_native_delivery.py`: **35 passed**
+- `tests/billing/test_native_delivery.py`: **43 passed**
 - `tests/acceptance/w2_delivery`: **7 passed** (strict PostgreSQL + Chromium,
-  zero skips) — re-run green after the review repairs
+  zero skips) — re-run green after the review repairs and again after the
+  post-acceptance repair (the frozen red case 4 now passes)
 - `tests/acceptance/w2_native tests/acceptance/w2_example tests/acceptance/w2_delivery`:
   **43 passed**, zero failures/skips
-- `tests/billing tests/core`: **513 passed** (pre-repair); post-repair focused
-  billing/core/admin-hub run recorded in the task report
+- `tests/billing tests/core`: **532 passed** (post-acceptance repair);
+  earlier: **513** pre-repair and **992** with `tests/admin_hub` after the
+  review repairs
 - `tests/registrations`: **1210 passed** (pre-repair)
 - Full suite (pre-repair): **3933 passed**, zero failures/skips
 - `ruff check .`: clean; `mypy .`: no issues; `makemigrations --check`: no
-  changes.
+  changes (the repair adds no migration).
+- Manual fail-closed inspection of the verdict's reproduction: `notaport`,
+  `:65536`, `:` and `:0` now raise `site_url_invalid`; a plain
+  `https://club.example.invalid` still resolves to itself.
 
 ## Notes and limits
 

@@ -39,6 +39,7 @@ from django.db import IntegrityError, transaction
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.models import EmailVerificationCode, MagicLinkToken
 from apps.billing.models import NativeInvoiceDeliveryAttempt, NativeInvoiceDocument
 from apps.billing.native_issuance import SERIES_PATTERN
 from apps.core.audit import record_audit_event
@@ -152,11 +153,41 @@ def parent_can_read(document, account) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def recipient_verified(account, email: str) -> bool:
+    """True only with durable evidence that *this* address was verified.
+
+    The address itself is the proof binding, so a different current address
+    needs its own evidence. Accepted evidence (no new schema, no backfill):
+
+    * a consumed ``EmailVerificationCode`` whose stored address matches the
+      current normalized address, or
+    * a consumed, account-bound claimed-email ``MagicLinkToken`` whose claimed
+      address matches the same current address.
+
+    An unconsumed record, a token issued for the account without a claimed
+    address, or evidence for a previous address never counts.
+    """
+    if not email:
+        return False
+    if EmailVerificationCode.objects.filter(
+        email__iexact=email, used_at__isnull=False
+    ).exists():
+        return True
+    return bool(
+        MagicLinkToken.objects.filter(
+            account=account,
+            claimed_email__iexact=email,
+            used_at__isnull=False,
+        ).exists()
+    )
+
+
 def recipient_for(document) -> str:
     """Resolve the current synthetic recipient from the canonical relations.
 
     Ownership is ParentAccount → Guardian → Member → BillingRecord → document.
-    The account must be active and its address must sit under ``.invalid``;
+    The account must be active, its address must sit under ``.invalid`` and it
+    must carry durable verification evidence for that exact current address;
     anything else is refused before side effects.
     """
     account = document.billing_record.member.guardian.parent_account
@@ -174,24 +205,44 @@ def recipient_for(document) -> str:
         or len(domain) <= len(SYNTHETIC_DOMAIN)
     ):
         raise DeliveryRejected("recipient_not_synthetic", 422)
+    if not recipient_verified(account, email):
+        raise DeliveryRejected("recipient_unverified", 422)
     return email
 
 
 def site_origin() -> str:
-    """Return the normalized HTTPS ``SITE_URL`` origin, or fail closed."""
+    """Return the normalized HTTPS ``SITE_URL`` origin, or fail closed.
+
+    The scheme, host and *port* are all validated before any side effect: a
+    nonnumeric, blank or out-of-range port and any parse error are refused
+    exactly like a missing host or a non-HTTPS scheme. The origin is rebuilt
+    from the validated host and port, so a malformed ``netloc`` can never leak
+    into the message link.
+    """
     raw = str(getattr(settings, "SITE_URL", "") or "").strip()
-    parsed = urlparse(raw)
+    try:
+        parsed = urlparse(raw)
+        port = parsed.port
+    except ValueError:
+        # Nonnumeric / out-of-range port (or an unparseable URL).
+        raise DeliveryRejected("site_url_invalid", 409) from None
+    host = parsed.hostname
     if (
         parsed.scheme != "https"
-        or not parsed.hostname
+        or not host
         or parsed.username
         or parsed.password
         or parsed.query
         or parsed.fragment
         or parsed.path not in ("", "/")
+        # A blank port ("https://host:") parses to ``None`` but is malformed.
+        or parsed.netloc.endswith(":")
+        or any(char.isspace() for char in host)
+        or (port is not None and not 1 <= port <= 65535)
     ):
         raise DeliveryRejected("site_url_invalid", 409)
-    return f"https://{parsed.netloc}"
+    origin_host = f"[{host}]" if ":" in host else host
+    return f"https://{origin_host}" + (f":{port}" if port is not None else "")
 
 
 def portal_link(document) -> str:
@@ -376,7 +427,14 @@ def deliver(document, *, actor=None, request=None):
         return attempt, False
 
     try:
-        outcome = send_test_message(build_message(prepared.document))
+        outcome = send_test_message(
+            build_message(
+                prepared.document,
+                recipient=prepared.recipient,
+                link=prepared.link,
+                pdf=prepared.pdf,
+            )
+        )
     except Exception:  # noqa: BLE001 — the sink boundary must never crash a request
         # Deliberately no recipient, no exception text and no stack trace: the
         # durable outcome code is the reviewable, redacted record.
