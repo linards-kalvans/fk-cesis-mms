@@ -847,3 +847,164 @@ def test_authorized_audited_retrieval_still_works(scenario):
         assert AuditEvent.objects.filter(
             action=str(action), target_id=str(document.pk)
         ).exists()
+
+
+# ---------------------------------------------------------------------------
+# Covered-month WIP compatibility and admin reachability
+# ---------------------------------------------------------------------------
+
+
+class _InvoiceRows:
+    """Minimal invoice manager stand-in for materialized-obligation tests."""
+
+    def __init__(self, rows):
+        self._rows = rows
+
+    def all(self):
+        return self
+
+    def order_by(self, *field_names):
+        return list(self._rows)
+
+
+def _stub_invoice(**overrides):
+    from types import SimpleNamespace
+
+    row = {
+        "covered_month": None,
+        "due_date": date(2026, 6, 20),
+        "amount": Decimal("60.00"),
+        "cancelled_at": None,
+        "external_invoice_id": "",
+        "external_status": "",
+        "sent_at": None,
+    }
+    row.update(overrides)
+    return SimpleNamespace(**row)
+
+
+def test_materialized_date_covered_month_normalizes_before_due_month():
+    from types import SimpleNamespace
+
+    # The covered-month WIP stores a DateField: date(2026, 5, 1) must become
+    # 2026-05 (not "2026-05-01"), and the coverage wins even though the stored
+    # due month is June.
+    coverage_may = _stub_invoice(
+        covered_month=date(2026, 5, 1), due_date=date(2026, 6, 20)
+    )
+    record = SimpleNamespace(invoices=_InvoiceRows([coverage_may]))
+    assert native_issuance.installment_obligations(record) == {
+        "2026-05": Decimal("60.00")
+    }
+
+    # NULL/absent coverage keeps the prior-schema due-month fallback.
+    null_coverage = _stub_invoice(covered_month=None, due_date=date(2026, 7, 20))
+    record = SimpleNamespace(invoices=_InvoiceRows([null_coverage]))
+    assert native_issuance.installment_obligations(record) == {
+        "2026-07": Decimal("60.00")
+    }
+
+    empty_coverage = _stub_invoice(covered_month="", due_date=date(2026, 8, 20))
+    record = SimpleNamespace(invoices=_InvoiceRows([empty_coverage]))
+    assert native_issuance.installment_obligations(record) == {
+        "2026-08": Decimal("60.00")
+    }
+
+    # Status filtering is unchanged: a remote row is not a pending obligation.
+    remote = _stub_invoice(
+        covered_month=date(2026, 5, 1), external_invoice_id="IN-1"
+    )
+    record = SimpleNamespace(invoices=_InvoiceRows([remote]))
+    assert native_issuance.installment_obligations(record) == {}
+
+
+def test_service_enforces_the_configured_test_series(scenario, settings):
+    settings.NATIVE_INVOICE_SERIES = "TEST-W2"
+    with frozen("2026-05-09T12:00:00"):
+        digest = state_hash(scenario, "2026-05")
+    settings.NATIVE_INVOICE_SERIES = "MMS-2026"
+    with pytest.raises(native_issuance.IssuanceDisabled):
+        native_issuance.issue_native_invoice(
+            record_id=scenario.pk,
+            month="2026-05",
+            expected_state_hash=digest,
+            series="MMS-2026",
+        )
+    settings.NATIVE_INVOICE_SERIES = ""
+    with pytest.raises(native_issuance.IssuanceDisabled):
+        native_issuance.issue_native_invoice(
+            record_id=scenario.pk,
+            month="2026-05",
+            expected_state_hash=digest,
+            series="TEST-W2",
+        )
+    assert NativeInvoiceDocument.objects.count() == 0
+    assert not NativeInvoiceSequence.objects.exists()
+
+    settings.NATIVE_INVOICE_SERIES = "TEST-W2"
+    with frozen("2026-05-09T12:00:00"):
+        document, created = native_issuance.issue_native_invoice(
+            record_id=scenario.pk,
+            month="2026-05",
+            expected_state_hash=digest,
+            series="TEST-W2",
+        )
+    assert created is True
+    assert document.number_display == "TEST-W2-0001"
+
+
+@pytest.mark.parametrize("state", ["cancelled", "remote"])
+def test_issued_pdf_stays_reachable_after_obligation_changes(
+    scenario, staff_client, state
+):
+    BillingInvoice.objects.create(
+        billing_record=scenario,
+        sequence=1,
+        due_date=date(2026, 5, 20),
+        amount=Decimal("50.00"),
+    )
+    with frozen("2026-05-09T12:00:00"):
+        document, _ = issue(scenario, month="2026-05")
+
+    invoice = BillingInvoice.objects.get(billing_record=scenario)
+    if state == "cancelled":
+        invoice.cancelled_at = timezone.now()
+        invoice.cancellation_reason = "synthetic"
+        invoice.save(update_fields=["cancelled_at", "cancellation_reason"])
+    else:
+        invoice.external_invoice_id = "IN-9"
+        invoice.external_status = "synced"
+        invoice.save(update_fields=["external_invoice_id", "external_status"])
+
+    # The obligation is no longer pending, but the issued evidence stays
+    # reachable from the billing record through the audited download endpoint.
+    assert native_issuance.installment_obligations(scenario) == {}
+    page = staff_client.get(
+        reverse("admin:billing_billingrecord_change", args=[scenario.pk])
+    )
+    assert page.status_code == 200
+    assert reverse("billing:native-download", args=[document.pk]) in page.content.decode()
+    download = staff_client.get(
+        reverse("billing:native-download", args=[document.pk])
+    )
+    assert download.status_code == 200
+    assert body(download) == bytes(document.pdf_bytes)
+
+
+def test_evidence_accepts_a_long_guardian_display_name(scenario):
+    long_name = ("Ļoti garš vecāka vārds un uzvārds " * 14).strip()
+    assert len(long_name) > 255
+    document = NativeInvoiceDocument.objects.create(
+        billing_record=scenario,
+        series="TEST-W2",
+        number=42,
+        covered_month="2026-05",
+        issue_date=date(2026, 5, 1),
+        due_date=date(2026, 5, 10),
+        amount=Decimal("50.00"),
+        member_name="Rūdis Paraugs",
+        guardian_name=long_name,
+        pdf_bytes=b"%PDF-",
+    )
+    document.refresh_from_db()
+    assert document.guardian_name == long_name

@@ -448,30 +448,35 @@ class BillingRecordAdmin(admin.ModelAdmin):
     def native_issuance(self, obj):
         """Read-only entry point into the native issuance workflow.
 
-        Lists every covered monthly installment of a confirmed monthly record.
-        An already issued month links to its immutable private PDF; a pending
-        month links to the read-only preview. Issuance stays disabled until an
-        explicit series is configured.
+        Lists the record's covered monthly installments: a pending month links
+        to the read-only preview, an issued month links to its immutable,
+        audited private PDF. Every issued document stays listed even when its
+        stored obligation is later cancelled or updated externally (and even if
+        the series is currently disabled): issued evidence must remain
+        reachable from the billing record. Pending previews only appear while a
+        TEST series is configured and the record is a confirmed monthly record.
         """
         from apps.billing.native_issuance import (
             configured_series,
             installment_obligations,
         )
 
-        if not configured_series():
-            return "—"
-        if (
-            obj.status != BillingRecord.Status.CONFIRMED
-            or obj.payment_mode != BillingRecord.PaymentMode.INSTALLMENTS
-        ):
-            return "—"
-        try:
-            obligations = installment_obligations(obj)
-        except ValueError:
-            return "—"
         issued = {doc.covered_month: doc for doc in obj.native_invoices.all()}
+        obligations = {}
+        if (
+            configured_series()
+            and obj.status == BillingRecord.Status.CONFIRMED
+            and obj.payment_mode == BillingRecord.PaymentMode.INSTALLMENTS
+        ):
+            try:
+                obligations = installment_obligations(obj)
+            except ValueError:
+                obligations = {}
+
+        months = list(obligations)
+        months.extend(sorted(month for month in issued if month not in obligations))
         pieces = []
-        for month in obligations:
+        for month in months:
             document = issued.get(month)
             if document is not None:
                 pieces.append(

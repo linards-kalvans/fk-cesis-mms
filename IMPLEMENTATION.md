@@ -60,6 +60,32 @@ endpoints, while an active staff user holding `billing.issue_native_invoice`
 can preview, confirm and download the audited PDF (with both audit events
 recorded).
 
+### Compatibility and robustness fixes after the independent test report
+
+- **Covered-month WIP value.** The existing WIP stores `covered_month` as a
+  `DateField`, so the raw value is a `date`; `str()` produced `2026-05-01`,
+  failed the `YYYY-MM` check and silently dropped the installment. The
+  materialized path now normalizes a `date` to `YYYY-MM` (coverage still wins
+  when it differs from the due month) and keeps the prior-schema due-month
+  fallback for absent/NULL values. Stored amounts and the cancelled/remote
+  status filtering are unchanged. A fast regression exercises a coverage month
+  (May) whose due month is June, plus NULL/empty fallbacks, without touching
+  the primary checkout or frozen tests.
+- **Issued PDF reachability.** The BillingRecord native panel now lists every
+  issued document even when its stored obligation is later cancelled or
+  updated externally (and even while the series is disabled). Those rows link
+  to the same permissioned, audited download endpoint; pending previews only
+  appear while a TEST series is configured and the record is a confirmed
+  monthly record.
+- **Series authority.** `issue_native_invoice()` itself requires
+  `series == configured_series()` and a configured `TEST-` series; a direct
+  caller cannot bypass configuration with a legal-looking value. The view maps
+  a service-level rejection to 404.
+- **Guardian name width.** `NativeInvoiceDocument.guardian_name` is a
+  `TextField` (the combined guardian display name can exceed 255 characters);
+  the not-yet-shipped `0017` migration carries the same field type. Its
+  baseline dependency remains `0015`.
+
 The preview token now signs only `{record, month, state_hash}`: the SHA-256 of
 the complete preview state. No names or personal IDs are readable in the token;
 the member personal ID is part of the printed snapshot (when the synthetic
@@ -106,12 +132,17 @@ Product code:
 
 Tests:
 
-- `tests/billing/test_native_issuance.py` — 44 developer tests (including the
-  admin-exposure and audited-retrieval regressions).
+- `tests/billing/test_native_issuance.py` — 49 developer tests (including the
+  admin-exposure, audited-retrieval, covered-month WIP and reachability
+  regressions).
 
-`ACCEPTANCE.md` and `tests/acceptance/` were not modified (frozen inputs;
-SHA-256 of the acceptance test file still
-`553a406ba6c94d49f07b0228a6137156a145e1532bb0d6b5180fe17bfaa610d7`).
+`ACCEPTANCE.md` and `tests/acceptance/` were not modified by this
+implementation (frozen inputs). The current accepted digests are
+`c0d3f68236b04077aa0cc1d38f2135b3d2049f2222b4d6a43a7e24ed5f7d87ce` for
+`tests/acceptance/w2_native/test_native_issuance.py` and
+`d9697283a05d78cbc2c592817dd05942a75694e09e4c345027c3420ee93ad79e` for
+`ACCEPTANCE.md`; `02ab191` is the acceptance owner's lint-only commit, not an
+implementation change. `TEST-REPORT.md` was left untouched.
 
 ## Commands and results (PostgreSQL 18, inherited `DATABASE_URL`)
 
@@ -121,7 +152,7 @@ Focused developer tests:
 TIME_ZONE=Europe/Riga PYTHONDONTWRITEBYTECODE=1 \
 UV_PROJECT_ENVIRONMENT=/data/applications/home/linards/projects/fk-cesis-mms/.venv \
 uv run --no-sync pytest -q tests/billing/test_native_issuance.py
-# 44 passed
+# 49 passed
 ```
 
 Native acceptance (includes the real-PostgreSQL parallel confirmation):
@@ -136,7 +167,7 @@ uv run --no-sync pytest -q tests/acceptance/w2_native
 Post-repair focused run of both native suites (PostgreSQL 18):
 
 ```
-# 57 passed (44 developer + 13 acceptance, incl. parallel confirmation)
+# 62 passed (49 developer + 13 acceptance, incl. parallel confirmation)
 ```
 
 Approved sample contract (unchanged):
@@ -176,11 +207,9 @@ UV_PROJECT_ENVIRONMENT=/data/applications/home/linards/projects/fk-cesis-mms/.ve
 
 ## Notes and limits
 
-- Repository-root `ruff check .` still reports one pre-existing `F401`
-  (`pathlib.Path` imported but unused) inside the frozen
-  `tests/acceptance/w2_native/test_native_issuance.py`. That file is a protected
-  acceptance input, so it was not modified; the scoped lint above covers all
-  product and developer-test files.
+- Repository-root `ruff check .` is clean. The earlier single `F401` lived in
+  the frozen acceptance test and was removed by the acceptance owner's
+  lint-only commit `02ab191`; this implementation did not touch that file.
 - The broad fast lane was run once before these fixes (3559 passed, 9 skipped;
   only the PostgreSQL-only acceptance test failed on SQLite as designed). It was
   not re-run after the review fixes; the focused native, billing, core and

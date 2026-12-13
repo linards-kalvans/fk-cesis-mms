@@ -344,7 +344,7 @@ class NativeInvoiceDocument(TimeStampedModel):
     # The guardian personal ID is deliberately never printed, stored or logged.
     member_name = models.CharField(max_length=255)
     member_personal_id = models.CharField(max_length=32, blank=True, default="")
-    guardian_name = models.CharField(max_length=255, blank=True, default="")
+    guardian_name = models.TextField(blank=True, default="")
     plan_name = models.CharField(max_length=255, blank=True, default="")
     season = models.CharField(max_length=16, blank=True, default="")
 

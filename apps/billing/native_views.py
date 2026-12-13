@@ -153,6 +153,8 @@ def native_invoice_confirm(request, record_id: int) -> HttpResponse:
         )
     except BillingRecord.DoesNotExist:
         raise Http404("billing record")
+    except native_issuance.IssuanceDisabled:
+        raise Http404("native invoice issuance is disabled")
     except native_issuance.StalePreview:
         return HttpResponse("stale", status=409, content_type="text/plain")
     except native_issuance.IneligibleInstallment as exc:

@@ -132,6 +132,10 @@ class StalePreview(NativeIssuanceError):
     """The previewed inputs hash no longer matches the record."""
 
 
+class IssuanceDisabled(NativeIssuanceError):
+    """No matching explicit TEST series is configured."""
+
+
 @dataclass(frozen=True)
 class InstallmentSelection:
     """One selected covered month with its snapshot amount and dates."""
@@ -257,6 +261,24 @@ def _month_start(month: str) -> date:
     return date(year, month_number, 1)
 
 
+def _covered_month(invoice: Any) -> str:
+    """Normalize a stored covered month to ``YYYY-MM``.
+
+    The covered-month WIP stores this value as a ``DateField``, so the raw
+    value is a ``date`` (``str()`` would produce ``2026-05-01`` and fail the
+    ``YYYY-MM`` check). A date is formatted as its year-month. An absent or
+    NULL value falls back to the invoice's due month, which is how the prior
+    schema identified the installment.
+    """
+    raw = getattr(invoice, "covered_month", "")
+    if isinstance(raw, date):
+        return f"{raw.year:04d}-{raw.month:02d}"
+    text = str(raw or "").strip()
+    if text:
+        return text
+    return f"{invoice.due_date.year:04d}-{invoice.due_date.month:02d}"
+
+
 def _materialized_obligations(record: Any) -> dict[str, Decimal] | None:
     """Return stored installment amounts, or ``None`` when nothing is stored.
 
@@ -285,9 +307,7 @@ def _materialized_obligations(record: Any) -> dict[str, Decimal] | None:
             or getattr(invoice, "sent_at", None) is not None
         ):
             continue
-        month = str(getattr(invoice, "covered_month", "") or "").strip()
-        if not month:
-            month = f"{invoice.due_date.year:04d}-{invoice.due_date.month:02d}"
+        month = _covered_month(invoice)
         if not MONTH_PATTERN.match(month) or month in obligations:
             ambiguous.add(month)
             continue
@@ -561,6 +581,13 @@ def issue_native_invoice(
       audit write leaves no document, bytes or consumed number behind.
     """
     from apps.billing.models import BillingRecord, NativeInvoiceDocument
+
+    # The service is the authority: a caller cannot bypass configuration by
+    # passing a legal-looking series (or any value other than the configured
+    # TEST series) straight to the writer.
+    configured = configured_series()
+    if not configured or str(series or "").strip() != configured:
+        raise IssuanceDisabled("issuance_disabled")
 
     month_text = parse_month(month)
     with transaction.atomic():

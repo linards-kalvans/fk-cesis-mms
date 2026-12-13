@@ -69,10 +69,7 @@ class Migration(migrations.Migration):
                     "member_personal_id",
                     models.CharField(blank=True, default="", max_length=32),
                 ),
-                (
-                    "guardian_name",
-                    models.CharField(blank=True, default="", max_length=255),
-                ),
+                ("guardian_name", models.TextField(blank=True, default="")),
                 ("plan_name", models.CharField(blank=True, default="", max_length=255)),
                 ("season", models.CharField(blank=True, default="", max_length=16)),
                 ("pdf_bytes", models.BinaryField()),
