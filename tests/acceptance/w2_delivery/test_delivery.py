@@ -48,12 +48,16 @@ def parent(account):
 
 @pytest.fixture
 def delivery(scenario, settings):
+    from apps.accounts.services import issue_one_time_code, verify_one_time_code
     from apps.billing.models import NativeInvoiceDocument
     settings.NATIVE_INVOICE_TEST_DELIVERY_ENABLED = True
     settings.SITE_URL = 'https://club.example.invalid'
     # A configured non-test backend must not be used, even with the gate enabled.
     settings.EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
     record, staff, _ = scenario
+    account = record.member.guardian.parent_account
+    code = issue_one_time_code(account.email)
+    assert verify_one_time_code(account.email, code).pk == account.pk
     with frozen('2026-05-09T12:00:00'):
         _, staff_download, pdf, _ = issue(staff, record, '2026-05')
     doc = NativeInvoiceDocument.objects.get(billing_record=record)
@@ -183,6 +187,20 @@ def test_gate_series_recipient_origin_and_egress(delivery, settings, monkeypatch
     account.email = 'live@example.com'
     account.save(update_fields=['email'])
     assert send(staff, doc, inputs).status_code in (403, 409, 422)
+    account.email = 'synthetic@example.invalid'
+    account.save(update_fields=['email'])
+    with patch('apps.billing.native_delivery.send_test_message') as sink:
+        for invalid_origin in ('https://club.example.invalid:abc', 'https://club.example.invalid:65536'):
+            settings.SITE_URL = invalid_origin
+            assert send(staff, doc, inputs).status_code in (403, 404, 409, 422)
+            assert not attempts(doc).exists()
+            sink.assert_not_called()
+        settings.SITE_URL = 'https://club.example.invalid'
+        account.email = 'unverified@example.invalid'
+        account.save(update_fields=['email'])
+        assert send(staff, doc, inputs).status_code in (403, 404, 409, 422)
+        assert not attempts(doc).exists()
+        sink.assert_not_called()
     account.email = 'synthetic@example.invalid'
     account.save(update_fields=['email'])
     inputs.update({'recipient': 'attacker@example.com', 'origin': 'https://attacker.example', 'url': 'https://attacker.example/'})
