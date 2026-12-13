@@ -1,10 +1,13 @@
 """Black-box W2 contract; all parties, numbers and dates are synthetic."""
+import os
 import re
+import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from decimal import Decimal
 from html.parser import HTMLParser
+from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -18,7 +21,23 @@ from django.urls import NoReverseMatch, reverse
 
 pytestmark = pytest.mark.django_db(transaction=True)
 RIGA = ZoneInfo("Europe/Riga")
-BROWSER = "/home/linards/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell"
+def browser_path():
+    configured = os.environ.get("W2_CHROME_HEADLESS_SHELL")
+    if configured is not None:
+        path = Path(configured)
+        if not path.is_file() or not os.access(path, os.X_OK):
+            pytest.fail("W2_CHROME_HEADLESS_SHELL must name an executable file: " + configured)
+        return str(path.resolve())
+    candidate = shutil.which("chrome-headless-shell")
+    if candidate:
+        return candidate
+    cache = Path.home() / ".cache/ms-playwright"
+    for path in sorted(cache.glob("chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell"), reverse=True):
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    if os.environ.get("W2_STRICT_ACCEPTANCE") == "1":
+        pytest.fail("W2 strict acceptance requires Chromium; set W2_CHROME_HEADLESS_SHELL")
+    pytest.skip("Chromium unavailable; set W2_CHROME_HEADLESS_SHELL to run browser acceptance")
 
 
 def url(name, *args):
@@ -203,12 +222,13 @@ def test_external_boundaries_and_logs(scenario, monkeypatch, caplog):
 
 
 def test_preview_browser_dom(scenario, tmp_path):
+    browser = browser_path()
     record, client, _ = scenario
     with frozen("2026-05-09T12:00:00"):
         response, _ = preview(client, record, "2026-05")
     page = tmp_path / "preview.html"
     page.write_bytes(response.content)
-    result = subprocess.run([BROWSER, "--no-sandbox", "--disable-gpu", "--dump-dom", page.as_uri()], capture_output=True, text=True, timeout=30, check=True)
+    result = subprocess.run([browser, "--no-sandbox", "--disable-gpu", "--dump-dom", page.as_uri()], capture_output=True, text=True, timeout=30, check=True)
     assert "Rūdis Paraugs" in result.stdout
     assert "2026-05" in result.stdout
     assert 'name="preview_token"' in result.stdout
@@ -216,6 +236,8 @@ def test_preview_browser_dom(scenario, tmp_path):
 
 
 def test_parallel_confirmation_postgresql(scenario):
+    if connection.vendor == "sqlite" and os.environ.get("W2_STRICT_ACCEPTANCE") != "1":
+        pytest.skip("PostgreSQL required for concurrency acceptance")
     assert connection.vendor == "postgresql", "This acceptance requires a dedicated PostgreSQL test database; SQLite cannot test locking"
     record, client, _ = scenario
     with frozen("2026-05-09T12:00:00"):
@@ -240,3 +262,56 @@ def test_parallel_confirmation_postgresql(scenario):
             outcomes = list(pool.map(lambda _: worker(), range(2)))
     assert outcomes[0] == outcomes[1]
     assert outcomes[0][1].startswith(b"%PDF-")
+
+
+def test_migration_chain_and_legacy_backfill(scenario):
+    from django.db.migrations.executor import MigrationExecutor
+
+    executor = MigrationExecutor(connection)
+    old = ("billing", "0015_billingrecord_scheduled_installment_count")
+    covered = ("billing", "0016_billinginvoice_covered_month")
+    native = ("billing", "0017_native_issuance")
+    assert covered in executor.loader.disk_migrations, "billing 0016 covered-month migration is missing"
+    assert native in executor.loader.disk_migrations, "billing 0017 native migration is missing"
+    assert covered in executor.loader.disk_migrations[native].dependencies
+    assert old in executor.loader.disk_migrations[covered].dependencies
+    record, _, _ = scenario
+    executor.migrate([old])
+    try:
+        old_apps = executor.loader.project_state([old]).apps
+        invoice = old_apps.get_model("billing", "BillingInvoice").objects.create(
+            billing_record_id=record.pk, sequence=99, due_date="2026-05-20", amount=Decimal("37.25")
+        )
+        executor = MigrationExecutor(connection)
+        executor.migrate([covered])
+        new_apps = executor.loader.project_state([covered]).apps
+        migrated = new_apps.get_model("billing", "BillingInvoice").objects.get(pk=invoice.pk)
+        assert str(migrated.covered_month)[:7] == "2026-05"
+        assert migrated.amount == Decimal("37.25")
+    finally:
+        MigrationExecutor(connection).migrate(MigrationExecutor(connection).loader.graph.leaf_nodes())
+
+
+def test_stored_covered_month_and_amount_survive_different_due_month(scenario):
+    from apps.billing.models import BillingInvoice
+
+    record, client, _ = scenario
+    assert any(field.name == "covered_month" for field in BillingInvoice._meta.fields), "billing 0016 covered_month is missing"
+    field = BillingInvoice._meta.get_field("covered_month")
+    covered = "2026-05-01" if field.get_internal_type() == "DateField" else "2026-05"
+    invoice = BillingInvoice.objects.create(
+        billing_record=record, sequence=5, covered_month=covered,
+        due_date="2026-06-10", amount=Decimal("37.25"),
+    )
+    with frozen("2026-05-09T12:00:00"):
+        response, _ = preview(client, record, "2026-05")
+        assert "2026-05" in response.content.decode()
+        assert re.search(r"37[,.]25", response.content.decode())
+        _, _, data, _ = issue(client, record, "2026-05")
+    text = pdf_text(data)
+    assert "2026-05" in text
+    assert re.search(r"37[,.]25", text)
+    invoice.refresh_from_db()
+    assert str(invoice.covered_month)[:7] == "2026-05"
+    assert str(invoice.due_date) == "2026-06-10"
+    assert invoice.amount == Decimal("37.25")
