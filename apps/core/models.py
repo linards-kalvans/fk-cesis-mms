@@ -107,6 +107,14 @@ class AuditEvent(models.Model):
             "medical_permit_downloaded",
             "Veselības apliecība lejupielādēta",
         )
+        NATIVE_INVOICE_ISSUED = (
+            "native_invoice_issued",
+            "Native invoice issued",
+        )
+        NATIVE_INVOICE_DOWNLOADED = (
+            "native_invoice_downloaded",
+            "Native invoice downloaded",
+        )
 
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,

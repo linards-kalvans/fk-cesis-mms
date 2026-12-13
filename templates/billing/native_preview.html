@@ -1,0 +1,59 @@
+{% comment %}
+Staff preview for one native invoice installment. Read-only: this page creates
+nothing. The POST form carries the signed preview token that binds the selected
+inputs (record, covered month, amount, dates) to the single confirmation.
+{% endcomment %}
+<!doctype html>
+<html lang="lv">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Native rēķina priekšskatījums — {{ member.full_name }}</title>
+  <style>
+    body {font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 46rem; color: #1c1c1c;}
+    h1 {font-size: 1.4rem; margin-bottom: .25rem;}
+    .sub {color: #555; margin-top: 0;}
+    table.facts {border-collapse: collapse; width: 100%; margin: 1.25rem 0;}
+    table.facts th {text-align: left; width: 16rem; padding: .35rem 0; border-bottom: 1px solid #ddd;}
+    table.facts td {padding: .35rem 0; border-bottom: 1px solid #ddd;}
+    .notice {background: #fdf1f1; border-left: 4px solid #ce1c20; padding: .65rem .85rem; margin: 1rem 0;}
+    .issued {background: #eef6ee; border-left: 4px solid #2f7d32; padding: .65rem .85rem; margin: 1rem 0;}
+    button {font-size: 1rem; padding: .6rem 1.1rem;}
+    a {color: #0f0851;}
+  </style>
+</head>
+<body>
+  <h1>Native rēķina priekšskatījums</h1>
+  <p class="sub">Sērija {{ series }} · {{ period }}</p>
+
+  <div class="notice">
+    Priekšskatījums neko nemaina. Apstiprinot tiek izveidots viens privāts,
+    nemainīgs PDF ar numuru no sērijas {{ series }}.
+  </div>
+
+  <table class="facts">
+    <tr><th>Biedrs</th><td>{{ member.full_name }}</td></tr>
+    <tr><th>Vecāks</th><td>{{ guardian.display_name }}</td></tr>
+    <tr><th>Norēķinu plāns</th><td>{{ plan.name }} ({{ plan.season }})</td></tr>
+    <tr><th>Pārklātais mēnesis</th><td>{{ month }}</td></tr>
+    <tr><th>Periods</th><td>{{ period }}</td></tr>
+    <tr><th>Summa</th><td>{{ amount }}</td></tr>
+    <tr><th>Izrakstīšanas datums</th><td>{{ issue_date }}</td></tr>
+    <tr><th>Apmaksas termiņš</th><td>{{ due_date }}</td></tr>
+  </table>
+
+  {% if existing %}
+  <div class="issued">
+    Šim mēnesim rēķins jau ir izrakstīts: <strong>{{ existing.number_display }}</strong>.
+    Atkārtota apstiprināšana atgriezīs to pašu dokumentu.
+    <a href="{{ download_url }}">Lejupielādēt PDF</a>
+  </div>
+  {% endif %}
+
+  <form method="post" action="{{ confirm_url }}">
+    {% csrf_token %}
+    <input type="hidden" name="preview_token" value="{{ preview_token }}">
+    <button type="submit">Apstiprināt un izrakstīt rēķinu</button>
+  </form>
+</body>
+</html>

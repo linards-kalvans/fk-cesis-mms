@@ -297,3 +297,93 @@ class BillingAdjustment(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"{self.billing_record_id} — {self.amount} — {self.external_status}"
+
+
+class NativeInvoiceSequence(TimeStampedModel):
+    """Monotonic per-series counter for native invoice numbers.
+
+    A dedicated row (rather than ``MAX(number) + 1``) makes number allocation
+    a locked read-modify-write, so two concurrent confirmations can never mint
+    the same number. Only the native issuance service touches this model.
+    """
+
+    series = models.CharField(max_length=32, unique=True)
+    last_number = models.PositiveIntegerField(default=0)
+
+    def __str__(self) -> str:
+        return f"{self.series}: {self.last_number}"
+
+
+class NativeInvoiceDocument(TimeStampedModel):
+    """Immutable evidence of one locally issued native invoice installment.
+
+    This is the *issued evidence* lifecycle, separate from the stored scheduled
+    obligation on :class:`BillingRecord`/:class:`BillingInvoice`. It snapshots
+    every value printed on the PDF (parties, plan, amount, covered month, issue
+    and due dates) and keeps the canonical PDF bytes in the private row, so a
+    later party, plan or record edit can never change an issued document.
+
+    Rows are never edited or deleted through the application: the admin is
+    read-only, and the service only creates one row per
+    ``(billing_record, covered_month)`` in the same atomic transaction that
+    allocates the number and records the issuance audit.
+    """
+
+    billing_record = models.ForeignKey(
+        BillingRecord, on_delete=models.PROTECT, related_name="native_invoices"
+    )
+    series = models.CharField(max_length=32)
+    number = models.PositiveIntegerField()
+    covered_month = models.CharField(max_length=7)
+    issue_date = models.DateField()
+    due_date = models.DateField()
+    amount = models.DecimalField(max_digits=8, decimal_places=2)
+    currency = models.CharField(max_length=8, default="EUR")
+
+    # Printed-fact snapshots. The PDF renders these, not live related rows.
+    # The guardian personal ID is deliberately never printed, stored or logged.
+    member_name = models.CharField(max_length=255)
+    member_personal_id = models.CharField(max_length=32, blank=True, default="")
+    guardian_name = models.CharField(max_length=255, blank=True, default="")
+    plan_name = models.CharField(max_length=255, blank=True, default="")
+    season = models.CharField(max_length=16, blank=True, default="")
+
+    # Canonical PDF bytes live in the evidence row, not on a filesystem. The
+    # row, its number and the issuance audit commit in one atomic database
+    # transaction, so a rollback can never orphan a PDF (and a commit failure
+    # cannot leave a document without its evidence).
+    pdf_bytes = models.BinaryField(editable=False)
+    content_type = models.CharField(max_length=255, default="application/pdf")
+    file_size = models.PositiveIntegerField(default=0)
+    sha256 = models.CharField(max_length=64, blank=True, default="")
+
+    issued_by = models.ForeignKey(
+        "auth.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="native_invoices_issued",
+    )
+
+    class Meta:
+        ordering = ("-created_at",)
+        constraints = [
+            models.UniqueConstraint(
+                fields=["billing_record", "covered_month"],
+                name="one_native_invoice_per_covered_month",
+            ),
+            models.UniqueConstraint(
+                fields=["series", "number"],
+                name="unique_native_invoice_number",
+            ),
+        ]
+        permissions = [
+            ("issue_native_invoice", "Can issue native invoices"),
+        ]
+
+    @property
+    def number_display(self) -> str:
+        return f"{self.series}-{self.number:04d}"
+
+    def __str__(self) -> str:
+        return f"{self.number_display} — {self.covered_month}"

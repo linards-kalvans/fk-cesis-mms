@@ -9,11 +9,17 @@ from django.db import transaction
 from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
-from django.utils.html import format_html
+from django.utils.html import format_html, format_html_join
 from django.utils.http import url_has_allowed_host_and_scheme
 
 from apps.billing.messages import get_invoice_error_message
-from apps.billing.models import BillingAdjustment, BillingInvoice, BillingRecord, MembershipPlan
+from apps.billing.models import (
+    BillingAdjustment,
+    BillingInvoice,
+    BillingRecord,
+    MembershipPlan,
+    NativeInvoiceDocument,
+)
 from apps.billing.services import (
     parse_first_billing_month,
     reassign_draft_billing_record,
@@ -153,6 +159,7 @@ class BillingRecordAdmin(admin.ModelAdmin):
     readonly_fields = (
         "related_records",
         "reassign_link",
+        "native_issuance",
         "member", "plan", "agreement", "season",
         "first_billing_month",
         "scheduled_installment_count",
@@ -185,6 +192,21 @@ class BillingRecordAdmin(admin.ModelAdmin):
         return super().get_queryset(request).select_related(
             "member", "member__guardian", "agreement"
         )
+
+    def get_readonly_fields(self, request, obj=None):
+        """Show the native issuance shortcuts only to authorized staff.
+
+        Admin visibility mirrors the direct endpoint gate: an authenticated,
+        active staff user with ``billing.issue_native_invoice``. The links
+        would 404 for anyone else, so hiding them keeps the two surfaces
+        equivalent.
+        """
+        from apps.billing.native_issuance import user_can_issue
+
+        fields = list(super().get_readonly_fields(request, obj))
+        if not user_can_issue(request.user):
+            fields = [field for field in fields if field != "native_issuance"]
+        return fields
 
     def save_model(self, request, obj, form, change):
         # Capture the persisted original BEFORE super() so we can audit
@@ -423,6 +445,56 @@ class BillingRecordAdmin(admin.ModelAdmin):
             '<a class="button" href="{}">Pārpiešķirt melnrakstu</a>', url
         )
 
+    @admin.display(description="Native rēķini")
+    def native_issuance(self, obj):
+        """Read-only entry point into the native issuance workflow.
+
+        Lists every covered monthly installment of a confirmed monthly record.
+        An already issued month links to its immutable private PDF; a pending
+        month links to the read-only preview. Issuance stays disabled until an
+        explicit series is configured.
+        """
+        from apps.billing.native_issuance import (
+            configured_series,
+            installment_obligations,
+        )
+
+        if not configured_series():
+            return "—"
+        if (
+            obj.status != BillingRecord.Status.CONFIRMED
+            or obj.payment_mode != BillingRecord.PaymentMode.INSTALLMENTS
+        ):
+            return "—"
+        try:
+            obligations = installment_obligations(obj)
+        except ValueError:
+            return "—"
+        issued = {doc.covered_month: doc for doc in obj.native_invoices.all()}
+        pieces = []
+        for month in obligations:
+            document = issued.get(month)
+            if document is not None:
+                pieces.append(
+                    format_html(
+                        '<a href="{}">{}</a> — {}',
+                        reverse("billing:native-download", args=[document.pk]),
+                        month,
+                        document.number_display,
+                    )
+                )
+            else:
+                preview_url = "{}?{}".format(
+                    reverse("billing:native-preview", args=[obj.pk]),
+                    urlencode({"month": month}),
+                )
+                pieces.append(
+                    format_html('<a href="{}">{}</a>', preview_url, month)
+                )
+        if not pieces:
+            return "—"
+        return format_html_join("<br>", "{}", ((piece,) for piece in pieces))
+
     @admin.display(description="Saistītie ieraksti")
     def related_records(self, obj):
         source_application = getattr(obj.member, "source_application", None)
@@ -606,3 +678,76 @@ class BillingAdjustmentAdmin(admin.ModelAdmin):
         if skipped:
             parts.append(f"Izlaisti {skipped} (neizdevušies tikai).")
         self.message_user(request, " ".join(parts))
+
+
+@admin.register(NativeInvoiceDocument)
+class NativeInvoiceDocumentAdmin(admin.ModelAdmin):
+    """Read-only register of locally issued native invoices.
+
+    The evidence rows and their PDFs are immutable: no add, change or delete
+    through the admin. Staff retrieve the private bytes through the audited
+    download endpoint only.
+    """
+
+    list_display = (
+        "number_column",
+        "covered_month",
+        "member_name",
+        "amount",
+        "issue_date",
+        "due_date",
+        "download_link",
+    )
+    list_filter = ("series",)
+    date_hierarchy = "issue_date"
+    ordering = ("-created_at",)
+    search_fields = ("series", "covered_month", "member_name")
+    readonly_fields = (
+        "billing_record",
+        "series",
+        "number",
+        "covered_month",
+        "issue_date",
+        "due_date",
+        "amount",
+        "currency",
+        "member_name",
+        "guardian_name",
+        "plan_name",
+        "season",
+        "content_type",
+        "file_size",
+        "sha256",
+        "issued_by",
+        "created_at",
+        "updated_at",
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def get_list_display(self, request):
+        """Expose the download shortcut only to authorized staff."""
+        from apps.billing.native_issuance import user_can_issue
+
+        fields = tuple(super().get_list_display(request))
+        if user_can_issue(request.user):
+            return fields
+        return tuple(field for field in fields if field != "download_link")
+
+    @admin.display(description="Numurs")
+    def number_column(self, obj):
+        return obj.number_display
+
+    @admin.display(description="PDF")
+    def download_link(self, obj):
+        return format_html(
+            '<a href="{}">Lejupielādēt</a>',
+            reverse("billing:native-download", args=[obj.pk]),
+        )

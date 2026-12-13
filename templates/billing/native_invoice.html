@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="lv"><head><meta charset="utf-8"><title>Rēķins {{ invoice.number }}</title>
+<style>
+@font-face {font-family: Body; src: url('{{ regular_font }}');}
+@font-face {font-family: Body; font-weight: bold; src: url('{{ bold_font }}');}
+@page {
+  size: A4;
+  margin: 11mm 13mm 14mm;
+  @top-right {content: "{{ invoice.series }}"; font-family: Body; font-size: 7.5pt; color: #ce1c20;}
+  @bottom-left {content: "TESTA SĒRIJA {{ invoice.series }} — NAV IZRAKSTĪTS RĒĶINS"; font-family: Body; font-size: 7pt; color: #ce1c20;}
+  @bottom-right {content: counter(page) " / " counter(pages); font-family: Body; font-size: 7.5pt; color: #5a5a5a;}
+}
+* {box-sizing: border-box;}
+body {font-family: Body, sans-serif; font-size: 9pt; line-height: 1.34; color: #1c1c1c; margin: 0;}
+p {margin: 0;}
+.series {border: 1.1pt solid #ce1c20; background: #fdf1f1; padding: 3.5pt 7pt; margin-bottom: 7pt;}
+.series strong {font-size: 9.4pt; color: #ce1c20; letter-spacing: 0.3pt;}
+.series span {font-size: 8pt; color: #5c1f22;}
+.header {width: 100%; border-collapse: collapse; margin-bottom: 6pt;}
+.header td {vertical-align: top;}
+.logo-cell {width: 19mm;}
+.logo-cell img {width: 14mm; height: auto; display: block;}
+.identity {padding-left: 3mm;}
+.legal {font-size: 7.8pt; color: #6b6b6b; text-transform: uppercase; letter-spacing: 0.4pt;}
+.club {font-size: 14.5pt; line-height: 1.15; color: #0f0851; font-weight: bold; margin: 0 0 2pt;}
+table.issuer {border-collapse: collapse; margin-top: 2pt;}
+table.issuer th {text-align: left; font-weight: bold; font-size: 7.8pt; color: #0f0851; padding: 0.4pt 5pt 0.4pt 0; white-space: nowrap;}
+table.issuer td {font-size: 8.2pt; padding: 0.4pt 0; color: #262626;}
+.address {width: 46mm; text-align: left; font-size: 8.2pt; color: #262626; border-left: 0.5pt solid #d8d8e2; padding-left: 4mm;}
+.address .addr-label {font-size: 7.4pt; font-weight: bold; color: #0f0851; text-transform: uppercase; letter-spacing: 0.3pt; margin-bottom: 1pt;}
+.doc-title {font-size: 20pt; font-weight: bold; color: #0f0851; line-height: 1; margin: 3pt 0 1pt;}
+.doc-sub {font-size: 7.8pt; color: #ce1c20; margin-bottom: 5pt;}
+.rule {border-top: 1.4pt solid #0f0851; margin-bottom: 6pt;}
+table.meta {width: 100%; border-collapse: collapse; table-layout: fixed; margin-bottom: 7pt;}
+table.meta th {width: 52mm; text-align: left; font-weight: bold; vertical-align: top; padding: 1.9pt 6pt 1.9pt 0; border-bottom: 0.4pt solid #dcdcdc; font-size: 8.6pt;}
+table.meta td {vertical-align: top; padding: 1.9pt 0; border-bottom: 0.4pt solid #dcdcdc; font-size: 8.8pt;}
+.section-title {font-size: 8.2pt; font-weight: bold; color: #0f0851; text-transform: uppercase; letter-spacing: 0.3pt; margin-bottom: 2pt;}
+.client {margin-bottom: 7pt;}
+.client .name {font-size: 10pt; font-weight: bold; color: #0f0851;}
+.client .detail {font-size: 8.3pt; color: #333;}
+table.items {width: 100%; border-collapse: collapse; margin-bottom: 7pt;}
+table.items thead th {background: #0f0851; color: #ffffff; font-size: 8pt; font-weight: bold; text-align: left; padding: 4pt 5pt;}
+table.items tbody td {padding: 4pt 5pt; border-bottom: 0.5pt solid #d6d6d6; vertical-align: top; font-size: 8.6pt;}
+table.items .code {width: 34mm;}
+table.items .price, table.items .sum {width: 26mm;}
+table.items .qty {width: 18mm;}
+table.items .right {text-align: right;}
+table.items .service {font-weight: bold;}
+.notes {background: #f5f5f9; border-left: 2.6pt solid #0f0851; padding: 4pt 7pt; margin-bottom: 7pt;}
+.notes p {font-size: 8.2pt; margin-bottom: 1.6pt;}
+.notes .locked {font-size: 8.3pt;}
+.notes .status {color: #a3131a;}
+table.totals {width: 92mm; margin-left: auto; border-collapse: collapse; margin-bottom: 7pt;}
+table.totals th {text-align: left; font-weight: normal; font-size: 8.4pt; padding: 2.2pt 0 2.2pt 6pt; color: #444;}
+table.totals td {text-align: right; white-space: nowrap; font-weight: bold; padding: 2.2pt 0 2.2pt 6pt; border-bottom: 0.4pt solid #dcdcdc;}
+table.totals tr.due th {font-weight: bold; color: #0f0851;}
+table.totals tr.due td {font-size: 9.8pt; color: #0f0851; border-top: 1pt solid #0f0851;}
+.bank {background: #f4f4f8; border-left: 2.6pt solid #0f0851; padding: 4pt 7pt; margin-bottom: 6pt;}
+.bank-title {font-weight: bold; font-size: 8.8pt; color: #0f0851; margin-bottom: 2pt;}
+table.bank-grid {width: 100%; border-collapse: collapse;}
+table.bank-grid th {width: 26mm; text-align: left; font-weight: normal; color: #555; font-size: 8.1pt; padding: 1pt 0;}
+table.bank-grid td {font-size: 8.3pt; font-weight: bold; padding: 1pt 0;}
+.bank-ref {margin-top: 3pt; padding-top: 3pt; border-top: 0.4pt solid #c9c9d6; font-size: 8.2pt; color: #333;}
+footer {border-top: 0.6pt solid #ce1c20; padding-top: 3pt; font-size: 7.4pt; color: #444;}
+footer p {margin: 0 0 1.2pt;}
+footer .lead {font-weight: bold; color: #ce1c20;}
+</style></head>
+<body>
+
+<div class="series">
+<strong>TESTA SĒRIJA {{ invoice.series }} — NAV IZRAKSTĪTS RĒĶINS.</strong>
+<span>Dokuments izrakstīts lokāli testa sērijā. Tas nav nosūtīts, tam nav juridiska rēķina numura un tā PVN un sērijas apstrāde vēl nav apstiprināta.</span>
+</div>
+
+<table class="header"><tr>
+<td class="logo-cell"><img src="{{ logo }}" alt="FK Cēsis"></td>
+<td class="identity">
+<p class="legal">{{ club.legal_form }}</p>
+<p class="club">{{ club.name }}</p>
+<table class="issuer">
+<tr><th>Reģ. Nr.</th><td>{{ club.registration_id }}</td></tr>
+<tr><th>Konts</th><td>{{ club.bank_iban }}</td></tr>
+<tr><th>Web</th><td>{{ club.web }}</td></tr>
+<tr><th>E-pasts</th><td>{{ club.email }}</td></tr>
+<tr><th>Tālrunis</th><td>{{ club.phone }}</td></tr>
+</table>
+</td>
+<td class="address">
+<p class="addr-label">Adrese</p>
+<p>{{ club.street }}</p>
+<p>{{ club.city }}, {{ club.municipality }}, {{ club.postcode }}</p>
+</td>
+</tr></table>
+<div class="rule"></div>
+
+<p class="doc-title">RĒĶINS</p>
+<p class="doc-sub">mēneša maksājums — {{ invoice.covered_month }}</p>
+
+<table class="meta">
+<tr><th>Rēķina numurs</th><td><strong>{{ invoice.number }}</strong></td></tr>
+<tr><th>Rēķina datums</th><td>{{ invoice.issue_date }}</td></tr>
+<tr><th>Apmaksas termiņš</th><td>{{ invoice.due_date }}</td></tr>
+<tr><th>Kopējais rēķins</th><td>{{ invoice.amount }}</td></tr>
+<tr><th>Summa apmaksai</th><td><strong>{{ invoice.amount }}</strong></td></tr>
+</table>
+
+<div class="client">
+<p class="section-title">Saņēmējs</p>
+<p class="name">{{ invoice.guardian_name }}</p>
+<p class="detail">Dalībnieks: {{ invoice.member_name }}</p>
+</div>
+
+<table class="items">
+<thead><tr>
+<th class="code">Pozīcija</th>
+<th>Apraksts</th>
+<th class="price right">Vienības cena</th>
+<th class="qty right">Daudzums</th>
+<th class="sum right">Pozīcija kopā</th>
+</tr></thead>
+<tbody><tr>
+<td class="code">{{ invoice.covered_month }}</td>
+<td><span class="service">{{ invoice.service }} — {{ invoice.plan_name }} ({{ invoice.season }})</span></td>
+<td class="price right">{{ invoice.amount }}</td>
+<td class="qty right">1</td>
+<td class="sum right">{{ invoice.amount }}</td>
+</tr></tbody>
+</table>
+
+<div class="notes">
+<p>{{ invoice.service }} — {{ invoice.member_name }} — {{ invoice.season }}. Mēneša maksājums.</p>
+{% if invoice.member_personal_id %}<p>Personas kods: {{ invoice.member_personal_id }}</p>{% endif %}
+<p class="locked">Periods: {{ invoice.periods }}</p>
+<p class="locked">PVN likme: —; PVN summa: {{ invoice.zero }} <span class="status">(PVN apstrāde nav apstiprināta; likme un summa ir tikai uzrādījums).</span></p>
+</div>
+
+<table class="totals">
+<tr><th>Kopā</th><td>{{ invoice.amount }}</td></tr>
+<tr><th>Apmaksāts līdz rēķina izrakstīšanas datumam</th><td>{{ invoice.zero }}</td></tr>
+<tr class="due"><th>Summa apmaksai</th><td>{{ invoice.amount }}</td></tr>
+</table>
+
+<div class="bank">
+<p class="bank-title">Apmaksa ar bankas pārskaitījumu</p>
+<table class="bank-grid">
+<tr><th>Saņēmējs</th><td>{{ club.legal_form }} “{{ club.name }}”</td></tr>
+<tr><th>Reģ. Nr.</th><td>{{ club.registration_id }}</td></tr>
+<tr><th>Banka</th><td>{{ club.bank_name }}</td></tr>
+<tr><th>IBAN</th><td>{{ club.bank_iban }}</td></tr>
+<tr><th>SWIFT/BIC</th><td>{{ club.bank_swift }}</td></tr>
+</table>
+<p class="bank-ref">Maksājuma mērķī norādiet rēķina numuru <strong>{{ invoice.number }}</strong>.</p>
+</div>
+
+<footer>
+<p class="lead">TESTA SĒRIJA {{ invoice.series }} — NAV IZRAKSTĪTS RĒĶINS.</p>
+<p>Šis dokuments ir lokāli sagatavots testa sērijas paraugs, nevis juridiski izrakstīts rēķins. Tas nav nosūtīts nevienai personai un nav juridiski saistošs. Sērijas un PVN formulējums gaida grāmatvedības lēmumu.</p>
+</footer>
+
+</body></html>

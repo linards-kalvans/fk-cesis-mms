@@ -241,6 +241,13 @@ BILLING_AUTOSEND_ENABLED = os.environ.get("BILLING_AUTOSEND_ENABLED", "false").l
 # Hour (local time) for the nightly send sweep; offset from payment-sync (3).
 BILLING_SEND_DUE_HOUR = int(os.environ.get("BILLING_SEND_DUE_HOUR", "4"))
 INVOICE_NINJA_NUMBER_PREFIX = os.environ.get("INVOICE_NINJA_NUMBER_PREFIX") or "MMS"
+
+# Native invoice issuance (W2). Blank by default: the native issuance workflow
+# fails closed (404) until an explicit, non-legal test series is configured.
+# Live activation needs the accountant-approved legal series; that decision is
+# out of scope for this slice.
+NATIVE_INVOICE_SERIES = os.environ.get("NATIVE_INVOICE_SERIES", "")
+
 # Localization / time zone. Datetimes are stored in UTC (USE_TZ); TIME_ZONE is
 # the project's local zone used for `timezone.localtime()` and admin rendering.
 # This also fixes the local hour interpreted by the nightly payment-sync schedule
