@@ -1,681 +1,193 @@
-# W2 native invoice issuance — test report
+# W2 D3 test-delivery verification report
 
-Verification run by the test-engineer subagent on 2026-12-13, in worktree
-`w2-native-issuance` (base commit `f0e9577` per BRIEF.md). I modified no product
-code, no frozen acceptance input and no migration; the only file I created in
-this repository is this report.
+Independent verification of the committed W2 D3 candidate against `BRIEF.md` and
+`ACCEPTANCE.md`, run on 2026-12-13. Every command below was executed through the
+`uv run --no-sync` entry point in this session; the environment (disposable
+PostgreSQL, CI-pinned Chromium, strict mode, timezone) was supplied by the
+harness, not assembled by me. I changed no product code, no migration and no
+frozen acceptance input. The only file written is this report.
 
-## Environment actually used
+An earlier attempt in this session was blocked because command execution was
+unavailable; that draft was not kept. All evidence below comes from the runs
+recorded here.
+
+## Candidate and identity
 
 | Item | Value |
 | --- | --- |
-| Worktree | `/data/applications/home/linards/projects/hybrid-harness/worktrees/w2-native-issuance` |
-| Interpreter / site-packages | `/data/applications/home/linards/projects/fk-cesis-mms/.venv` (CPython 3.14.4, Django 6.0.8, pytest 9.0.3) |
-| Database | dedicated disposable PostgreSQL 18.6 at `DATABASE_URL=postgresql://w2_test:…@127.0.0.1:32769/w2_test`; role `w2_test` is superuser with `CREATEDB`; server holds only `postgres`, `w2_test`, `template0/1` (no other application database) |
-| Timezone | `TIME_ZONE=Europe/Riga` present in the process environment (inherited), plus the suite's own per-test clock freeze and `settings.TIME_ZONE` override |
-| Chromium | `/home/linards/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell` — present |
-| Provider mode | not touched by the suite; `requests`, `django.core.mail.get_connection`, `django_q.tasks.async_task` and all `invoice_platform` entry points are monkeypatched to `pytest.fail` by the acceptance test |
+| Worktree | `/data/applications/home/linards/projects/hybrid-harness/worktrees/w2-invoice-delivery` |
+| Branch | `hh/w2-invoice-delivery` |
+| Base | `621d848801961524e8ccde48d317b5fa489ff882` |
+| Candidate (`HEAD`) | `f19297ae87bb6b9331baaf9061ae4dacf59bf25d` — `feat(billing): deliver native test invoices to parents` |
+| Acceptance freeze commit | `b574c2f1d36d57d74176a958019483623ba720c9` — `test(billing): freeze W2 test-delivery acceptance` |
+| Combination tree | `/tmp/mms-w2-delivery.yMDzjynE/combined.B0BXSOxT` (assembled by `build-combined.sh`; `.w2-candidate` = `f19297a…`, base file = `621d848…`) |
+| Overlapping owner WIP path | `apps/billing/admin.py` (from `.w2-overlaps`) |
 
-### One deliberate command-shape deviation
+### Environment actually used
 
-`ACCEPTANCE.md` and `IMPLEMENTATION.md` prefix commands with
-`TIME_ZONE=… PYTHONDONTWRITEBYTECODE=1 UV_PROJECT_ENVIRONMENT=<venv> uv run --no-sync …`.
-My sandbox only permits commands whose first token is `uv`, `pytest`, `grep`,
-`find` or `cat`, so an `ENV=value …` prefix is rejected before execution. I used
-the equivalent form that resolves to the same interpreter and site-packages from
-the same working directory:
+| Item | Value (observed) |
+| --- | --- |
+| Strict mode | `W2_STRICT_ACCEPTANCE=1` |
+| Database | `postgresql` @ `127.0.0.1:32771`, database `w2_delivery_independent`, role `w2_test` (disposable; pytest creates and drops its own `test_…` database) |
+| Timezone | `Europe/Riga` |
+| Chromium | `/tmp/mms-w2-dev.ZaeAMAjs/ci-browser/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell` → `Google Chrome for Testing 159.0.8154.6` (the CI pin: playwright 1.65.1 → revision 1255) |
+| Interpreter | the project environment resolved by `uv run --no-sync` (no install, no sync) |
 
-```
-uv run --no-sync --python /data/applications/home/linards/projects/fk-cesis-mms/.venv/bin/python <command>
-```
+Criterion 6 reported `1 passed`, not `1 skipped`, and strict mode turns a
+non-PostgreSQL connection into `pytest.fail`, so the concurrency test demonstrably
+ran on real PostgreSQL. Criterion 2 executes the browser binary with
+`check=True`, so the Chromium build above was actually launched.
 
-Verified equivalence before the runs: `sys.prefix` = the primary `.venv`,
-`cwd` = the worktree root, Django 6.0.8, `pymupdf` importable,
-`TIME_ZONE=Europe/Riga`. The only lost flag is `PYTHONDONTWRITEBYTECODE=1`
-(bytecode caching stays on); it does not affect test selection, the database or
-assertions. Every command below is quoted with the full runner for
-reproducibility.
+## Results
 
-## Commands and results
+All commands exit `0`.
 
-All runs exit `0` except the two probe runs marked as such.
-
-### 1. Developer regression tests (implementation report claims 42 passed)
+### Branch `f19297a` — delivery suite (criterion 7, delivery slice)
 
 ```
-uv run --no-sync --python /data/applications/home/linards/projects/fk-cesis-mms/.venv/bin/python \
-  pytest -q tests/billing/test_native_issuance.py
+uv run --no-sync pytest -q --disable-warnings -p no:cacheprovider tests/acceptance/w2_delivery
+.......                                                                  [100%]
+7 passed, 8 warnings in 11.74s
 ```
 
-```
-..........................................                               [100%]
-...
-42 passed, 11 warnings in 12.91s
-```
+**PASS — 7 passed, 0 failed, 0 errors, 0 skipped.**
 
-**PASS.**
+### Branch `f19297a` — per-criterion isolation
 
-### 2. Native acceptance suite (implementation report claims 13 passed)
+`ACCEPTANCE.md` §1–§6 name `-k` selections; I ran the exact node ids instead, which
+is at least as strict.
 
-```
-… uv run --no-sync … pytest -q tests/acceptance/w2_native
-```
-
-```
-.............                                                            [100%]
-...
-13 passed, 14 warnings in 16.34s
-```
-
-**PASS — 13 passed, 0 failed, 0 errors, 0 skipped** (matches ACCEPTANCE.md
-"all tests pass, zero failures, errors or skips").
-
-### 3–10. Per-criterion `-k` runs (ACCEPTANCE.md §Acceptance interface)
-
-| # | Criterion | Command (`pytest -q tests/acceptance/w2_native -k …`) | Result |
+| # | Command (node id) | Output | Expected |
 | --- | --- | --- | --- |
-| 1 | `coverage_due_dates_and_snapshot` | `-k coverage_due_dates_and_snapshot` | `6 passed, 7 deselected, 7 warnings in 9.77s` |
-| 2 | `zero_and_excluded_month` | `-k zero_and_excluded_month` | `1 passed, 12 deselected, 2 warnings in 4.64s` |
-| 3 | `duplicate_stale_immutable_and_private` | `-k duplicate_stale_immutable_and_private` | `1 passed, 12 deselected, 2 warnings in 4.83s` |
-| 4 | `access_post_csrf_and_audit` | `-k access_post_csrf_and_audit` | `1 passed, 12 deselected, 2 warnings in 5.21s` |
-| 5 | `failure_retry_is_atomic` | `-k failure_retry_is_atomic` | `1 passed, 12 deselected, 2 warnings in 4.42s` |
-| 6 | `external_boundaries_and_logs` | `-k external_boundaries_and_logs` | `1 passed, 12 deselected, 2 warnings in 4.43s` |
-| 7 | `preview_browser_dom` | `-k preview_browser_dom` | `1 passed, 12 deselected, 2 warnings in 4.26s` |
-| 8 | `parallel_confirmation_postgresql` | `-k parallel_confirmation_postgresql` | `1 passed, 12 deselected, 2 warnings in 4.52s` |
+| 1 | `…::test_journey_attachment_portal_and_audit` | `1 passed, 2 warnings in 5.68s` | 1 passed |
+| 2 | `…::test_admin_form_browser_csrf_and_permission` | `1 passed, 2 warnings in 5.56s` | 1 passed |
+| 3 | `…::test_owner_checked_on_every_request_and_hash` | `1 passed, 2 warnings in 5.28s` | 1 passed |
+| 4 | `…::test_gate_series_recipient_origin_and_egress` | `1 passed, 2 warnings in 5.21s` | 1 passed |
+| 5 | `…::test_failure_and_unknown_are_durable_and_not_retried` | `2 passed, 3 warnings in 6.15s` | 2 passed |
+| 6 | `…::test_repeated_and_concurrent_confirmation_postgresql` | `1 passed, 2 warnings in 4.98s` | 1 passed |
 
-Criterion 8 executed against real PostgreSQL
-(`connection.vendor == "postgresql"` guard inside the test did not fire), with
-two threads on independent connections and a `Barrier(2)`.
-
-### 11. Approved sample contract (criterion 9)
+### Branch `f19297a` — existing W2 acceptance kept passing (criterion 7)
 
 ```
-… uv run --no-sync … pytest -q tests/acceptance/w2_example
+uv run --no-sync pytest -q --disable-warnings -p no:cacheprovider tests/acceptance/w2_native tests/acceptance/w2_example
+....................................                                     [100%]
+36 passed, 15 warnings in 42.18s
 ```
 
-```
-.....................                                                    [100%]
-...
-21 passed, 1 warning in 20.82s
-```
+**PASS** — 15 native issuance + 21 approved-sample tests, zero failures or skips.
+The earlier W2 directories are untouched and still green on this candidate.
 
-**PASS.** Note the criterion's own caveat: this proves the sample contract is
-intact, not that native PDFs match the revision-3 layout. I did not perform the
-manual visual comparison; that remains a human review gate.
-
-### 12. Combined focused run (implementation report claims 503 passed)
+### Branch `f19297a` — migration drift
 
 ```
-… uv run --no-sync … pytest -q tests/billing tests/core tests/acceptance/w2_example
+uv run --no-sync python manage.py makemigrations --check --dry-run
+No changes detected
 ```
 
-```
-........................................................................ [ 14%]
-… (7 progress lines)
-.......................................................................  [100%]
-503 passed, 56 warnings in 63.75s (0:01:03)
-```
+**No drift.** `0018_alter_nativeinvoicedocument_options_and_more` matches the
+model (attempt table, `deliver_native_invoice` permission) and
+`core/0015_alter_auditevent_action` matches the two new audit action choices.
 
-**PASS**, exact match to the reported count.
-
-### 13. Whole repository suite (unit + acceptance)
+### Combined tree `combined.B0BXSOxT` — focused delivery
 
 ```
-… uv run --no-sync … pytest -q
+uv run --no-sync pytest -q --disable-warnings -p no:cacheprovider tests/acceptance/w2_delivery
+.......                                                                  [100%]
+7 passed, 8 warnings in 11.65s
 ```
 
-```
-........................................................................ [  1%]
-… (55 progress lines)
-.....                                                                    [100%]
-3893 passed, 1629 warnings in 429.75s (0:07:09)
-```
+**PASS** on the full owner-WIP combination (branch + owner `dev` WIP, with
+`apps/billing/admin.py` merged).
 
-**PASS — 3893 passed, 0 failed, 0 errors, 0 skipped, 0 xfailed.**
-
-### 14. Static and migration checks
+### Combined tree — migration drift
 
 ```
-… uv run --no-sync … ruff check apps/billing apps/core tests/billing fk_cesis_mms
-→ All checks passed!
-
-… uv run --no-sync … ruff check .
-→ All checks passed!
-
-… uv run --no-sync … python manage.py makemigrations --check --dry-run
-→ No changes detected
-
-… uv run --no-sync … mypy apps/billing apps/core tests/billing
-→ Success: no issues found in 107 source files
-   (plus three pre-existing `annotation-unchecked` notes in apps/registrations/models.py:146,
-    tests/billing/test_example_invoice.py:654, apps/billing/services.py:497)
+uv run --no-sync python manage.py makemigrations --check --dry-run
+No changes detected
 ```
 
-**PASS.**
+**No drift** across the combined schema (owner `0016_billinginvoice_covered_month`
+→ `0017_native_issuance` → `0018`).
 
-### 15. Final confirmation run (after this report file was created)
+Per instruction, the full combined suite was **not** rerun: the lead owns it and
+is running it concurrently against a separate database. Only the frozen delivery
+suite and the migration checks were executed here, sequentially, on my own
+database (`w2_delivery_independent`).
 
-```
-… uv run --no-sync … pytest -q tests/acceptance/w2_native tests/acceptance/w2_example
-→ 34 passed, 14 warnings in 37.10s
-```
-
-(13 native + 21 sample; creating this report changed nothing that the suite
-reads.)
-
-## Protected-input integrity
+## Frozen-input integrity
 
 ```
-sha256(tests/acceptance/w2_native/test_native_issuance.py)
-  = c0d3f68236b04077aa0cc1d38f2135b3d2049f2222b4d6a43a7e24ed5f7d87ce
-sha256(ACCEPTANCE.md)
-  = d9697283a05d78cbc2c592817dd05942a75694e09e4c345027c3420ee93ad79e
+7ee57f2d985e59c7276fe49fbac496447fb0bf73d1340e5288f18427fa75e1a1  tests/acceptance/w2_delivery/test_delivery.py
+a795dfe20744799899fd0b922fc2398ada1bcc36ecb27e0dfbbe76f68af3fa4d  ACCEPTANCE.md
+77bddd93edcd2afd1b97943c81e0507ac5de5ad3c814280f0f00a80e399ddef3  BRIEF.md
+09403125cc72235661078de287c8194fc064c302fd171f637f3dcf779c1d914e  tests/acceptance/w2_native/test_native_issuance.py
+4722558e6bf48f9011b182b034429e48645fb3bc1803f78e0bcde2abcbb21428  tests/acceptance/w2_example/conftest.py
+9c857f2228990fb358c69f72c3ed5b1411e926685a123b5c2f94be38fd785401  tests/acceptance/w2_example/test_example_invoice.py
 ```
 
-The test-file digest **matches the value frozen in ACCEPTANCE.md line 32**, so
-the acceptance input is byte-identical to what the lead froze. `ACCEPTANCE.md`'s
-own digest is recorded above for comparison with the lead's pre-delegation
-record (I have no access to that record).
+- The delivery test digest **equals the value frozen in `ACCEPTANCE.md` line 34**
+  (`7ee57f2d…`) — the acceptance input is byte-identical to what the lead froze.
+- The same six digests were recomputed inside
+  `/tmp/mms-w2-delivery.yMDzjynE/combined.B0BXSOxT` and are **identical
+  line-for-line** to the branch values, so the assembled combination carries the
+  same frozen inputs (including the unchanged `w2_example` files from the first
+  W2 slice).
 
-`IMPLEMENTATION.md` line 96–98 states the test-file digest is
-`553a406ba6c94d49f07b0228a6137156a145e1532bb0d6b5180fe17bfaa610d7`. That is
-**not** the current digest and does not match ACCEPTANCE.md. The file on disk is
-the frozen one; the implementation report's number is stale or wrong (see DOC-1).
+## Inspection supplement (ACCEPTANCE §4 non-executable items, §7 copy/scope)
+
+Read-only inspection, not a substitute for the green runs above.
+
+| Item | Result |
+| --- | --- |
+| Default state | `NATIVE_INVOICE_TEST_DELIVERY_ENABLED` parses env with default `"false"` (`fk_cesis_mms/settings.py:255-258`); `.env.example:20` ships `false`; `delivery_enabled()` fails closed and the view raises `Http404` before any read or write. |
+| Sink call sites | Exactly one: `native_delivery.py:379` inside `deliver()`. `send_test_message` (`:241-254`) instantiates `django.core.mail.backends.locmem.EmailBackend` directly and ignores `EMAIL_BACKEND`; returns `1`/`0`/raises. |
+| Network fallback | No `requests`, `httpx`, `urlopen`, `smtplib` or `get_connection` (mail) reference in `native_delivery.py`; the only `get_connection` is Django's DB connection in the ambient-transaction guard (`:316`). Gate test monkeypatches SMTP backend, `requests` and `socket.connect` to `pytest.fail` and passed. |
+| Automatic retry | None. No queue/scheduler/celery import; `deliver()` returns early when the reservation is not newly created, and `failed`/`unknown` are terminal (`_settle`). |
+| Durable intent before the sink | `reserve_intent()` refuses an enclosing transaction, commits the `pending` attempt **and** its redacted `native_invoice_delivery` audit in one `atomic(durable=True)` block, then the sink runs outside the transaction and without locks. Criterion 5's sink asserts the attempt row already exists when it is invoked. |
+| Recipient derivation | `recipient_for()` reads `document.billing_record.member.guardian.parent_account`, requires an active account and an address under `.invalid`; the POST body is never read, so the forged `recipient`/`origin`/`url` fields in criterion 4 are inert (asserted). |
+| Invalid `SITE_URL` | `site_origin()` requires a bare `https` origin (no credentials, query, fragment or path) and is called for every link; failure raises `DeliveryRejected` before the intent exists. |
+| Unverified/inactive parents | `ParentAccount` has no separate verification flag — accounts are only created after email-code verification — so the closed surface is: no linked account, inactive account, or a non-`.invalid` address. All three refuse before side effects (criterion 4 covers inactive/non-synthetic inspection paths; criterion 3 covers live reassignment and tamper). |
+| Distinct capability | `billing.deliver_native_invoice` is checked in the view *and* re-checked inside `deliver()`; ordinary `view_nativeinvoicedocument` is insufficient (criterion 2 denies with a valid CSRF token and creates no attempt). |
+| Admin link gating | `templates/admin/billing/billingrecord/change_form.html:13` renders the per-invoice link only when `native_delivery_allowed` (gate **and** delivery capability), set in `apps/billing/admin.py:217-222`. |
+| Portal copy | `templates/registrations/parent_portal.html:189` — “Šis ir vietējs sintētisks testa rēķins. Maksājuma statuss nav pārbaudīts.” No payment, paid/overdue or dunning inference in that block; the delivery page repeats “nav apstiprinājums par reālu piegādi”. |
+| Audit redaction | `native_invoice_delivery` metadata = `series`, `number`, `covered_month`, `outcome`; `native_invoice_access` uses `actor_label="parent-account:<pk>"` and the same three fields. Criterion 1 asserts the recipient address, both synthetic names and the SITE_URL origin appear in neither the audit rows nor captured logs. |
+| Scope of the change | The candidate's changed-path list (`.w2-task-paths`, produced from `git diff --name-only base..candidate`) is 20 files: delivery product code, its two migrations, three templates, two settings/example lines, the frozen test, the developer test, and the four task documents. No `apps/integrations`, `invoice_platform`, invoice/payment service or provider path is touched, so provider behaviour and payment records are structurally unaffected; criterion 1 additionally asserts the record/invoice snapshot is unchanged after delivery. |
 
 ## Findings
 
-No finding was fixed by me. Only test-side defects in tests I own may be fixed,
-and the defects below are either product-side or documentation-side.
+No blocking, major or minor defect was found by the executed gates. The delivery
+suite, the existing W2 acceptance suites and both migration checks are green, and
+the frozen inputs are intact in both trees.
 
-### BUG-1 (blocking, product) — the documented WIP combination path silently discards every stored installment
+Carry-over review observations (static, low, not contradicted by the runs, no
+action taken here):
 
-`BRIEF.md` (lead handoff) and `IMPLEMENTATION.md` §Migration lineage both state
-that when the owner's uncommitted `0016_billinginvoice_covered_month` is present,
-only the 0017 dependency needs to change and `_materialized_obligations` "reads
-that field when it exists". It does not work: the field is a **`DateField`**, and
-the reader stringifies it and expects `YYYY-MM`.
-
-`apps/billing/native_issuance.py:288-294`:
-
-```python
-month = str(getattr(invoice, "covered_month", "") or "").strip()
-if not month:
-    month = f"{invoice.due_date.year:04d}-{invoice.due_date.month:02d}"
-if not MONTH_PATTERN.match(month) or month in obligations:
-    ambiguous.add(month)
-    continue
-obligations[month] = invoice.amount
-```
-
-With `covered_month = date(2026, 5, 1)` the value becomes `"2026-05-01"`, which
-`MONTH_PATTERN = ^\d{4}-(0[1-9]|1[0-2])$` rejects, so the row is treated as
-unparseable and dropped. `_materialized_obligations` then returns `{}` — not
-`None` — so `installment_obligations` returns `{}` and **skips the derivation
-fallback as well**. Effect: on the combined schema, any record that has
-materialized `BillingInvoice` rows reports zero pending obligations, every
-month is `month_not_billable`, preview answers `409`, and confirmation can never
-issue. The whole native workflow is unusable for exactly the records the owner's
-WIP materializes.
-
-Why the frozen suite cannot see it: in this standalone worktree
-`BillingInvoice.covered_month` does not exist, `getattr(..., "")` returns `""`,
-the due-month fallback runs and everything is green.
-
-Reproduction (non-destructive, in a `/tmp` copy — described in the next section):
-
-```
-stored covered_month repr: datetime.date(2026, 5, 1) date
-str(stored): '2026-05-01'
-MONTH_PATTERN.match(str): False
-_materialized_obligations: {}
-installment_obligations: {}
-```
-
-verbatim failing assertions:
-
-```
-E       AssertionError: assert {} == {'2026-05': Decimal('60.00')}
-E         Right contains 1 more item:
-E         {'2026-05': Decimal('60.00')}
-E         Use -v to get more diff
-```
-
-and for two rows whose due dates were rolled to the same month but which cover
-May and June:
-
-```
-E       AssertionError: assert {} == {'2026-05': Decimal('50.00'), '2026-06': Decimal('50.00')}
-```
-
-Intended behaviour is that the stored covered month wins and produces key
-`"2026-05"` regardless of `due_date`. The date-fallback branch was written for
-`covered_month is None` (legacy rows) and never handles a populated `DateField`.
-
-Suggested fix direction (for the implementer, not applied): normalise the stored
-value before matching — `covered_month.strftime("%Y-%m")` for a `date`/`datetime`,
-otherwise the trimmed string — and keep the due-month fallback only for
-`None`/blank. A regression test that cannot run here should be added at
-combination time (see GAP-1).
-
-### DOC-1 (documentation, low) — wrong frozen digest recorded
-
-`IMPLEMENTATION.md` line 97–98 reports the acceptance test digest as
-`553a406b…`, which is not the file's digest and not the value in ACCEPTANCE.md.
-Actual: `c0d3f682…` (matches ACCEPTANCE.md). No evidence the frozen input was
-altered.
-
-### DOC-2 (documentation, low) — claimed pre-existing lint failure does not reproduce
-
-`IMPLEMENTATION.md` §Notes claims repository-root `ruff check .` reports "one
-pre-existing `F401` (`pathlib.Path` imported but unused)" inside
-`tests/acceptance/w2_native/test_native_issuance.py`. That import does not exist
-in the file and `ruff check .` is clean. The note appears to describe an earlier
-local state, not the frozen file.
-
-### OBS-1 (review gap, not proven either way) — evidence immutability is conventional, not enforced
-
-`NativeInvoiceDocument` has no `save()`/`delete()` guard, no DB trigger and no
-update-blocking field; immutability rests on the read-only admin and on the
-service being the only writer. ACCEPTANCE.md §"Protected inputs and limits"
-already lists "all immutable-field mutation paths" as needing independent
-review. The automated suite proves only that later party edits do not change the
-served bytes. Criterion 3 passes as specified; treat "row is immutable" as an
-unverified property.
-
-### OBS-2 (design observation) — ambiguity is silent
-
-`_materialized_obligations` returns `{}` (not `None`) when every row is
-excluded/ambiguous, so the derivation fallback is skipped by design. Combined
-with BUG-1 this converts a data-shape error into "no billable months" instead of
-a loud failure. A distinct sentinel or a raised error would fail closed louder.
-
-### GAP-1 (coverage, must close at combination) — no test for a stored covered month differing from the due month
-
-`tests/billing/test_native_issuance.py::test_materialized_obligations_use_stored_amount_and_due_month`
-only exercises rows without `covered_month` and asserts the due-month key. No
-test asserts that a stored `covered_month` that differs from `due_date`
-(e.g. due 2026-09-20, covered 2026-05) wins. That test cannot pass in this
-standalone schema, so it must land together with the 0016 combination — together
-with the BUG-1 fix, otherwise it will go red in the owner's tree.
-
-## Criterion 10 — migration lineage and scope (review gate, partly executed)
-
-* Worktree state: `apps/billing/migrations/` ends at
-  `0017_native_issuance.py`, depending on
-  `0015_billingrecord_scheduled_installment_count`; `0016` is absent, matching
-  BRIEF.md. 0017 only creates `NativeInvoiceSequence` and
-  `NativeInvoiceDocument`; it does **not** re-add
-  `BillingInvoice.covered_month`, so it does not duplicate the owner's field.
-* Owner WIP inspected read-only at
-  `/data/applications/home/linards/projects/fk-cesis-mms`: `0016` adds
-  `BillingInvoice.covered_month = models.DateField(null=True, blank=True)` plus
-  a backfill from `due_date`, and `apps/billing/services.py:911` writes it. That
-  confirms the field is a `DateField` and that BUG-1 is real.
-* Neither checkout was modified; the primary tree was only read.
-* `apps/core/migrations/0014_native_invoice_audit_events.py` only extends the
-  `AuditEvent.action` choices with `native_invoice_issued` /
-  `native_invoice_downloaded`.
-* Scope grep: `apps/billing` contains no `requests`, `async_task`, `send_mail`,
-  `EmailMessage`, `get_connection`, `invoice_platform` or `smtp` reference.
-  `NATIVE_INVOICE_SERIES` defaults to empty (`fk_cesis_mms/settings.py:249`,
-  `.env.example:16`) and this worktree has no `.env`, so issuance is off by
-  default. No delivery, deployment, provider-retirement, payment or portal code
-  was added by this slice.
-* `fk_cesis_mms/urls.py:12` mounts `apps.billing.urls` at the root ahead of the
-  registrations include; the billing routes all live under
-  `native/invoices/…`, so no other route is shadowed (whole-suite run green).
-
-### Combination rehearsal performed in `/tmp` (not a merge)
-
-To exercise the documented resolution without touching either tree I copied the
-worktree to `/tmp/opencode/w2-combined` (excluding `.git`, `.venv`, caches,
-`staticfiles`), copied the owner's `0016_billinginvoice_covered_month.py` in, and
-changed the 0017 dependency to `0016`.
-
-1. Only the migration file + dependency change:
-
-```
-Migrations for 'billing':
-  apps/billing/migrations/0018_remove_billinginvoice_covered_month.py
-    - Remove field covered_month from billinginvoice
-
-Exit code: 1
-```
-
-This is expected and not a defect: the owner's WIP also adds the model field, so
-the migration file alone makes Django want to drop it. It does show that the
-documented one-line resolution is incomplete as written — the model field (and
-the `services.py` writer) must come along.
-
-2. With the owner's model field added to `apps/billing/models.py` as well:
-
-```
-uv run --no-sync … python manage.py makemigrations --check --dry-run
-→ No changes detected
-
-uv run --no-sync … pytest -q tests/acceptance/w2_native tests/billing
-→ 428 passed, 69 warnings in 57.73s
-```
-
-So the combined migration lineage itself is sound and all frozen acceptance
-tests plus the billing developer tests stay green on the 0016 schema. Only the
-runtime selection bug BUG-1 remains.
-
-3. Sandbox-only probes (files live only in `/tmp/opencode/w2-combined/tests/billing/`,
-never in the repository):
-
-```
-uv run --no-sync … pytest -q tests/billing/test_zz_combined_covered_month_probe.py
-→ 3 failed, 1 warning in 3.80s
-```
-
-with the verbatim failure text quoted under BUG-1, and
-
-```
-uv run --no-sync … pytest -q -s tests/billing/test_zz_probe_diagnostics.py
-→ 1 passed  (prints the diagnostic lines quoted under BUG-1)
-```
+1. `reserve_intent()`'s `except IntegrityError` handler assumes the violation is
+   the one-to-one document constraint and then calls
+   `NativeInvoiceDeliveryAttempt.objects.get(document_id=…)`. A violation from the
+   in-block audit insert would surface as `DoesNotExist` instead of a controlled
+   `DeliveryRejected`. The concurrency test exercises only the intended race.
+2. `_fresh_document()` does not catch `DoesNotExist`, so a document deleted between
+   URL resolution and reservation would be a 500 rather than a 404.
+3. `record_audit_event` logs `exc_info=True` when the audit write fails. Audit
+   *rows* are redacted as required; a failing insert can still print DB exception
+   context into logs. Synthetic data only.
+4. `reserve_intent()` refuses an ambient transaction. Correct today (no
+   `ATOMIC_REQUESTS` in settings) and required by the durability contract, but it
+   becomes a hard 409 for every delivery if request-level atomicity is ever enabled.
 
 ## Limits of this report
 
-* Passing tests are not legal approval, accounting approval, production
-  activation approval, or proof of revision-3 layout equivalence. The manual
-  visual comparison required by criterion 9 was not performed.
-* Not executed: browser interaction beyond `--dump-dom` (no clicking, no signing
-  flow), physical mobile, non-Chromium browsers, live provider or mail
-  behaviour, deployment, tunnel, or the owner's WIP tree.
-* Criterion 10 remains a review gate with owner coordination; my rehearsal is
-  evidence, not a merge decision.
-
----
-
-# Re-verification at candidate `7296fcd` (2026-12-13, second round)
-
-Candidate under test: `7296fcd15be42d95b060dd9467325bc95db1952e` — *"fix(billing):
-normalize covered month and preserve issued evidence access"* — currently `HEAD`
-of `w2-native-issuance`. Working tree clean except this untracked report.
-`DATABASE_URL` supplied for this round is the disposable
-`postgresql://w2_test:…@127.0.0.1:32769/w2_combined_check` (PostgreSQL 18.6,
-role `w2_test` superuser + `CREATEDB`); `TIME_ZONE=Europe/Riga` inherited. The
-named base database does not exist, which is irrelevant to pytest (Django
-creates and drops `test_w2_combined_check`); it only makes `manage.py` print a
-benign `RuntimeWarning` about its consistency check. No base DB was created.
-
-Runner: same `uv run --no-sync --python <primary .venv>/bin/python <cmd>` form
-described above (env-prefix form unavailable in my sandbox).
-
-## Combined-schema rehearsal, rebuilt from the repaired HEAD
-
-`/tmp/opencode/w2-combined` was deleted and recreated from the current worktree
-(excluding `.git`, `.venv`, caches, `staticfiles`, this report), then:
-
-* owner migration `0016_billinginvoice_covered_month.py` copied in verbatim from
-  the read-only primary checkout (owner's `DateField`, owner's backfill);
-* `0017_native_issuance.py` dependency changed from `0015` to
-  `0016_billinginvoice_covered_month` (the documented resolution);
-* owner's model declaration `covered_month = models.DateField(null=True,
-  blank=True)` added to the copy's `BillingInvoice` so the copy mirrors the full
-  WIP rather than a migration-only fragment.
-
-### No model/migration drift
-
-```
-uv run --no-sync … python manage.py makemigrations --check --dry-run
-→ No changes detected
-```
-
-(with the benign `RuntimeWarning` about the absent base database shown above).
-The repaired `0017` (`guardian_name` as `TextField`) matches the repaired model,
-so the widened evidence column does not introduce drift either.
-
-### The three previously failing covered-month probes
-
-Probe files were rewritten into the fresh copy (identical assertions to the ones
-that produced the original failures; sandbox only, never in the repository):
-
-```
-uv run --no-sync … pytest -q -s tests/billing/test_zz_combined_covered_month_probe.py \
-                          tests/billing/test_zz_probe_diagnostics.py
-→ 4 passed, 1 warning in 3.50s
-```
-
-Diagnostic output, verbatim:
-
-```
-stored covered_month repr: datetime.date(2026, 5, 1) date
-str(stored): '2026-05-01'
-_covered_month(row): '2026-05'
-MONTH_PATTERN.match(normalized): True
-_materialized_obligations: {'2026-05': Decimal('60.00')}
-installment_obligations: {'2026-05': Decimal('60.00')}
-```
-
-The original failure text (`assert {} == {'2026-05': Decimal('60.00')}`) no
-longer reproduces. The three covered assertions are now:
-
-* stored May coverage with a June due month → key `2026-05`, amount `60.00`,
-  selected due date `2026-05-10`, and `2026-09` rejected;
-* two rows rolled to one due date but covering May and June → both keys present;
-* remote and cancelled rows still excluded while a genuine `0.00` row stays
-  eligible (`{'2026-08': Decimal('0.00')}`).
-
-### Combined-schema regression sweep
-
-```
-uv run --no-sync … pytest -q tests/acceptance/w2_native tests/billing
-→ 437 passed, 71 warnings in 59.07s
-```
-
-(13 frozen native acceptance tests, the whole `tests/billing` package including
-the 49 native developer tests, plus the 4 sandbox probes.)
-
-## Standalone repaired HEAD (`7296fcd`), disposable PostgreSQL
-
-```
-uv run --no-sync … pytest -q tests/billing/test_native_issuance.py
-→ 49 passed, 15 warnings in 16.07s
-```
-
-(was 42 before the fix; the 7 new regressions are present and green.)
-
-```
-uv run --no-sync … pytest -q tests/acceptance/w2_native
-→ 13 passed, 14 warnings in 16.40s
-```
-
-```
-uv run --no-sync … pytest -q tests/billing/test_native_issuance.py tests/acceptance/w2_native
-→ 62 passed, 28 warnings in 29.08s
-```
-
-```
-uv run --no-sync … python manage.py makemigrations --check --dry-run
-→ No changes detected
-```
-
-Frozen inputs re-digested, unchanged from round one:
-
-```
-tests/acceptance/w2_native/test_native_issuance.py
-  c0d3f68236b04077aa0cc1d38f2135b3d2049f2222b4d6a43a7e24ed5f7d87ce  (== ACCEPTANCE.md line 32)
-ACCEPTANCE.md
-  d9697283a05d78cbc2c592817dd05942a75694e09e4c345027c3420ee93ad79e
-tests/acceptance/w2_example/conftest.py
-  4722558e6bf48f9011b182b034429e48645fb3bc1803f78e0bcde2abcbb21428
-tests/acceptance/w2_example/test_example_invoice.py
-  9c857f2228990fb358c69f72c3ed5b1411e926685a123b5c2f94be38fd785401
-git diff HEAD -- tests/acceptance ACCEPTANCE.md BRIEF.md → (empty)
-```
-
-No full-suite run was performed this round (deliberately out of scope).
-
-## Finding disposition at `7296fcd`
-
-| ID | Disposition | Evidence |
-| --- | --- | --- |
-| BUG-1 blocking, date-typed `covered_month` discarded | **FIXED — closed.** `_covered_month()` normalises a `date` to `YYYY-MM` and keeps the due-month fallback only for absent/`None`/empty values. | Probe output above; 4 probes green on the owner's `DateField` schema; combined `437 passed`; no drift. |
-| DOC-1 wrong frozen digest in IMPLEMENTATION.md | **FIXED — closed.** Report now cites `c0d3f682…`, which matches the file and ACCEPTANCE.md. | `IMPLEMENTATION.md:141`. |
-| DOC-2 claim of a pre-existing `F401` in the frozen acceptance file | **FIXED — closed.** Report now states repo-root `ruff check .` is clean and explains the earlier state. | `IMPLEMENTATION.md:210`. |
-| GAP-1 no test where stored coverage differs from the due month | **FIXED — closed.** `test_materialized_date_covered_month_normalizes_before_due_month` uses stub invoice rows, so it runs in the standalone schema (no skip needed) and asserts May coverage over a June due month, plus `None`/empty fallback and remote filtering. My DB-level probes remain the independent corroboration on the real `DateField`. | new test, green in the 49. |
-| OBS-1 evidence immutability is conventional, not enforced | **Open, unchanged (review item).** Still no ORM `save`/`delete` guard or DB constraint preventing mutation of issued rows; the admin was hardened for reachability, not immutability. Not contradicted by the fix. | model has no immutability guard. |
-| OBS-2 ambiguity is silent (`{}` instead of an error) | **Open, unchanged by design.** `_materialized_obligations` still returns `{}` when every row is excluded, so derivation is skipped. With BUG-1 gone this no longer hides a data-shape error, but it still reports "no pending months" rather than a loud failure. | `native_issuance.py` return path. |
-
-Additional observation from this round (no action requested): the fix moved the
-series gate inside `issue_native_invoice`, closing a direct-caller bypass; and
-`guardian_name` is now `TextField` in both model and shipped `0017`, so long
-combined guardian display names cannot overflow. Both are covered by new
-developer tests (`test_service_enforces_the_configured_test_series`,
-`test_evidence_accepts_a_long_guardian_display_name`).
-
-No product code, migration, acceptance input, primary-checkout file or `dev`
-branch was modified in this round. Only this report is added.
-
----
-
-# Integration recheck at task commit `53fac39` (2026-12-13, third round)
-
-Task commit: `53fac39f5a3a4e3b5881e30fdac8d786446c08ba` — *"feat(billing):
-integrate covered-month schema with native issuance"* — the current `HEAD` of
-`w2-native-issuance`. Working tree clean before this report edit. The branch now
-carries `apps/billing/migrations/0016_billinginvoice_covered_month.py` and
-`0017_native_issuance.py` depending on it; the earlier standalone `0015`
-baseline no longer exists on this branch.
-
-Contract was re-frozen on this branch (`e791bf8 test(billing): freeze W2
-integration acceptance`), so the strict/CI surface differs from rounds one and
-two: `W2_STRICT_ACCEPTANCE=1`, browser discovery through
-`W2_CHROME_HEADLESS_SHELL`, and a new criterion 10
-(`-k 'migration_chain or stored_covered_month'`). Suite is now 15 tests.
-
-## Environment for this round
-
-| Item | Value |
-| --- | --- |
-| Task PostgreSQL | `DATABASE_URL=postgresql://w2_test:…@127.0.0.1:32770/w2_independent` (isolated from the lead's concurrent combined-suite database). Named base database is absent; pytest creates/drops `test_w2_independent`. `manage.py` therefore prints a benign consistency-check `RuntimeWarning`. |
-| Timezone | `TIME_ZONE=Europe/Riga` |
-| CI-pinned Chromium | `/tmp/mms-w2-dev.ZaeAMAjs/ci-browser/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell` — *Google Chrome for Testing 159.0.8154.6* |
-| Runner | `uv run --env-file /tmp/opencode/w2-ci.env --no-sync --python <primary .venv>/bin/python pytest -q tests/acceptance/w2_native`; the env file supplies `W2_STRICT_ACCEPTANCE=1`, `W2_CHROME_HEADLESS_SHELL` (path above), `PYTHONDONTWRITEBYTECODE=1`, `TIME_ZONE=Europe/Riga`. `--env-file` is used because an `ENV=value …` command prefix is rejected by my sandbox; the child process sees exactly the strict command's environment. |
-
-**Chromium pin resolved, not assumed.** `.github/workflows/ci.yml:89` installs
-`npx --yes playwright@1.65.1 install --with-deps chromium-headless-shell`. The
-npx cache in this environment holds playwright **1.65.1**, whose `browsers.json`
-pins `chromium-headless-shell` revision **1255** (159.0.8154.6). The two builds
-in `~/.cache/ms-playwright` are *not* the CI pin — revision 1243 belongs to
-playwright 1.63.0 (153.0.8010.12) and revision 1254 to playwright 1.65.0
-(158.0.8127.18). The matching revision-1255 build exists only under
-`/tmp/mms-w2-dev.ZaeAMAjs/ci-browser/` (and a copy under
-`/tmp/opencode/pw-browsers/`), and was selected explicitly. Both binaries were
-identified by running `--version`, not by directory name alone.
-
-## Run 1 — committed branch `53fac39`
-
-```
-$ uv run --env-file /tmp/opencode/w2-ci.env --no-sync … pytest -q tests/acceptance/w2_native
-...............                                                          [100%]
-15 passed, 15 warnings in 20.53s
-```
-
-**PASS — 15 passed, 0 failed, 0 errors, 0 skipped** (strict mode, real
-PostgreSQL, CI-pinned Chromium).
-
-Criterion 10 subset:
-
-```
-$ … pytest -q tests/acceptance/w2_native -k "migration_chain or stored_covered_month"
-..                                                                       [100%]
-2 passed, 13 deselected, 2 warnings in 5.34s
-```
-
-Browser criterion, verbose, to prove it executed rather than skipped:
-
-```
-$ … pytest -q tests/acceptance/w2_native -k preview_browser_dom -v
-collected 15 items / 14 deselected / 1 selected
-tests/acceptance/w2_native/test_native_issuance.py .                     [100%]
-1 passed, 14 deselected, 2 warnings in 4.13s
-```
-
-Migration drift:
-
-```
-$ uv run --no-sync … python manage.py makemigrations --check --dry-run
-RuntimeWarning: … consistent migration history … database "w2_independent" does not exist
-No changes detected
-```
-
-**No drift.**
-
-## Run 2 — assembled full WIP combination
-
-Tree: `/tmp/mms-w2-dev.ZaeAMAjs/combined.N80lnB4K` (read/test only; no `.git`;
-built by the lead's `build-combined.sh`).
-
-Assembly facts verified independently before running:
-
-| Check | Result |
-| --- | --- |
-| `.w2-candidate` vs branch `HEAD` | `53fac39f5a3a4e3b5881e30fdac8d786446c08ba` — **match** |
-| 66 primary WIP paths present | `wip-paths` lists **66**, all present in the tree |
-| `0016_billinginvoice_covered_month.py` | sha256 `30451514549fbb221b8c6900c41b358a9a69c98beb5c63b37e946c5add74569b` — **byte-identical to the owner WIP** in `/data/applications/home/linards/projects/fk-cesis-mms` **and** to the branch copy |
-| `0017_native_issuance.py` | sha256 `f1582ed144198fa36da4180fd8112ee380a87fc7ffa19911ae564a686b2495da` — **byte-identical** to the branch; dependency line `("billing", "0016_billinginvoice_covered_month")` |
-| `BillingInvoice.covered_month` | owner's `models.DateField(null=True, blank=True)` present |
-| Native product code in combination | `native_issuance.py`, `native_views.py`, `billing/urls.py`, both native templates, `core/0014_native_invoice_audit_events.py` and the native developer test are **byte-identical** to the branch |
-
-```
-$ uv run --env-file /tmp/opencode/w2-ci.env --no-sync … pytest -q tests/acceptance/w2_native
-...............                                                          [100%]
-15 passed, 15 warnings in 17.75s
-
-$ … pytest -q tests/acceptance/w2_native -k "migration_chain or stored_covered_month"
-2 passed, 13 deselected, 2 warnings in 5.76s
-
-$ uv run --no-sync … python manage.py makemigrations --check --dry-run
-No changes detected
-```
-
-**PASS — 15 passed, 0 skipped; criterion 10 two passed; no drift** on the full
-combination (branch + 66 owner WIP files, same `0016 → 0017` schema).
-
-The full combined suite was **not** rerun: the lead is running it concurrently
-against a separate database, per instruction. Only the frozen W2 acceptance and
-the migration checks were executed here, sequentially, on my own database.
-
-## Digests at `53fac39` (and in the combination)
-
-```
-tests/acceptance/w2_native/test_native_issuance.py
-  09403125cc72235661078de287c8194fc064c302fd171f637f3dcf779c1d914e  == ACCEPTANCE.md:36
-ACCEPTANCE.md
-  9a8bcb7c9848d8ae02232f887fa5dcaf6afc15657faa477052d1bcf5eea25380
-tests/acceptance/w2_example/conftest.py
-  4722558e6bf48f9011b182b034429e48645fb3bc1803f78e0bcde2abcbb21428  (unchanged since round 1)
-tests/acceptance/w2_example/test_example_invoice.py
-  9c857f2228990fb358c69f72c3ed5b1411e926685a123b5c2f94be38fd785401  (unchanged since round 1)
-tests/acceptance/w2_example/README.md
-  ea35ce35a9f021f65c942f1d915a15916c67858fd415f7e2544e7fe75e349599
-git diff HEAD -- tests/acceptance ACCEPTANCE.md BRIEF.md → (empty)
-```
-
-Every acceptance input is byte-identical between the branch and the assembled
-combination. `w2_example` inputs are unchanged from the first round. The
-`w2_native` test file and `ACCEPTANCE.md` changed **only** through the lead's
-re-freeze commit `e791bf8` (contract extended with strict mode and criterion
-10); the current file matches the digest frozen in the current `ACCEPTANCE.md`,
-and neither I nor any run in this round modified them.
-
-## Findings
-
-| ID | Status at `53fac39` | Evidence |
-| --- | --- | --- |
-| BUG-1 date-typed `covered_month` discarded | **Closed, holds through integration.** Repaired normalisation still governs the integrated schema; criterion 10's `stored_covered_month` test passes on the branch **and** in the full combination. | `2 passed` criterion 10 in both trees. |
-| DOC-1 / DOC-2 | **Closed** (previous round). | unchanged. |
-| GAP-1 stored coverage vs due month untested | **Closed.** Now covered by a frozen acceptance test as well, not only a developer test. | `test_stored_covered_month_and_amount_survive_different_due_month`. |
-| OBS-1 evidence immutability conventional, not enforced | **Open, unchanged (review item).** | no ORM guard / DB constraint. |
-| OBS-2 silent `{}` instead of a loud failure | **Open, unchanged by design.** | `native_issuance.py` return path. |
-| Integration-specific | **No new defect found.** `0016` reaches the branch unmodified, `0017` follows it directly, no duplicate `covered_month` field, no migration drift in either tree, and the combined WIP does not alter native code or frozen inputs. | tables above. |
-
-Not performed in this round, by instruction or out of scope: full combined suite
-(lead-owned), primary-checkout edits, provider/network calls, merge, cherry-pick,
-push to `dev`, deployment, manual revision-3 visual comparison. Product,
-migration and acceptance-input files were not modified; only this report is
-appended.
+- Passing tests are not accountant approval of real delivery, production
+  activation, deployment, provider or SMTP authorization. `accepted` here means
+  “accepted by the local in-memory sink”, never delivery to a person.
+- Browser coverage is the criterion's own `chrome-headless-shell --dump-dom`; no
+  interactive/click-through session, no physical mobile, no non-Chromium browser.
+- The full combined suite was deliberately not rerun (lead-owned, concurrent,
+  separate database). Only the frozen delivery suite plus the two migration checks
+  were executed on the combination.
+- `git` command execution is unavailable in this session, so working-tree
+  cleanliness and `git diff` comparison against `HEAD` were not executed; no
+  product, migration, acceptance or configuration file was modified, and this
+  report is the only file written. The previous native-issuance test report
+  remains available at `621d848`.
