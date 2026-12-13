@@ -5,7 +5,6 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from decimal import Decimal
 from html.parser import HTMLParser
-from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
