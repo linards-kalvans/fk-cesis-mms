@@ -26,9 +26,9 @@ live activation; this slice only runs under an explicit `TEST-` series.
 2. **Access and series.** Direct endpoints require an authenticated, active,
    `is_staff` user holding `billing.issue_native_invoice`
    (`native_issuance.user_can_issue`); anonymous gets the admin login redirect,
-   everyone else 404. Admin shortcuts use the same check: the billing-record
-   native panel and the evidence download column are only rendered for
-   authorized staff. `NATIVE_INVOICE_SERIES` must match `TEST-…`; blank,
+   everyone else 404. The billing-record native panel is the only admin
+   shortcut and it is rendered only for authorized staff (see the security
+   repair below). `NATIVE_INVOICE_SERIES` must match `TEST-…`; blank,
    malformed or legal-looking values (for example `MMS-2026`) fail closed. Every
    page of the native PDF states the test series and `NAV IZRAKSTĪTS RĒĶINS`.
 3. **Selection.** Pending issuance is limited to at most the next Riga calendar
@@ -44,6 +44,21 @@ live activation; this slice only runs under an explicit `TEST-` series.
    materialized obligations (stored amount/due month, remote/cancelled
    exclusion, zero), default-off and non-`TEST-` series, child-ID rendering and
    snapshot privacy, blank child ID, and audit-failure download blocking.
+
+### Security repair after the Terra review
+
+The generic `NativeInvoiceDocument` admin registration was removed entirely.
+Nothing in Django admin now renders an evidence detail, so an ordinary
+`view_nativeinvoicedocument` permission cannot disclose
+`member_personal_id`, and the PDF bytes are likewise never reachable through a
+generic admin view. The W2 workflow uses only the existing
+`BillingRecord` native shortcuts plus the permissioned, audited native
+preview/confirm/download endpoints (which are the only way to retrieve the
+private PDF). Regression tests prove that a staff user with only the ordinary
+view permission gets 404 for the evidence changelist/detail and for the native
+endpoints, while an active staff user holding `billing.issue_native_invoice`
+can preview, confirm and download the audited PDF (with both audit events
+recorded).
 
 The preview token now signs only `{record, month, state_hash}`: the SHA-256 of
 the complete preview state. No names or personal IDs are readable in the token;
@@ -79,8 +94,8 @@ Product code:
 - `apps/billing/models.py` — `NativeInvoiceSequence`, `NativeInvoiceDocument`
   (immutable evidence, in-row PDF bytes, `issue_native_invoice` permission).
 - `apps/billing/migrations/0017_native_issuance.py`.
-- `apps/billing/admin.py` — read-only native installment panel on the billing
-  record and a read-only evidence register, both permission-gated.
+- `apps/billing/admin.py` — permission-gated read-only native installment
+  panel on the billing record (no generic evidence admin registration).
 - `apps/core/models.py` + `apps/core/migrations/0014_native_invoice_audit_events.py`
   — two audit actions.
 - `fk_cesis_mms/settings.py`, `.env.example` — `NATIVE_INVOICE_SERIES` (blank
@@ -91,7 +106,8 @@ Product code:
 
 Tests:
 
-- `tests/billing/test_native_issuance.py` — 42 developer tests.
+- `tests/billing/test_native_issuance.py` — 44 developer tests (including the
+  admin-exposure and audited-retrieval regressions).
 
 `ACCEPTANCE.md` and `tests/acceptance/` were not modified (frozen inputs;
 SHA-256 of the acceptance test file still
@@ -105,7 +121,7 @@ Focused developer tests:
 TIME_ZONE=Europe/Riga PYTHONDONTWRITEBYTECODE=1 \
 UV_PROJECT_ENVIRONMENT=/data/applications/home/linards/projects/fk-cesis-mms/.venv \
 uv run --no-sync pytest -q tests/billing/test_native_issuance.py
-# 42 passed
+# 44 passed
 ```
 
 Native acceptance (includes the real-PostgreSQL parallel confirmation):
@@ -117,6 +133,12 @@ uv run --no-sync pytest -q tests/acceptance/w2_native
 # 13 passed
 ```
 
+Post-repair focused run of both native suites (PostgreSQL 18):
+
+```
+# 57 passed (44 developer + 13 acceptance, incl. parallel confirmation)
+```
+
 Approved sample contract (unchanged):
 
 ```
@@ -126,7 +148,8 @@ uv run --no-sync pytest -q tests/acceptance/w2_example
 # 21 passed
 ```
 
-Combined focused run and surrounding apps:
+Combined focused run and surrounding apps (previous round, before the security
+repair; the two added regressions are covered by the post-repair run above):
 
 ```
 TIME_ZONE=Europe/Riga PYTHONDONTWRITEBYTECODE=1 \

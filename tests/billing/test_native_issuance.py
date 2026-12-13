@@ -744,3 +744,106 @@ def test_evidence_is_unique_per_record_and_month(scenario):
                 member_name=document.member_name,
                 pdf_bytes=b"%PDF-",
             )
+
+
+# ---------------------------------------------------------------------------
+# Admin exposure: no generic evidence admin may reveal the child's ID
+# ---------------------------------------------------------------------------
+
+
+def test_generic_admin_view_permission_cannot_disclose_the_child_id(scenario):
+    from django.contrib import admin as django_admin
+    from django.urls import NoReverseMatch
+
+    scenario.member.personal_id = "020202-88888"
+    scenario.member.save(update_fields=["personal_id"])
+    with frozen("2026-05-09T12:00:00"):
+        document, _ = issue(scenario)
+
+    # The evidence model has no generic admin registration at all, so no
+    # ordinary view permission can reach a detail page or the personal ID.
+    assert NativeInvoiceDocument not in django_admin.site._registry
+    with pytest.raises(NoReverseMatch):
+        reverse("admin:billing_nativeinvoicedocument_changelist")
+
+    view_perm = Permission.objects.get(
+        codename="view_nativeinvoicedocument", content_type__app_label="billing"
+    )
+    viewer = get_user_model().objects.create_user(
+        username="native-viewer", is_staff=True
+    )
+    viewer.user_permissions.add(view_perm)
+    viewer = get_user_model().objects.get(pk=viewer.pk)
+    client = Client()
+    client.force_login(viewer)
+
+    for path in (
+        "/admin/billing/nativeinvoicedocument/",
+        f"/admin/billing/nativeinvoicedocument/{document.pk}/change/",
+        f"/admin/billing/nativeinvoicedocument/{document.pk}/view/",
+    ):
+        response = client.get(path)
+        assert response.status_code == 404, path
+        assert b"020202-88888" not in response.content
+
+    # Ordinary view permission also grants no audited native retrieval.
+    for response in (
+        client.get(
+            reverse("billing:native-preview", args=[scenario.pk]),
+            {"month": "2026-05"},
+        ),
+        client.get(reverse("billing:native-download", args=[document.pk])),
+    ):
+        assert response.status_code in (403, 404)
+        assert b"020202-88888" not in response.content
+
+
+def test_authorized_audited_retrieval_still_works(scenario):
+    import pymupdf
+
+    from apps.core.models import AuditEvent
+
+    scenario.member.personal_id = "020202-88888"
+    scenario.member.save(update_fields=["personal_id"])
+
+    perm = Permission.objects.get(
+        codename="issue_native_invoice", content_type__app_label="billing"
+    )
+    staff = get_user_model().objects.create_user(
+        username="native-issuer", is_staff=True
+    )
+    staff.user_permissions.add(perm)
+    staff = get_user_model().objects.get(pk=staff.pk)
+    client = Client()
+    client.force_login(staff)
+
+    with frozen("2026-05-09T12:00:00"):
+        preview = client.get(
+            reverse("billing:native-preview", args=[scenario.pk]),
+            {"month": "2026-05"},
+        )
+        assert preview.status_code == 200
+        assert "020202-88888" not in preview.content.decode()
+        inputs = preview_inputs(preview)
+        assert "020202-88888" not in inputs["preview_token"]
+        response = client.post(
+            reverse("billing:native-confirm", args=[scenario.pk]), inputs
+        )
+    assert response.status_code in (302, 303)
+
+    document = NativeInvoiceDocument.objects.get()
+    assert document.member_personal_id == "020202-88888"
+    download = client.get(reverse("billing:native-download", args=[document.pk]))
+    assert download.status_code == 200
+    assert "no-store" in download["Cache-Control"]
+    with pymupdf.open(stream=body(download), filetype="pdf") as pdf:
+        text = " ".join(page.get_text() for page in pdf)
+    assert "020202-88888" in text
+
+    for action in (
+        AuditEvent.Action.NATIVE_INVOICE_ISSUED,
+        AuditEvent.Action.NATIVE_INVOICE_DOWNLOADED,
+    ):
+        assert AuditEvent.objects.filter(
+            action=str(action), target_id=str(document.pk)
+        ).exists()

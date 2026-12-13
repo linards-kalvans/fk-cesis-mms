@@ -18,7 +18,6 @@ from apps.billing.models import (
     BillingInvoice,
     BillingRecord,
     MembershipPlan,
-    NativeInvoiceDocument,
 )
 from apps.billing.services import (
     parse_first_billing_month,
@@ -679,75 +678,3 @@ class BillingAdjustmentAdmin(admin.ModelAdmin):
             parts.append(f"Izlaisti {skipped} (neizdevušies tikai).")
         self.message_user(request, " ".join(parts))
 
-
-@admin.register(NativeInvoiceDocument)
-class NativeInvoiceDocumentAdmin(admin.ModelAdmin):
-    """Read-only register of locally issued native invoices.
-
-    The evidence rows and their PDFs are immutable: no add, change or delete
-    through the admin. Staff retrieve the private bytes through the audited
-    download endpoint only.
-    """
-
-    list_display = (
-        "number_column",
-        "covered_month",
-        "member_name",
-        "amount",
-        "issue_date",
-        "due_date",
-        "download_link",
-    )
-    list_filter = ("series",)
-    date_hierarchy = "issue_date"
-    ordering = ("-created_at",)
-    search_fields = ("series", "covered_month", "member_name")
-    readonly_fields = (
-        "billing_record",
-        "series",
-        "number",
-        "covered_month",
-        "issue_date",
-        "due_date",
-        "amount",
-        "currency",
-        "member_name",
-        "guardian_name",
-        "plan_name",
-        "season",
-        "content_type",
-        "file_size",
-        "sha256",
-        "issued_by",
-        "created_at",
-        "updated_at",
-    )
-
-    def has_add_permission(self, request):
-        return False
-
-    def has_change_permission(self, request, obj=None):
-        return False
-
-    def has_delete_permission(self, request, obj=None):
-        return False
-
-    def get_list_display(self, request):
-        """Expose the download shortcut only to authorized staff."""
-        from apps.billing.native_issuance import user_can_issue
-
-        fields = tuple(super().get_list_display(request))
-        if user_can_issue(request.user):
-            return fields
-        return tuple(field for field in fields if field != "download_link")
-
-    @admin.display(description="Numurs")
-    def number_column(self, obj):
-        return obj.number_display
-
-    @admin.display(description="PDF")
-    def download_link(self, obj):
-        return format_html(
-            '<a href="{}">Lejupielādēt</a>',
-            reverse("billing:native-download", args=[obj.pk]),
-        )
