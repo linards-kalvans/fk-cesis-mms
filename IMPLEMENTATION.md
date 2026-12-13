@@ -168,7 +168,13 @@ Tests (developer, not frozen):
   OTP / consumed claimed-email magic-link verification evidence (including
   unconsumed records and a changed current address).
 
-`ACCEPTANCE.md`, `tests/acceptance/` and `TEST-REPORT.md` were not modified.
+The implementation commits left the acceptance inputs untouched. After the
+initial verdict identified two gaps, Terra resumed the acceptance-design
+session and produced red cases for recipient verification and invalid HTTPS
+origins. The lead froze that revision in `1c1c67e` before product repair.
+The current delivery test SHA-256 is
+`1ba16152dcd01fe2bc2da3296492b287076b7f640092b76cebc8de5c3b9f1f9f`.
+The earlier W2 issuance and sample acceptance directories were untouched.
 
 ## Commands
 
