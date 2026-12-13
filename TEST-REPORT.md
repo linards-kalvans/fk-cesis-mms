@@ -529,3 +529,153 @@ developer tests (`test_service_enforces_the_configured_test_series`,
 
 No product code, migration, acceptance input, primary-checkout file or `dev`
 branch was modified in this round. Only this report is added.
+
+---
+
+# Integration recheck at task commit `53fac39` (2026-12-13, third round)
+
+Task commit: `53fac39f5a3a4e3b5881e30fdac8d786446c08ba` — *"feat(billing):
+integrate covered-month schema with native issuance"* — the current `HEAD` of
+`w2-native-issuance`. Working tree clean before this report edit. The branch now
+carries `apps/billing/migrations/0016_billinginvoice_covered_month.py` and
+`0017_native_issuance.py` depending on it; the earlier standalone `0015`
+baseline no longer exists on this branch.
+
+Contract was re-frozen on this branch (`e791bf8 test(billing): freeze W2
+integration acceptance`), so the strict/CI surface differs from rounds one and
+two: `W2_STRICT_ACCEPTANCE=1`, browser discovery through
+`W2_CHROME_HEADLESS_SHELL`, and a new criterion 10
+(`-k 'migration_chain or stored_covered_month'`). Suite is now 15 tests.
+
+## Environment for this round
+
+| Item | Value |
+| --- | --- |
+| Task PostgreSQL | `DATABASE_URL=postgresql://w2_test:…@127.0.0.1:32770/w2_independent` (isolated from the lead's concurrent combined-suite database). Named base database is absent; pytest creates/drops `test_w2_independent`. `manage.py` therefore prints a benign consistency-check `RuntimeWarning`. |
+| Timezone | `TIME_ZONE=Europe/Riga` |
+| CI-pinned Chromium | `/tmp/mms-w2-dev.ZaeAMAjs/ci-browser/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell` — *Google Chrome for Testing 159.0.8154.6* |
+| Runner | `uv run --env-file /tmp/opencode/w2-ci.env --no-sync --python <primary .venv>/bin/python pytest -q tests/acceptance/w2_native`; the env file supplies `W2_STRICT_ACCEPTANCE=1`, `W2_CHROME_HEADLESS_SHELL` (path above), `PYTHONDONTWRITEBYTECODE=1`, `TIME_ZONE=Europe/Riga`. `--env-file` is used because an `ENV=value …` command prefix is rejected by my sandbox; the child process sees exactly the strict command's environment. |
+
+**Chromium pin resolved, not assumed.** `.github/workflows/ci.yml:89` installs
+`npx --yes playwright@1.65.1 install --with-deps chromium-headless-shell`. The
+npx cache in this environment holds playwright **1.65.1**, whose `browsers.json`
+pins `chromium-headless-shell` revision **1255** (159.0.8154.6). The two builds
+in `~/.cache/ms-playwright` are *not* the CI pin — revision 1243 belongs to
+playwright 1.63.0 (153.0.8010.12) and revision 1254 to playwright 1.65.0
+(158.0.8127.18). The matching revision-1255 build exists only under
+`/tmp/mms-w2-dev.ZaeAMAjs/ci-browser/` (and a copy under
+`/tmp/opencode/pw-browsers/`), and was selected explicitly. Both binaries were
+identified by running `--version`, not by directory name alone.
+
+## Run 1 — committed branch `53fac39`
+
+```
+$ uv run --env-file /tmp/opencode/w2-ci.env --no-sync … pytest -q tests/acceptance/w2_native
+...............                                                          [100%]
+15 passed, 15 warnings in 20.53s
+```
+
+**PASS — 15 passed, 0 failed, 0 errors, 0 skipped** (strict mode, real
+PostgreSQL, CI-pinned Chromium).
+
+Criterion 10 subset:
+
+```
+$ … pytest -q tests/acceptance/w2_native -k "migration_chain or stored_covered_month"
+..                                                                       [100%]
+2 passed, 13 deselected, 2 warnings in 5.34s
+```
+
+Browser criterion, verbose, to prove it executed rather than skipped:
+
+```
+$ … pytest -q tests/acceptance/w2_native -k preview_browser_dom -v
+collected 15 items / 14 deselected / 1 selected
+tests/acceptance/w2_native/test_native_issuance.py .                     [100%]
+1 passed, 14 deselected, 2 warnings in 4.13s
+```
+
+Migration drift:
+
+```
+$ uv run --no-sync … python manage.py makemigrations --check --dry-run
+RuntimeWarning: … consistent migration history … database "w2_independent" does not exist
+No changes detected
+```
+
+**No drift.**
+
+## Run 2 — assembled full WIP combination
+
+Tree: `/tmp/mms-w2-dev.ZaeAMAjs/combined.N80lnB4K` (read/test only; no `.git`;
+built by the lead's `build-combined.sh`).
+
+Assembly facts verified independently before running:
+
+| Check | Result |
+| --- | --- |
+| `.w2-candidate` vs branch `HEAD` | `53fac39f5a3a4e3b5881e30fdac8d786446c08ba` — **match** |
+| 66 primary WIP paths present | `wip-paths` lists **66**, all present in the tree |
+| `0016_billinginvoice_covered_month.py` | sha256 `30451514549fbb221b8c6900c41b358a9a69c98beb5c63b37e946c5add74569b` — **byte-identical to the owner WIP** in `/data/applications/home/linards/projects/fk-cesis-mms` **and** to the branch copy |
+| `0017_native_issuance.py` | sha256 `f1582ed144198fa36da4180fd8112ee380a87fc7ffa19911ae564a686b2495da` — **byte-identical** to the branch; dependency line `("billing", "0016_billinginvoice_covered_month")` |
+| `BillingInvoice.covered_month` | owner's `models.DateField(null=True, blank=True)` present |
+| Native product code in combination | `native_issuance.py`, `native_views.py`, `billing/urls.py`, both native templates, `core/0014_native_invoice_audit_events.py` and the native developer test are **byte-identical** to the branch |
+
+```
+$ uv run --env-file /tmp/opencode/w2-ci.env --no-sync … pytest -q tests/acceptance/w2_native
+...............                                                          [100%]
+15 passed, 15 warnings in 17.75s
+
+$ … pytest -q tests/acceptance/w2_native -k "migration_chain or stored_covered_month"
+2 passed, 13 deselected, 2 warnings in 5.76s
+
+$ uv run --no-sync … python manage.py makemigrations --check --dry-run
+No changes detected
+```
+
+**PASS — 15 passed, 0 skipped; criterion 10 two passed; no drift** on the full
+combination (branch + 66 owner WIP files, same `0016 → 0017` schema).
+
+The full combined suite was **not** rerun: the lead is running it concurrently
+against a separate database, per instruction. Only the frozen W2 acceptance and
+the migration checks were executed here, sequentially, on my own database.
+
+## Digests at `53fac39` (and in the combination)
+
+```
+tests/acceptance/w2_native/test_native_issuance.py
+  09403125cc72235661078de287c8194fc064c302fd171f637f3dcf779c1d914e  == ACCEPTANCE.md:36
+ACCEPTANCE.md
+  9a8bcb7c9848d8ae02232f887fa5dcaf6afc15657faa477052d1bcf5eea25380
+tests/acceptance/w2_example/conftest.py
+  4722558e6bf48f9011b182b034429e48645fb3bc1803f78e0bcde2abcbb21428  (unchanged since round 1)
+tests/acceptance/w2_example/test_example_invoice.py
+  9c857f2228990fb358c69f72c3ed5b1411e926685a123b5c2f94be38fd785401  (unchanged since round 1)
+tests/acceptance/w2_example/README.md
+  ea35ce35a9f021f65c942f1d915a15916c67858fd415f7e2544e7fe75e349599
+git diff HEAD -- tests/acceptance ACCEPTANCE.md BRIEF.md → (empty)
+```
+
+Every acceptance input is byte-identical between the branch and the assembled
+combination. `w2_example` inputs are unchanged from the first round. The
+`w2_native` test file and `ACCEPTANCE.md` changed **only** through the lead's
+re-freeze commit `e791bf8` (contract extended with strict mode and criterion
+10); the current file matches the digest frozen in the current `ACCEPTANCE.md`,
+and neither I nor any run in this round modified them.
+
+## Findings
+
+| ID | Status at `53fac39` | Evidence |
+| --- | --- | --- |
+| BUG-1 date-typed `covered_month` discarded | **Closed, holds through integration.** Repaired normalisation still governs the integrated schema; criterion 10's `stored_covered_month` test passes on the branch **and** in the full combination. | `2 passed` criterion 10 in both trees. |
+| DOC-1 / DOC-2 | **Closed** (previous round). | unchanged. |
+| GAP-1 stored coverage vs due month untested | **Closed.** Now covered by a frozen acceptance test as well, not only a developer test. | `test_stored_covered_month_and_amount_survive_different_due_month`. |
+| OBS-1 evidence immutability conventional, not enforced | **Open, unchanged (review item).** | no ORM guard / DB constraint. |
+| OBS-2 silent `{}` instead of a loud failure | **Open, unchanged by design.** | `native_issuance.py` return path. |
+| Integration-specific | **No new defect found.** `0016` reaches the branch unmodified, `0017` follows it directly, no duplicate `covered_month` field, no migration drift in either tree, and the combined WIP does not alter native code or frozen inputs. | tables above. |
+
+Not performed in this round, by instruction or out of scope: full combined suite
+(lead-owned), primary-checkout edits, provider/network calls, merge, cherry-pick,
+push to `dev`, deployment, manual revision-3 visual comparison. Product,
+migration and acceptance-input files were not modified; only this report is
+appended.
