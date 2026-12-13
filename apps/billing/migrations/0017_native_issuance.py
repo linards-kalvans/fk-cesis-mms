@@ -8,16 +8,15 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
     """Native invoice evidence (W2).
 
-    Standalone lineage: depends on ``0015`` because the primary checkout has an
-    uncommitted ``0016_billinginvoice_covered_month``. When this slice is
-    combined with that WIP, change the dependency below to ``0016`` and rerun
-    the combined migration and acceptance checks; do not re-add the
-    ``covered_month`` field here. The evidence model reads that field when it
-    exists and otherwise derives the covered month from the invoice due date.
+    Directly follows the covered-month migration (``0016``). The evidence
+    service reads each stored installment's ``covered_month`` snapshot when
+    present and falls back to the due month only for legacy/NULL rows; that
+    field belongs to ``0016`` and is not re-added here. ``0016`` is an app
+    schema/backfill change, not an Invoice Ninja data migration.
     """
 
     dependencies = [
-        ("billing", "0015_billingrecord_scheduled_installment_count"),
+        ("billing", "0016_billinginvoice_covered_month"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 

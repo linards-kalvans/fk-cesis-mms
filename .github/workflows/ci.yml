@@ -77,6 +77,28 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
+      # Portable W2 selector (ACCEPTANCE.md): the browser acceptance needs an
+      # exact chrome-headless-shell executable and strict mode, while the test
+      # commands below stay unchanged. The browser is pinned and installed
+      # under a deterministic RUNNER_TEMP path.
+      - name: Install W2 Chrome Headless Shell
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+        run: |
+          set -euo pipefail
+          npx --yes playwright@1.65.1 install --with-deps chromium-headless-shell
+          shell_path="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
+          if [ -z "$shell_path" ]; then
+            echo "chrome-headless-shell not found under $PLAYWRIGHT_BROWSERS_PATH" >&2
+            exit 1
+          fi
+          chmod +x "$shell_path"
+          {
+            echo "W2_CHROME_HEADLESS_SHELL=$shell_path"
+            echo "W2_STRICT_ACCEPTANCE=1"
+            echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"
+          } >> "$GITHUB_ENV"
+
       - name: Run tests
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then

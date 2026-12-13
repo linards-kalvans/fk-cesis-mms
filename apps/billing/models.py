@@ -207,6 +207,13 @@ class BillingInvoice(TimeStampedModel):
     sequence = models.PositiveSmallIntegerField()
     due_date = models.DateField()
     amount = models.DecimalField(max_digits=8, decimal_places=2)
+    # The calendar month this installment pays for, snapshotted (first day of
+    # that month) when the row is materialised. Past-due catch-up moves
+    # ``due_date`` forward, so the due date can no longer say what the money is
+    # for; the parent-facing invoice note reads this snapshot instead. NULL
+    # only for rows that predate the column — the migration backfills them from
+    # their original due date, which was the pre-catch-up definition.
+    covered_month = models.DateField(null=True, blank=True)
 
     external_invoice_id = models.CharField(max_length=64, blank=True, default="")
     external_status = models.CharField(max_length=16, blank=True, default="")
@@ -245,6 +252,22 @@ class BillingInvoice(TimeStampedModel):
 
     def __str__(self):
         return f"{self.billing_record_id} #{self.sequence} — {self.amount}"
+
+    @property
+    def is_due_date_rolled(self) -> bool:
+        """True when past-due catch-up moved this installment's due date out of
+        the month it covers, so the due date alone no longer says what the
+        money is for. False for drafts that were never re-dated and for legacy
+        rows without a snapshot."""
+        covered = self.covered_month
+        if covered is None:
+            return False
+        covered_year: int = covered.year
+        covered_month: int = covered.month
+        return (self.due_date.year, self.due_date.month) != (
+            covered_year,
+            covered_month,
+        )
 
 
 class BillingAdjustment(TimeStampedModel):

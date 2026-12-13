@@ -95,17 +95,25 @@ Optional blank fixture IDs still render nothing.
 
 ## Migration lineage
 
-`apps/billing/migrations/0017_native_issuance.py` creates
-`NativeInvoiceSequence` and `NativeInvoiceDocument` and depends on `0015`,
-because the primary checkout holds an uncommitted
-`0016_billinginvoice_covered_month`. When combining with that WIP, change the
-dependency to the existing `0016` and rerun the combined migration and
-acceptance checks. Do not re-add `BillingInvoice.covered_month` here;
-`_materialized_obligations` reads it when present and otherwise falls back to
-the invoice due month. No primary-checkout or `dev` change was made.
+The owner-approved schema-only patch (`covered-month.patch`, SHA-256
+`5b131e11e98ffc334d34232efc01da7243dcf8a42c4c9d1565856c2e5bf2d071`) is applied
+verbatim: `apps/billing/migrations/0016_billinginvoice_covered_month.py` adds a
+nullable `covered_month` DateField and backfills every pre-existing installment
+from its original due month, preserving stored amounts and the owner's
+migration semantics. It is an app schema/backfill change, not an Invoice Ninja
+data migration.
+
+`apps/billing/migrations/0017_native_issuance.py` now depends directly on
+`0016` and creates `NativeInvoiceSequence` and `NativeInvoiceDocument`. Do not
+re-add `BillingInvoice.covered_month`; `_materialized_obligations` reads the
+stored DateField (normalized to `YYYY-MM`) and falls back to the due month only
+for legacy/NULL rows.
 
 `apps/core/migrations/0014_native_invoice_audit_events.py` adds the
 `native_invoice_issued` / `native_invoice_downloaded` audit actions.
+
+All other primary WIP remains outside these commits; no primary checkout or
+`dev` change was made.
 
 ## Files touched
 
@@ -119,6 +127,8 @@ Product code:
   `billing:native-confirm`, `billing:native-download`.
 - `apps/billing/models.py` — `NativeInvoiceSequence`, `NativeInvoiceDocument`
   (immutable evidence, in-row PDF bytes, `issue_native_invoice` permission).
+- `apps/billing/migrations/0016_billinginvoice_covered_month.py` — the
+  owner's schema/backfill patch, applied verbatim.
 - `apps/billing/migrations/0017_native_issuance.py`.
 - `apps/billing/admin.py` — permission-gated read-only native installment
   panel on the billing record (no generic evidence admin registration).
@@ -129,6 +139,9 @@ Product code:
 - `templates/billing/native_invoice.html` — native PDF layout (sample
   structure, explicit test/non-issued marking, optional child ID).
 - `templates/billing/native_preview.html` — staff preview + confirmation form.
+- `.github/workflows/ci.yml` — dedicated pinned Playwright Chrome Headless
+  Shell step (deterministic `RUNNER_TEMP` path, exported
+  `W2_CHROME_HEADLESS_SHELL` / `W2_STRICT_ACCEPTANCE`); test commands unchanged.
 
 Tests:
 
@@ -137,12 +150,13 @@ Tests:
   regressions).
 
 `ACCEPTANCE.md` and `tests/acceptance/` were not modified by this
-implementation (frozen inputs). The current accepted digests are
-`c0d3f68236b04077aa0cc1d38f2135b3d2049f2222b4d6a43a7e24ed5f7d87ce` for
+implementation (frozen inputs). Integration acceptance is frozen at commit
+`e791bf8` by the acceptance owner; current digests are
+`09403125cc72235661078de287c8194fc064c302fd171f637f3dcf779c1d914e` for
 `tests/acceptance/w2_native/test_native_issuance.py` and
-`d9697283a05d78cbc2c592817dd05942a75694e09e4c345027c3420ee93ad79e` for
-`ACCEPTANCE.md`; `02ab191` is the acceptance owner's lint-only commit, not an
-implementation change. `TEST-REPORT.md` was left untouched.
+`9a8bcb7c9848d8ae02232f887fa5dcaf6afc15657faa477052d1bcf5eea25380` for
+`ACCEPTANCE.md` (the earlier `02ab191` lint-only commit is historical).
+`TEST-REPORT.md` was left untouched.
 
 ## Commands and results (PostgreSQL 18, inherited `DATABASE_URL`)
 
@@ -168,6 +182,26 @@ Post-repair focused run of both native suites (PostgreSQL 18):
 
 ```
 # 62 passed (49 developer + 13 acceptance, incl. parallel confirmation)
+```
+
+Strict integration acceptance (PostgreSQL 18, pinned local Chrome Headless
+Shell, `W2_STRICT_ACCEPTANCE=1`, zero skips):
+
+```
+W2_STRICT_ACCEPTANCE=1 TIME_ZONE=Europe/Riga PYTHONDONTWRITEBYTECODE=1 \
+UV_PROJECT_ENVIRONMENT=/data/applications/home/linards/projects/fk-cesis-mms/.venv \
+uv run --no-sync pytest -q tests/acceptance/w2_native
+# 15 passed (includes migration_chain_and_legacy_backfill and
+# stored_covered_month_and_amount_survive_different_due_month)
+```
+
+Billing domain on the integrated schema:
+
+```
+TIME_ZONE=Europe/Riga PYTHONDONTWRITEBYTECODE=1 \
+UV_PROJECT_ENVIRONMENT=/data/applications/home/linards/projects/fk-cesis-mms/.venv \
+uv run --no-sync pytest -q tests/billing
+# 420 passed
 ```
 
 Approved sample contract (unchanged):
@@ -214,5 +248,9 @@ UV_PROJECT_ENVIRONMENT=/data/applications/home/linards/projects/fk-cesis-mms/.ve
   only the PostgreSQL-only acceptance test failed on SQLite as designed). It was
   not re-run after the review fixes; the focused native, billing, core and
   sample suites above were.
-- No external calls, live issuance, delivery, deployment, merge, push or primary
-  checkout change was performed.
+- Integration applied only the owner's schema/backfill patch and linked
+  `0017` to `0016`; all other primary WIP was left untouched. CI keeps its
+  existing test commands and coverage; the new step only installs the pinned
+  browser and exports the W2 selector/strict env.
+- No broad test run, billing-provider egress, live issuance, delivery,
+  deployment, merge, push or primary checkout change was performed.
