@@ -23,6 +23,17 @@
       <p>Nav izrakstītu native rēķinu.</p>
     {% endfor %}
   </div>
+  {% elif native_recovery_documents %}
+  <div class="module" style="margin-bottom:1rem">
+    <h2>Piegādes vēsture</h2>
+    <p class="help">
+      Vietējs un sintētisks testsūtījums ar jau noturīgu piegādes mēģinājumu.
+      Šeit ir tikai izrakstīto TEST rēķinu piegādes vēsture.
+    </p>
+    {% for document in native_recovery_documents %}
+      <p><a href="{% url 'billing:native-delivery' document.pk %}">{{ document.number_display }} — {{ document.covered_month }} ({{ document.delivery_attempt.status }})</a></p>
+    {% endfor %}
+  </div>
   {% endif %}
   {{ block.super }}
 {% endblock %}

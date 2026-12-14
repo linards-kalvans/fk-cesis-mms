@@ -192,6 +192,21 @@ class BillingRecordAdmin(admin.ModelAdmin):
             "member", "member__guardian", "agreement"
         )
 
+    def get_fields(self, request, obj=None):
+        """Omit the native issuance block for viewers without the capability.
+
+        A view-only admin user receives every fieldset field as read-only, so
+        the field must be absent from the fieldset itself — not merely from
+        ``readonly_fields`` — otherwise a non-issuer (including a recovery-only
+        staff member) would still be shown issuance preview/download links.
+        """
+        from apps.billing.native_issuance import user_can_issue
+
+        fields = list(super().get_fields(request, obj))
+        if not user_can_issue(request.user):
+            fields = [field for field in fields if field != "native_issuance"]
+        return fields
+
     def get_readonly_fields(self, request, obj=None):
         """Show the native issuance shortcuts only to authorized staff.
 
@@ -212,7 +227,10 @@ class BillingRecordAdmin(admin.ModelAdmin):
 
         The link needs both the local test-delivery gate and the distinct
         active-staff delivery capability; the issuance PDF links and every other
-        staff permission path stay exactly as they were.
+        staff permission path stay exactly as they were. A recovery-only viewer
+        (who may not send or download) additionally gets the durable delivery
+        history of issued TEST documents that already have an attempt — never
+        the initial-send block and never non-TEST documents.
         """
         from apps.billing import native_delivery
 
@@ -221,7 +239,44 @@ class BillingRecordAdmin(admin.ModelAdmin):
             native_delivery.delivery_enabled()
             and native_delivery.user_can_deliver(request.user)
         )
+        extra_context["native_recovery_documents"] = self._native_recovery_documents(
+            request, object_id
+        )
         return super().change_view(request, object_id, form_url, extra_context)
+
+    def _native_recovery_documents(self, request, object_id):
+        """Issued TEST documents with an attempt, for a recovery-only viewer.
+
+        Only reached from the (permission-checked) billing-record change page;
+        the viewer must still hold the recovery capability, lack the delivery
+        capability and the local gate must be on.
+        """
+        from apps.billing import native_delivery
+        from apps.billing.models import NativeInvoiceDocument
+
+        if not (
+            native_delivery.delivery_enabled()
+            and native_delivery.user_can_recover(request.user)
+            and not native_delivery.user_can_deliver(request.user)
+            and self.has_view_or_change_permission(request)
+        ):
+            return []
+        try:
+            record_id = int(object_id)
+        except (TypeError, ValueError):
+            return []
+        documents = (
+            NativeInvoiceDocument.objects.filter(
+                billing_record_id=record_id, delivery_attempt__isnull=False
+            )
+            .select_related("delivery_attempt")
+            .order_by("-covered_month")
+        )
+        return [
+            document
+            for document in documents
+            if native_delivery.is_test_document(document)
+        ]
 
     def save_model(self, request, obj, form, change):
         # Capture the persisted original BEFORE super() so we can audit

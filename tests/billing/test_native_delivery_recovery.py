@@ -1045,3 +1045,217 @@ def test_recovery_only_viewer_gets_a_redacted_recipient(
     assert "synthetic@example.invalid" not in after.content.decode()
     attempt.refresh_from_db()
     assert attempt.status == NativeInvoiceDeliveryAttempt.Status.CLOSED
+
+
+# ---------------------------------------------------------------------------
+# Recovery-only discovery: Hub billing page and Django billing-record admin
+# ---------------------------------------------------------------------------
+
+
+def _hub_application(record):
+    from apps.agreements.models import Agreement
+    from apps.registrations.models import RegistrationApplication
+
+    application = RegistrationApplication.objects.create(
+        approved_member=record.member
+    )
+    Agreement.objects.create(
+        member=record.member,
+        generated_at=timezone.now(),
+        billing_plan=record.plan,
+        first_billing_month="2026-01",
+    )
+    return application
+
+
+def _permission_user(username, *codenames):
+    user = get_user_model().objects.create_user(username=username, is_staff=True)
+    for codename in codenames:
+        user.user_permissions.add(Permission.objects.get(codename=codename))
+    user = get_user_model().objects.get(pk=user.pk)
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(user)
+    return user, client
+
+
+def _issue_document(record, *, month, number, series="TEST-W2", attempt_status=None):
+    document = make_document(record, month=month, number=number, series=series)
+    attempt = None
+    if attempt_status is not None:
+        attempt = NativeInvoiceDeliveryAttempt.objects.create(
+            document=document,
+            status=attempt_status,
+            outcome_code="sink_verified_rejection"
+            if attempt_status == "rejected"
+            else "",
+        )
+    return document, attempt
+
+
+def test_recovery_only_hub_discovery_is_narrow_and_gated(
+    scenario, staff_client, settings
+):
+    from django.urls import reverse
+
+    application = _hub_application(scenario)
+    with_attempt, _ = _issue_document(
+        scenario,
+        month="2026-05",
+        number=1,
+        attempt_status=NativeInvoiceDeliveryAttempt.Status.REJECTED,
+    )
+    without_attempt, _ = _issue_document(scenario, month="2026-06", number=2)
+    live_with_attempt, _ = _issue_document(
+        scenario,
+        month="2026-08",
+        number=3,
+        series="LIVE",
+        attempt_status=NativeInvoiceDeliveryAttempt.Status.REJECTED,
+    )
+    hub_billing = reverse("admin_hub:billing", args=[application.pk])
+
+    def hub_url(name, document):
+        return reverse("admin_hub:native-" + name, args=[application.pk, document.pk])
+
+    _user, client = _permission_user(
+        "hub-recovery-only", "recover_native_invoice_delivery"
+    )
+    content = client.get(hub_billing).content.decode()
+    assert "Piegādes vēsture" in content
+    assert hub_url("delivery", with_attempt) in content
+    assert hub_url("delivery", without_attempt) not in content
+    assert hub_url("delivery", live_with_attempt) not in content
+    # No issuance preview, no PDF download, no initial-send link anywhere.
+    assert hub_url("preview", scenario) not in content
+    assert "Priekšskatīt rēķinu" not in content
+    assert "native-download" not in content and "Lejupielādēt PDF" not in content
+    assert "Piegādāt testa rēķinu" not in content
+
+    # The linked history page is reachable and shows the attempt state.
+    history = client.get(hub_url("delivery", with_attempt))
+    assert history.status_code == 200
+    assert "rejected" in history.content.decode().lower()
+    assert "synthetic@example.invalid" not in history.content.decode()
+    # A staff member with no recovery capability sees none of it.
+    _none, plain = _permission_user("hub-no-recovery")
+    plain_content = plain.get(hub_billing).content.decode()
+    assert "Piegādes vēsture" not in plain_content
+    assert hub_url("delivery", with_attempt) not in plain_content
+
+    # With the local gate off the recovery history disappears entirely.
+    settings.NATIVE_INVOICE_TEST_DELIVERY_ENABLED = False
+    gated = client.get(hub_billing).content.decode()
+    assert hub_url("delivery", with_attempt) not in gated
+    assert "Piegādes vēsture" not in gated
+
+    # The issuance-capable surface is unchanged: it still sees the full panel.
+    settings.NATIVE_INVOICE_TEST_DELIVERY_ENABLED = True
+    _issue_user, issuer_client = _permission_user(
+        "hub-issuer",
+        "issue_native_invoice",
+        "recover_native_invoice_delivery",
+    )
+    issuer_content = issuer_client.get(hub_billing).content.decode()
+    assert hub_url("preview", scenario) in issuer_content
+    assert hub_url("delivery", with_attempt) in issuer_content
+    assert hub_url("delivery", without_attempt) in issuer_content
+    assert hub_url("download", with_attempt) in issuer_content
+
+
+def test_recovery_only_django_admin_billing_record_discovery(
+    scenario, settings
+):
+    from django.urls import reverse
+
+    document_with_attempt, _ = _issue_document(
+        scenario,
+        month="2026-05",
+        number=1,
+        attempt_status=NativeInvoiceDeliveryAttempt.Status.FAILED,
+    )
+    document_without_attempt, _ = _issue_document(scenario, month="2026-06", number=2)
+    live_with_attempt, _ = _issue_document(
+        scenario,
+        month="2026-08",
+        number=3,
+        series="LIVE",
+        attempt_status=NativeInvoiceDeliveryAttempt.Status.FAILED,
+    )
+    change_url = reverse("admin:billing_billingrecord_change", args=[scenario.pk])
+
+    def delivery_url(document):
+        return reverse("billing:native-delivery", args=[document.pk])
+
+    _user, client = _permission_user(
+        "admin-recovery-only",
+        "view_billingrecord",
+        "recover_native_invoice_delivery",
+    )
+    page = client.get(change_url)
+    assert page.status_code == 200
+    content = page.content.decode()
+    assert delivery_url(document_with_attempt) in content
+    assert delivery_url(document_without_attempt) not in content
+    assert delivery_url(live_with_attempt) not in content
+    # No issuance/PDF links are widened for a recovery-only viewer.
+    assert reverse("billing:native-download", args=[document_with_attempt.pk]) not in content
+    assert reverse("billing:native-preview", args=[scenario.pk]) not in content
+
+    # The recovery-only viewer can open the linked history page.
+    history = client.get(delivery_url(document_with_attempt))
+    assert history.status_code == 200
+    assert "failed" in history.content.decode().lower()
+
+    # Gate off: the recovery block disappears.
+    settings.NATIVE_INVOICE_TEST_DELIVERY_ENABLED = False
+    gated = client.get(change_url).content.decode()
+    assert delivery_url(document_with_attempt) not in gated
+
+    # Without the billing-record view permission the admin page stays closed.
+    settings.NATIVE_INVOICE_TEST_DELIVERY_ENABLED = True
+    _denied_user, denied = _permission_user(
+        "admin-recovery-no-view", "recover_native_invoice_delivery"
+    )
+    assert denied.get(change_url).status_code == 403
+
+
+def test_attempt_from_another_invoice_is_refused(scenario, staff_client, staff):
+    document = make_document(scenario, month="2026-05", number=1)
+    other_document = make_document(scenario, month="2026-06", number=2)
+    other_attempt = NativeInvoiceDeliveryAttempt.objects.create(
+        document=other_document,
+        status=NativeInvoiceDeliveryAttempt.Status.REJECTED,
+        outcome_code="sink_verified_rejection",
+        requested_by=staff,
+    )
+    other_events_before = list(other_attempt.events.values_list("pk", flat=True))
+    _, token = page_inputs(staff_client, document)
+    for action in ("retry", "close"):
+        with patch("apps.billing.native_delivery.send_test_message") as sink:
+            response = staff_client.post(
+                delivery_url(document),
+                {
+                    "csrfmiddlewaretoken": token,
+                    "action": action,
+                    "attempt_id": str(other_attempt.pk),
+                },
+            )
+            sink.assert_not_called()
+        assert response.status_code == 409
+    other_attempt.refresh_from_db()
+    assert other_attempt.status == NativeInvoiceDeliveryAttempt.Status.REJECTED
+    assert list(other_attempt.events.values_list("pk", flat=True)) == other_events_before
+    assert not NativeInvoiceDeliveryAttempt.objects.filter(document=document).exists()
+
+    with patch("apps.billing.native_delivery.send_test_message") as sink:
+        with pytest.raises(native_delivery.DeliveryRejected) as exc:
+            native_delivery.retry_attempt(
+                document.pk, attempt_id=other_attempt.pk, actor=staff
+            )
+        sink.assert_not_called()
+    assert exc.value.code == "unknown_attempt"
+    with pytest.raises(native_delivery.DeliveryRejected) as close_exc:
+        native_delivery.close_attempt(
+            document.pk, attempt_id=other_attempt.pk, actor=staff
+        )
+    assert close_exc.value.code == "unknown_attempt"

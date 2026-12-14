@@ -207,6 +207,57 @@
         </section>
       {% endif %}
 
+      {% if native_recovery_panel and not native_panel %}
+        {% comment %}
+        Narrow discovery for recovery-only staff: delivery history of issued
+        TEST documents that already have an attempt, while the test-delivery
+        gate is on. No issuance preview, no initial send and no PDF link.
+        {% endcomment %}
+        <section class="card">
+          <div class="card__head">
+            <span class="card__step">6</span>
+            <h2 class="anton">Piegādes vēsture</h2>
+          </div>
+          <div class="card__body">
+            <div class="callout" style="margin-bottom:14px">
+              <span class="callout__icon">i</span>
+              <span>
+                Vietējie, sintētiskie testa rēķini ar jau noturīgu piegādes
+                mēģinājumu. Piegādes vēsture un iznākuma atzīmes ir redzamas bez
+                izrakstīšanas un sūtīšanas tiesībām.
+              </span>
+            </div>
+            <div class="tablewrap">
+              <table class="grid">
+                <thead>
+                  <tr>
+                    <th>Numurs</th><th>Mēnesis</th><th class="num">Summa</th>
+                    <th>Piegāde</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for row in native_recovery_documents %}
+                    <tr>
+                      <td class="strong">{{ row.document.number_display }}</td>
+                      <td>{{ row.document.covered_month }}</td>
+                      <td class="num">{{ row.document.amount }} €</td>
+                      <td>
+                        {% if row.attempt %}
+                          <span class="badge badge--sm badge--neutral" data-delivery-status="{{ row.attempt.status }}">
+                            {{ row.attempt.get_status_display }} ({{ row.attempt.status }})
+                          </span>
+                        {% endif %}
+                        <a href="{{ row.delivery_url }}">Piegādes vēsture</a>
+                      </td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      {% endif %}
+
       <section class="card {% if not record %}card--locked{% endif %}">
         <div class="card__head {% if not record %}card__head--locked{% endif %}">
           <span class="card__step">7</span>

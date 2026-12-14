@@ -60,6 +60,46 @@ def pending_months(
     return months
 
 
+def _recovery_history(request, application, record: BillingRecord | None) -> dict:
+    """Narrow delivery-history discovery for recovery-only staff.
+
+    A recovery-only viewer cannot issue, send or download anything; they may
+    only reach the durable delivery history of an issued **TEST** document that
+    already has a delivery attempt, and only while the local test-delivery gate
+    is enabled. Non-TEST documents and documents without an attempt are never
+    listed here, and no issuance/preview/PDF link is produced.
+    """
+    from django.urls import reverse
+
+    from apps.billing.models import NativeInvoiceDocument
+
+    if (
+        record is None
+        or not native_delivery.delivery_enabled()
+        or not native_delivery.user_can_recover(request.user)
+    ):
+        return {"native_recovery_panel": False, "native_recovery_documents": []}
+    documents = (
+        NativeInvoiceDocument.objects.filter(
+            billing_record=record, delivery_attempt__isnull=False
+        )
+        .select_related("delivery_attempt")
+        .order_by("-covered_month")
+    )
+    rows = [
+        {
+            "document": document,
+            "delivery_url": reverse(
+                "admin_hub:native-delivery", args=[application.pk, document.pk]
+            ),
+            "attempt": getattr(document, "delivery_attempt", None),
+        }
+        for document in documents
+        if native_delivery.is_test_document(document)
+    ]
+    return {"native_recovery_panel": bool(rows), "native_recovery_documents": rows}
+
+
 def native_panel(request, application, record: BillingRecord | None) -> dict:
     """Context for the billing page's native block (empty when not available)."""
     from django.urls import reverse
@@ -68,9 +108,17 @@ def native_panel(request, application, record: BillingRecord | None) -> dict:
 
     series = native_issuance.configured_series()
     if not series:
-        return {"native_panel": False, "native_series_enabled": False}
+        return {
+            "native_panel": False,
+            "native_series_enabled": False,
+            **_recovery_history(request, application, record),
+        }
     if record is None or not native_issuance.user_can_issue(request.user):
-        return {"native_panel": False, "native_series_enabled": True}
+        return {
+            "native_panel": False,
+            "native_series_enabled": True,
+            **_recovery_history(request, application, record),
+        }
 
     can_deliver = native_delivery.delivery_enabled() and (
         native_delivery.user_can_deliver(request.user)
@@ -110,4 +158,8 @@ def native_panel(request, application, record: BillingRecord | None) -> dict:
             record, issued_months={row["document"].covered_month for row in rows}
         ),
         "native_documents": rows,
+        # The full panel already lists every issued document, so the narrow
+        # recovery card is not rendered a second time.
+        "native_recovery_panel": False,
+        "native_recovery_documents": [],
     }

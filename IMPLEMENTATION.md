@@ -117,6 +117,70 @@ state, invoice numbering, production access, deployment or activation is include
    Status entry updated; this `IMPLEMENTATION.md` rewritten (the previous D2
    batch report remains in Git history).
 
+## Follow-up (candidate delta after independent review)
+
+The independent review approved the candidate and found a normal-path usability
+gap: recovery-only staff (the `billing.recover_native_invoice_delivery`
+capability without delivery/issuance) had no discoverable path to an issued
+TEST invoice's delivery history.
+
+- **Hub billing page** (`apps/admin_hub/native.py`, `templates/admin_hub/billing.html`):
+  when the viewer has the recovery capability and the local delivery gate is
+  on, a narrow "Piegādes vēsture" card lists only issued **TEST** documents that
+  already have a delivery attempt, each linking to the existing application-
+  scoped delivery history page. It shows no issuance preview form, no PDF
+  download link, no initial-send button and never non-TEST documents or
+  documents without an attempt. Issue-capable viewers keep the unchanged full
+  panel (and do not get a duplicate card). With the gate off the card is
+  absent; a staff member without the recovery capability sees nothing.
+- **Django billing-record admin page** (`apps/billing/admin.py`,
+  `templates/admin/billing/billingrecord/change_form.html`): a recovery-only
+  viewer who can view that admin page (Django admin permission check) gets the
+  same narrow TEST-with-attempt delivery-history list (`billing:native-delivery`
+  links). `BillingRecordAdmin.get_fields` now omits the `native_issuance`
+  fieldset field for non-issuers — view-only admin users receive every fieldset
+  field as read-only, so filtering the fieldset (not just `readonly_fields`) is
+  what keeps issuance preview/download links from rendering for a
+  recovery-only or other non-issuing viewer. No new permission is granted to
+  anyone; every service/view check is unchanged.
+- **Focused regression tests added** in
+  `tests/billing/test_native_delivery_recovery.py` (now 32 tests):
+  recovery-only Hub discovery is narrow/gated/does not widen issuance or PDF
+  download and leaves the issuer panel unchanged; recovery-only Django admin
+  discovery is narrow/gated and the admin page stays 403 without the
+  billing-record view permission; a retry/close posted with an attempt ID that
+  belongs to another invoice is refused (`unknown_attempt`, 409) at the view and
+  service with no sink call and no change to the other invoice's attempt.
+
+### Candidate-delta evidence (2026-12-14 follow-up, disposable PostgreSQL 18.6)
+
+Same disposable setup (`127.0.0.1:32791/w2_recovery`, `W2_STRICT_ACCEPTANCE=1`,
+pinned Chromium 1254). Zero failures/skips.
+
+```text
+$ uv run --no-sync pytest -q tests/billing/test_native_delivery_recovery.py
+32 passed, 22 warnings in 20.63s
+
+$ uv run --no-sync pytest -q tests/billing/test_native_delivery_recovery.py tests/billing/test_native_delivery.py tests/billing/test_native_issuance.py tests/admin_hub/test_hub_native.py tests/billing/test_billing_admin.py tests/acceptance/w2_recovery
+165 passed, 106 warnings in 84.69s
+
+$ uv run --no-sync pytest -q tests/acceptance/w2_native tests/acceptance/w2_delivery tests/acceptance/w2_hub tests/acceptance/w2_portal_polish tests/acceptance/w2_batch
+39 passed, 36 warnings in 48.27s
+
+$ uv run --no-sync ruff check .
+All checks passed!
+
+$ uv run --no-sync python manage.py makemigrations --check --dry-run
+No changes detected
+
+$ uv run --no-sync mypy .
+Only the two pre-existing tests/admin_hub/test_hub_native.py:65,69 reverse() errors (baseline); no new errors.
+```
+
+Frozen acceptance (`ACCEPTANCE.md`, `tests/acceptance/**`) is unchanged. The
+full project suite was not run in this follow-up; independent testing and final
+acceptance run separately.
+
 ## Files touched
 
 - `apps/billing/models.py`
@@ -125,9 +189,11 @@ state, invoice numbering, production access, deployment or activation is include
 - `apps/billing/migrations/0019_alter_nativeinvoicedocument_options_and_more.py` (new)
 - `apps/admin_hub/native.py`
 - `apps/admin_hub/native_views.py`
+- `apps/billing/admin.py`
 - `templates/admin_hub/native_delivery.html`
 - `templates/admin_hub/billing.html`
 - `templates/billing/native_delivery.html`
+- `templates/admin/billing/billingrecord/change_form.html`
 - `tests/billing/test_native_delivery_recovery.py` (new)
 - `docs/w2-native-billing-delivery-plan.md`
 - `AGENTS.md`
