@@ -470,6 +470,7 @@ def test_fin02_b_selective_termination(hub, settings, issued_march):
             verified_zero(doc, actor())
             original = snapshot(doc)
     with frozen("2027-03-05T12:00:00"):
+        client.force_login(actor())
         # B2 issuance predates the recorded termination.
         record_termination(record)
         record.plan.annual_amount = Decimal("120.00")
@@ -508,19 +509,26 @@ def test_fin02_b_selective_termination(hub, settings, issued_march):
 
 def test_termination_rejects_stale_selection(hub, settings):
     app, record, client, _ = hub
-    rows = schedule_fixture(hub, settings, "2027-02", "7,12")
-    record_termination(record)
-    endpoint = termination_url(app, record)
-    page = post_preview(client, endpoint, {"installment": rows[1].pk, "reason": "test"})
-    form = Form()
-    form.feed(page.content.decode())
-    assert form.inputs.get("preview_token")
-    form.inputs["intent"] = "confirm"
-    rows[1].amount = Decimal("29.00")
-    rows[1].save()
-    denied(client.post(endpoint, form.inputs))
-    rows[1].refresh_from_db()
-    assert rows[1].cancelled_at is None
+    with frozen("2027-03-05T12:00:00"):
+        client.force_login(actor())
+        rows = schedule_fixture(hub, settings, "2027-02", "7,12")
+        record_termination(record)
+        endpoint = termination_url(app, record)
+        entry = client.get(endpoint)
+        assert entry.status_code == 200 and entry.wsgi_request.user.pk == actor().pk
+        page = post_preview(client, endpoint, {"installment": rows[1].pk, "reason": "test"})
+        assert page.status_code == 200 and page.wsgi_request.user.pk == actor().pk
+        form = Form()
+        form.feed(page.content.decode())
+        assert form.inputs.get("preview_token")
+        form.inputs["intent"] = "confirm"
+        rows[1].amount = Decimal("29.00")
+        rows[1].save()
+        response = client.post(endpoint, form.inputs)
+        assert response.wsgi_request.user.pk == actor().pk
+        assert response.status_code == 409
+        rows[1].refresh_from_db()
+        assert rows[1].cancelled_at is None
 
 
 @pytest.mark.parametrize("amount", ["0", "-1.00", "0.001", "100.01"])
@@ -559,20 +567,26 @@ def test_forged_cross_record_selection(hub, settings):
     from tests.support import make_guardian
 
     app, record, client, _ = hub
-    rows = schedule_fixture(hub, settings, "2027-02", "7,12")
-    record_termination(record)
-    guardian = make_guardian(full_name="Synthetic Other", email="other@example.invalid")
-    other = Member.objects.create(full_name="Other Child", guardian=guardian)
-    other_record = BillingRecord.objects.create(member=other, plan=record.plan, season=record.season,
-        base_amount=Decimal("30"), final_amount=Decimal("30"), discount_amount=Decimal("0"),
-        status="confirmed", payment_mode="installments")
-    foreign = BillingInvoice.objects.create(billing_record=other_record, sequence=1,
-        due_date=date(2027, 3, 20), amount=Decimal("30"))
-    denied(post_preview(client, termination_url(app, record),
-                        {"installment": foreign.pk, "reason": "test"}))
-    foreign.refresh_from_db()
-    assert foreign.cancelled_at is None
-    assert all(row.cancelled_at is None for row in rows)
+    with frozen("2027-03-05T12:00:00"):
+        client.force_login(actor())
+        rows = schedule_fixture(hub, settings, "2027-02", "7,12")
+        record_termination(record)
+        guardian = make_guardian(full_name="Synthetic Other", email="other@example.invalid")
+        other = Member.objects.create(full_name="Other Child", guardian=guardian)
+        other_record = BillingRecord.objects.create(member=other, plan=record.plan, season=record.season,
+            base_amount=Decimal("30"), final_amount=Decimal("30"), discount_amount=Decimal("0"),
+            status="confirmed", payment_mode="installments")
+        foreign = BillingInvoice.objects.create(billing_record=other_record, sequence=1,
+            due_date=date(2027, 3, 20), amount=Decimal("30"))
+        endpoint = termination_url(app, record)
+        entry = client.get(endpoint)
+        assert entry.status_code == 200 and entry.wsgi_request.user.pk == actor().pk
+        response = post_preview(client, endpoint, {"installment": foreign.pk, "reason": "test"})
+        assert response.wsgi_request.user.pk == actor().pk
+        assert response.status_code == 409
+        foreign.refresh_from_db()
+        assert foreign.cancelled_at is None
+        assert all(row.cancelled_at is None for row in rows)
 
 
 def test_void_allocated_denied_independent_of_race(issued):

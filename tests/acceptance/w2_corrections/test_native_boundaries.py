@@ -101,6 +101,7 @@ def test_derived_issued_march_full_credit_only(hub, settings):
         original = snapshot(doc)
         verified_zero(doc, actor())
     with frozen("2027-03-05T12:00:00"):
+        client.force_login(actor())
         record_termination(record)
         confirm_month(client, termination_url(app, record), ["2027-03"])
         doc.refresh_from_db()
@@ -117,6 +118,7 @@ def test_termination_selection_requires_current_ended_agreement(hub, settings, c
     from apps.agreements.models import Agreement
     app, record, client, _ = derived(hub, settings)
     with frozen("2027-03-05T12:00:00"):
+        client.force_login(actor())
         if case != "active":
             record_termination(record)
         if case == "before_effective":
@@ -134,7 +136,15 @@ def test_termination_selection_requires_current_ended_agreement(hub, settings, c
             old.is_current = False
             old.save()
             Agreement.objects.create(member=record.member, generated_at=old.generated_at, state="signed", is_current=True)
-        denied(post_preview(client, termination_url(app, record), {"covered_month": ["2027-03"], "reason": "test"}))
+        endpoint = termination_url(app, record)
+        entry = client.get(endpoint)
+        assert entry.status_code == 200 and entry.wsgi_request.user.pk == actor().pk
+        # April is after the future March effective month, isolating the
+        # reached-date check from the separate same-month exclusion.
+        selected_month = "2027-04" if case == "before_effective" else "2027-03"
+        response = post_preview(client, endpoint, {"covered_month": [selected_month], "reason": "test"})
+        assert response.wsgi_request.user.pk == actor().pk
+        assert response.status_code == 409
         assert not record.invoices.exists()
 
 
@@ -286,4 +296,26 @@ def test_derived_multiple_selected_months(hub, settings):
         confirm_month(client, termination_url(app, record), ["2027-03", "2027-04"])
         assert set(NativeInvoiceCorrection.objects.filter(billing_record=record, kind="cancel").values_list("covered_month", flat=True)) == {"2027-03", "2027-04"}
         assert installment_obligations(record) == {"2027-02": Decimal("30.00")}
+        assert not record.invoices.exists()
+
+
+def test_termination_confirm_rechecks_reached_effective_date(hub, settings):
+    app, record, client, _ = derived(hub, settings)
+    with frozen("2027-03-05T12:00:00"):
+        client.force_login(actor())
+        record_termination(record)
+        endpoint = termination_url(app, record)
+        entry = client.get(endpoint)
+        assert entry.status_code == 200 and entry.wsgi_request.user.pk == actor().pk
+        page = post_preview(client, endpoint, {"covered_month": ["2027-04"], "reason": "test"})
+        assert page.status_code == 200 and page.wsgi_request.user.pk == actor().pk
+        form = Form()
+        form.feed(page.content.decode())
+        assert form.inputs.get("preview_token")
+        form.inputs["intent"] = "confirm"
+        record.member.discontinued_effective_date = date(2027, 3, 10)
+        record.member.save(update_fields=["discontinued_effective_date"])
+        response = client.post(endpoint, form.inputs)
+        assert response.wsgi_request.user.pk == actor().pk
+        assert response.status_code == 409
         assert not record.invoices.exists()
