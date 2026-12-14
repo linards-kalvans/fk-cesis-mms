@@ -358,7 +358,11 @@ def create_discontinuation_adjustments(member, event, invoice_ids, reason: str):
     ``invoice_actions`` is a list of ``(invoice_pk, action)`` tuples describing
     pending external archive/cancel jobs the caller must enqueue.
     """
-    from apps.billing.models import BillingInvoice, PaymentStatus
+    from apps.billing.models import (
+        BillingInvoice,
+        NativeInvoiceDocument,
+        PaymentStatus,
+    )
 
     if not invoice_ids:
         return [], []
@@ -373,6 +377,16 @@ def create_discontinuation_adjustments(member, event, invoice_ids, reason: str):
 
     # Validate every selected invoice before any mutation.
     for invoice in selected:
+        from apps.billing.native_corrections import invoice_month
+
+        month = invoice_month(invoice)
+        if NativeInvoiceDocument.objects.filter(
+            billing_record_id=invoice.billing_record_id,
+            covered_month=month,
+        ).exists():
+            raise ValueError(
+                "selected invoice has an issued native document; use the native correction workflow"
+            )
         if invoice.payment_status in (PaymentStatus.PAID, PaymentStatus.PARTIAL):
             raise PaidInvoiceSelected(
                 f"Invoice {invoice.pk} is paid; refund manually in Invoice Ninja."
@@ -663,7 +677,11 @@ def materialize_installments(record):
 
     rows = [
         BillingInvoice.objects.create(
-            billing_record=record, sequence=i, due_date=due, amount=amount
+            billing_record=record,
+            sequence=i,
+            due_date=due,
+            covered_month=due.replace(day=1),
+            amount=amount,
         )
         for i, (due, amount) in enumerate(schedule, start=1)
     ]

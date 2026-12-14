@@ -257,6 +257,17 @@ NATIVE_INVOICE_TEST_DELIVERY_ENABLED = (
     in {"1", "true", "yes"}
 )
 
+# Native invoice corrections (W2 D4). Off by default: preview and every
+# mutation fail closed until explicitly enabled for local synthetic tests.
+NATIVE_INVOICE_TEST_CORRECTIONS_ENABLED = (
+    os.environ.get("NATIVE_INVOICE_TEST_CORRECTIONS_ENABLED", "false").lower()
+    in {"1", "true", "yes"}
+)
+# Process-owned synthetic payment-state fixture allowlist. Shape:
+# {str(document_id): {source_id: state}}. Never writable by HTTP and empty by
+# default; only test settings populate it.
+NATIVE_INVOICE_TEST_EVIDENCE_FIXTURES: dict[str, dict[str, str]] = {}
+
 # Localization / time zone. Datetimes are stored in UTC (USE_TZ); TIME_ZONE is
 # the project's local zone used for `timezone.localtime()` and admin rendering.
 # This also fixes the local hour interpreted by the nightly payment-sync schedule

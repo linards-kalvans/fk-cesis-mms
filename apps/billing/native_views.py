@@ -269,12 +269,26 @@ def download_response(request, document: NativeInvoiceDocument) -> HttpResponse:
     return _no_store(response)
 
 
+def _can_read_original(user) -> bool:
+    from apps.billing import native_corrections
+
+    return bool(
+        native_issuance.user_can_issue(user)
+        or native_corrections.user_can_correct(user)
+    )
+
+
 @require_GET
 def native_invoice_download(request, document_id: int) -> HttpResponse:
-    """Staff download of one issued document, resolved by its own id."""
-    gate = _gate(request)
-    if gate is not None:
-        return gate
+    """Staff download of one issued document, resolved by its own id.
+
+    The dedicated correction capability grants read-only access to the original
+    immutable facts/PDF without granting issuance or delivery.
+    """
+    if not request.user.is_authenticated:
+        return redirect_to_login(request.get_full_path(), reverse("admin:login"))
+    if not _can_read_original(request.user):
+        raise Http404("native invoice original")
     try:
         document = NativeInvoiceDocument.objects.get(pk=document_id)
     except NativeInvoiceDocument.DoesNotExist:
