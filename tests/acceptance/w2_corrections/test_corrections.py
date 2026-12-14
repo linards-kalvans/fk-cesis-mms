@@ -423,7 +423,19 @@ def schedule_fixture(hub, settings, start, skip):
 
 
 
-def record_termination(record):
+def seed_termination_evidence(record):
+    from django.conf import settings
+    from apps.billing.native_corrections import record_synthetic_termination_evidence
+
+    source_id = f"fixture:termination-{record.pk}"
+    settings.NATIVE_INVOICE_TEST_TERMINATION_FIXTURES = {str(record.pk): source_id}
+    evidence = record_synthetic_termination_evidence(record=record, actor=actor(), source_id=source_id)
+    assert evidence.record_id == record.pk
+    assert evidence.source_id == source_id and evidence.actor_id == actor().pk
+    return evidence
+
+
+def record_termination(record, *, synthetic_evidence=True):
     from datetime import date
     from django.utils import timezone
     from apps.agreements.models import Agreement, AgreementLifecycleEvent
@@ -440,6 +452,8 @@ def record_termination(record):
     member.save()
     AgreementLifecycleEvent.objects.create(agreement=agreement, event_type="discontinued",
         note="synthetic termination", effective_date=date(2027, 2, 28), actor_label="synthetic staff")
+    if synthetic_evidence:
+        seed_termination_evidence(record)
 
 def test_fin02_a_riga_skipped_months(hub, settings):
     from datetime import date

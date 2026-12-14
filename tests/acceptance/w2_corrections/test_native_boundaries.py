@@ -12,7 +12,7 @@ from django.urls import reverse
 
 from tests.acceptance.w2_corrections.test_corrections import (
     actor, correction_url, corrections, denied, post_preview, preview,
-    record_termination, snapshot, termination_url, verified_zero,
+    record_termination, seed_termination_evidence, snapshot, termination_url, verified_zero,
 )
 from tests.acceptance.w2_native.test_native_issuance import Form, frozen, issue
 
@@ -121,6 +121,8 @@ def test_termination_selection_requires_current_ended_agreement(hub, settings, c
         client.force_login(actor())
         if case != "active":
             record_termination(record)
+        else:
+            seed_termination_evidence(record)
         if case == "before_effective":
             record.member.discontinued_effective_date = date(2027, 3, 10)
             record.member.save()
@@ -266,7 +268,7 @@ def test_derived_fixture_baseline(hub, settings):
         assert doc.amount == Decimal("30.00") and bytes(doc.pdf_bytes) == pdf
         assert not record.invoices.exists()
     with frozen("2027-03-05T12:00:00"):
-        record_termination(record)
+        record_termination(record, synthetic_evidence=False)
         assert record.member.status == "discontinued"
         assert record.member.discontinued_effective_date == date(2027, 2, 28)
         assert record.agreement.lifecycle_events.filter(event_type="discontinued").exists()
