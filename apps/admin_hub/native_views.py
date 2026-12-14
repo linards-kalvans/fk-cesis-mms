@@ -162,8 +162,18 @@ def native_delivery(request, application_pk: int, document_pk: int) -> HttpRespo
         raise Http404("native invoice test delivery is disabled")
     if not delivery_service.user_can_use_delivery_surface(request.user):
         raise Http404("native invoice test delivery")
-    application, objects = _scope(application_pk)
-    document = _scoped_document(application, objects, document_pk)
+    if not delivery_service.user_can_deliver(request.user):
+        # A recovery-only caller gets the same fixed plain 404 for a missing
+        # or out-of-scope document (and for a missing application) as for the
+        # other out-of-scope history requests.
+        try:
+            application, objects = _scope(application_pk)
+            document = _scoped_document(application, objects, document_pk)
+        except Http404:
+            return native_views.recovery_scope_not_found()
+    else:
+        application, objects = _scope(application_pk)
+        document = _scoped_document(application, objects, document_pk)
     return native_views.delivery_response(
         request,
         document,

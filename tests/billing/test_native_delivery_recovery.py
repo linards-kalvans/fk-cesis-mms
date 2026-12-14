@@ -1262,9 +1262,15 @@ def test_attempt_from_another_invoice_is_refused(scenario, staff_client, staff):
 
 
 def test_recovery_only_history_get_is_limited_to_test_documents_with_attempts(
-    scenario, staff_client
+    scenario, staff_client, settings
 ):
     from django.urls import reverse
+
+    from apps.billing.native_views import RECOVERY_SCOPE_NOT_FOUND_BODY
+
+    # DEBUG on: the fixed plain 404 must never be replaced by Django's
+    # technical 404 body.
+    settings.DEBUG = True
 
     application = _hub_application(scenario)
     test_with_attempt, test_attempt = _issue_document(
@@ -1358,9 +1364,10 @@ def test_recovery_only_history_get_is_limited_to_test_documents_with_attempts(
         == 200
     )
 
-    # A CSRF-valid recovery-only close POST applies the same scope before
-    # dispatch: non-TEST, no-attempt and missing documents are 404 on both
-    # routes, while an in-scope TEST document still reaches the service guard.
+    # With DEBUG on, every recovery-only out-of-scope history request returns
+    # the same fixed plain 404 — never Django's technical 404 body — for a
+    # missing document, a non-TEST document and a TEST document without an
+    # attempt, on both routes and for both GET and POST (CSRF-valid).
     allowed_page = recovery_client.get(delivery_url(test_with_attempt))
     csrf = re.search(
         r'name="csrfmiddlewaretoken" value="([^"]+)"', allowed_page.content.decode()
@@ -1382,31 +1389,32 @@ def test_recovery_only_history_get_is_limited_to_test_documents_with_attempts(
             },
         )
 
-    for url in (
-        hub_url("delivery", live_with_attempt),
-        delivery_url(live_with_attempt),
-        hub_url("delivery", live_without_attempt),
-        delivery_url(live_without_attempt),
-        hub_url("delivery", test_without_attempt),
-        delivery_url(test_without_attempt),
-    ):
-        assert close_post(url, test_attempt.pk).status_code == 404
-
-    assert (
-        close_post(
-            reverse("billing:native-delivery", args=[missing_pk]), test_attempt.pk
-        ).status_code
-        == 404
+    out_of_scope_urls = (
+        ("missing", reverse("billing:native-delivery", args=[missing_pk])),
+        (
+            "missing",
+            reverse("admin_hub:native-delivery", args=[application.pk, missing_pk]),
+        ),
+        ("non-test", delivery_url(live_with_attempt)),
+        ("non-test", hub_url("delivery", live_with_attempt)),
+        ("non-test", delivery_url(live_without_attempt)),
+        ("non-test", hub_url("delivery", live_without_attempt)),
+        ("no-attempt", delivery_url(test_without_attempt)),
+        ("no-attempt", hub_url("delivery", test_without_attempt)),
     )
-    assert (
-        close_post(
-            reverse(
-                "admin_hub:native-delivery", args=[application.pk, missing_pk]
-            ),
-            test_attempt.pk,
-        ).status_code
-        == 404
-    )
+    baseline = None
+    for _case, url in out_of_scope_urls:
+        for response in (
+            recovery_client.get(url),
+            close_post(url, test_attempt.pk),
+        ):
+            assert response.status_code == 404
+            content = response.content.decode()
+            if baseline is None:
+                baseline = content
+            assert content == baseline
+    assert baseline == RECOVERY_SCOPE_NOT_FOUND_BODY
+    assert "DEBUG" not in baseline and "<html" not in baseline.lower()
 
     # In-scope TEST history: the close POST succeeds once, and the service's
     # own guard (not the scope check) refuses the replay.

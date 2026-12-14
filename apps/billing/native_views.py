@@ -21,7 +21,7 @@ from collections.abc import Callable
 
 from django.contrib.auth.views import redirect_to_login
 from django.core import signing
-from django.http import Http404, HttpResponse
+from django.http import Http404, HttpResponse, HttpResponseNotFound
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
@@ -39,6 +39,20 @@ from apps.core.models import AuditEvent
 
 #: The only POST actions the delivery surface accepts. Absent means "deliver".
 DELIVERY_ACTIONS = ("deliver", "retry", "close")
+
+#: The one fixed body a recovery-only caller receives for any out-of-scope
+#: history request — missing document, out-of-scope document, non-TEST document
+#: or a TEST document without an attempt — on every route and method. It is a
+#: plain response (never a raised ``Http404``), so the body cannot vary with
+#: ``DEBUG`` or reveal which lookup refused.
+RECOVERY_SCOPE_NOT_FOUND_BODY = "native invoice history not found"
+
+
+def recovery_scope_not_found() -> HttpResponse:
+    """The identical fixed 404 response for every recovery-only scope refusal."""
+    return HttpResponseNotFound(
+        RECOVERY_SCOPE_NOT_FOUND_BODY, content_type="text/plain"
+    )
 
 
 def _gate(request) -> HttpResponse | None:
@@ -300,15 +314,16 @@ def delivery_response(
     # re-validates the series and fails closed). A recovery-only caller (can
     # recover but lacks the delivery capability) may only ever view or act on
     # the durable history of an issued TEST document that already has an
-    # attempt, so the same 404 applies uniformly before GET and POST dispatch
-    # — the service guards still run after it.
+    # attempt: the identical fixed plain 404 applies uniformly before GET and
+    # POST dispatch (never a raised technical 404 body) — the service guards
+    # still run after it.
     can_deliver = native_delivery.user_can_deliver(request.user)
     if not can_deliver:
         has_attempt = NativeInvoiceDeliveryAttempt.objects.filter(
             document=document
         ).exists()
         if not has_attempt or not native_delivery.is_test_document(document):
-            raise Http404("native invoice delivery history")
+            return recovery_scope_not_found()
 
     if request.method == "POST":
         # The action is the only thing read from the body, and it can only ever
@@ -388,13 +403,18 @@ def native_invoice_delivery(request, document_id: int) -> HttpResponse:
     if not native_delivery.user_can_use_delivery_surface(request.user):
         raise Http404("native invoice test delivery")
 
-    document = get_object_or_404(
-        NativeInvoiceDocument.objects.select_related(
-            "billing_record__member__guardian__parent_account",
-            "billing_record__plan",
-        ),
-        pk=document_id,
+    documents = NativeInvoiceDocument.objects.select_related(
+        "billing_record__member__guardian__parent_account",
+        "billing_record__plan",
     )
+    if not native_delivery.user_can_deliver(request.user):
+        # A recovery-only caller gets the same fixed plain 404 for a missing
+        # document as for every other out-of-scope history request.
+        document = documents.filter(pk=document_id).first()
+        if document is None:
+            return recovery_scope_not_found()
+    else:
+        document = get_object_or_404(documents, pk=document_id)
     return delivery_response(request, document)
 
 
