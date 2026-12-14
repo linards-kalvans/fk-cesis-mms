@@ -1,77 +1,112 @@
-# W2 Hub and parent portal UAT final acceptance
+# W2 native TEST batch — final acceptance
 
-Candidate: `b7fa2a8` on `hh/w2-invoice-uat-polish`, in this worktree. Strict acceptance was enabled (`W2_STRICT_ACCEPTANCE=1`); `UV_PROJECT_ENVIRONMENT=/data/applications/home/linards/projects/fk-cesis-mms/.venv`. Browser: `/home/linards/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell`. Database: disposable PostgreSQL, separate Django test database. No primary `.env` was read. Outputs below are trimmed; all reported pytest results have zero failures and skips.
+Candidate: `989c135` on `hh/w2-native-invoice-batch`. Commands ran sequentially in this worktree using disposable PostgreSQL at `127.0.0.1:32776/w2_batch`, `W2_STRICT_ACCEPTANCE=1`, `W2_CHROME_HEADLESS_SHELL=/home/linards/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell`, and `UV_PROJECT_ENVIRONMENT=/data/applications/home/linards/projects/fk-cesis-mms/.venv`. Outputs are trimmed; all pytest runs had zero failures and skips. Warnings included the absent staticfiles directory and a WeasyPrint dependency deprecation.
 
-1. **PASS**
+1. **PASS — Preview, confirmation and replay**
+
    ```text
-   uv run --no-sync pytest -q tests/acceptance/w2_portal_polish/test_polish.py::test_native_hub_preview_and_legacy_rows
-   1 passed, 2 warnings in 4.76s
-   ```
-   Chromium was invoked by the test with `check=True`.
-
-2. **PASS**
-   ```text
-   uv run --no-sync pytest -q tests/acceptance/w2_portal_polish/test_polish.py::test_native_mode_without_issue_permission_or_record
-   1 passed, 2 warnings in 4.04s
-   ```
-
-3. **PASS**
-   ```text
-   uv run --no-sync pytest -q tests/acceptance/w2_portal_polish/test_polish.py::test_legacy_mode_preserves_preview_and_persisted_rows
-   1 passed, 2 warnings in 3.88s
-   ```
-   Repeated in isolation after an overlapping, interrupted regression attempt produced a database teardown warning.
-
-4. **PASS**
-   ```text
-   uv run --no-sync pytest -q tests/acceptance/w2_portal_polish/test_polish.py::test_parent_issued_facts_visibility_and_ownership
-   1 passed, 2 warnings in 5.19s
-   ```
-   Chromium was invoked by the test with `check=True`.
-
-5. **PASS**
-   ```text
-   uv run --no-sync pytest -q tests/acceptance/w2_portal_polish/test_polish.py::test_legacy_parent_rows_remain_visible
-   1 passed, 2 warnings in 4.56s
-   ```
-
-6. **PASS**
-   ```text
-   uv run --no-sync pytest -q tests/acceptance/w2_portal_polish tests/acceptance/w2_native tests/acceptance/w2_delivery tests/acceptance/w2_example tests/acceptance/w2_hub tests/admin_hub tests/billing tests/registrations
-   2214 passed, 1154 warnings in 333.04s (0:05:33)
+   $ uv run --no-sync pytest -q tests/acceptance/w2_batch/test_batch.py::test_preview_confirm_replay_browser_and_no_egress
+   1 passed, 2 warnings in 11.67s
    exit=0
 
-   psql "$DATABASE_URL" -Atc 'SHOW server_version'
-   18.6
    ```
-   Strict mode was enabled and the PostgreSQL 18 assertion and concurrency checks ran. An earlier overlapping regression attempt was interrupted; the result above is the complete standalone rerun.
 
-7. **PASS**
+2. **PASS — Authorization and configuration**
+
    ```text
-   uv run --no-sync ruff check .
-   All checks passed!
+   $ uv run --no-sync pytest -q tests/acceptance/w2_batch/test_batch.py::test_permission_csrf_and_series
+   1 passed, 2 warnings in 4.69s
+   exit=0
 
-   uv run --no-sync python manage.py makemigrations --check --dry-run
-   No changes detected
-
-   git diff --stat d1b62c1 HEAD
-   10 files changed, 403 insertions(+), 222 deletions(-)
-
-   git diff --name-status d1b62c1 HEAD
-   M ACCEPTANCE.md
-   M BRIEF.md
-   M IMPLEMENTATION.md
-   M apps/admin_hub/native.py
-   M apps/billing/parent_portal.py
-   M templates/admin_hub/billing.html
-   M templates/registrations/parent_portal.html
-   A tests/acceptance/w2_portal_polish/test_polish.py
-   M tests/admin_hub/test_hub_native.py
-   M tests/billing/test_native_delivery.py
-
-   git diff d1b62c1 HEAD -- apps/admin_hub/native.py apps/billing/parent_portal.py templates/admin_hub/billing.html templates/registrations/parent_portal.html
-   [trimmed: native-series visibility, issued member name and due date, portal facts and empty-state presentation]
    ```
-   Inspection found no changes to existing W2 acceptance tests, settings, schema, batch or scheduling, delivery, credentials or provider retirement. No production data was accessed, and no push or deployment was performed during acceptance. Integration and demo changes remain subject to the separate lead-owned gate.
+
+3. **PASS — Stale and failed rows recover safely**
+
+   ```text
+   $ uv run --no-sync pytest -q tests/acceptance/w2_batch/test_batch.py::test_stale_and_failure_recovery
+   1 passed, 2 warnings in 5.95s
+   exit=0
+
+   ```
+
+4. **PASS — Concurrent individual issuance**
+
+   ```text
+   $ uv run --no-sync pytest -q tests/acceptance/w2_batch/test_batch.py::test_concurrent_individual_and_batch_postgresql
+   1 passed, 2 warnings in 4.69s
+   exit=0
+
+   $ psql "$DATABASE_URL" -Atc 'SHOW server_version'
+   18.6
+   exit=0
+
+   ```
+
+5. **PASS — Existing individual, synthetic delivery and owner privacy**
+
+   ```text
+   $ uv run --no-sync pytest -q tests/acceptance/w2_native tests/acceptance/w2_delivery tests/acceptance/w2_hub tests/acceptance/w2_portal_polish
+   32 passed, 30 warnings in 36.86s
+   exit=0
+
+   ```
+
+6. **PASS — Quality and scope**
+
+   ```text
+   $ uv run --no-sync ruff check .
+   All checks passed!
+   exit=0
+
+   $ uv run --no-sync python manage.py makemigrations --check --dry-run
+   No changes detected
+   exit=0
+
+   ```
+
+   Scope review against `BRIEF.md` used `git diff de07126..HEAD` and the following changed-path list. The product changes add batch issuance and Hub presentation; no new scheduler, batch sending, legal numbering, real mail, payment reconciliation, Invoice Ninja removal, or provider migration was found.
+
+   ```text
+   $ git diff --name-status de07126..HEAD
+   M	ACCEPTANCE.md
+   M	IMPLEMENTATION.md
+   M	apps/admin_hub/native_views.py
+   M	apps/admin_hub/urls.py
+   M	apps/admin_hub/views.py
+   A	apps/billing/native_batch.py
+   A	docs/superpowers/plans/2026-12-14-w2-native-batch-issuance.md
+   M	templates/admin_hub/invoices.html
+   A	templates/admin_hub/native_batch_preview.html
+   A	templates/admin_hub/native_batch_result.html
+   A	tests/acceptance/w2_batch/test_batch.py
+   A	tests/admin_hub/test_hub_native_batch.py
+   ```
+
+7. **PASS — Real browser form journey**
+
+   ```text
+   $ uv run --no-sync pytest -q tests/acceptance/w2_batch/test_batch.py::test_browser_submits_selection_and_confirmation
+   1 passed, 2 warnings in 6.65s
+   exit=0
+
+   ```
+
+8. **PASS — Baseline authentication**
+
+   ```text
+   $ uv run --no-sync pytest -q tests/acceptance/w2_batch/test_batch.py::test_baseline_hub_entry_authenticated
+   1 passed, 2 warnings in 4.11s
+   exit=0
+
+   ```
+
+9. **PASS — Browser harness baseline and CSRF**
+
+   ```text
+   $ uv run --no-sync pytest -q tests/acceptance/w2_batch/test_batch.py::test_browser_baseline_authenticated_and_csrf
+   1 passed, 2 warnings in 5.10s
+   exit=0
+
+   ```
 
 OVERALL: PASS
