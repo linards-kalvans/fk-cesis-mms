@@ -1267,7 +1267,7 @@ def test_recovery_only_history_get_is_limited_to_test_documents_with_attempts(
     from django.urls import reverse
 
     application = _hub_application(scenario)
-    test_with_attempt, _ = _issue_document(
+    test_with_attempt, test_attempt = _issue_document(
         scenario,
         month="2026-05",
         number=1,
@@ -1356,4 +1356,64 @@ def test_recovery_only_history_get_is_limited_to_test_documents_with_attempts(
             reverse("billing:native-download", args=[test_with_attempt.pk])
         ).status_code
         == 200
+    )
+
+    # A CSRF-valid recovery-only close POST applies the same scope before
+    # dispatch: non-TEST, no-attempt and missing documents are 404 on both
+    # routes, while an in-scope TEST document still reaches the service guard.
+    allowed_page = recovery_client.get(delivery_url(test_with_attempt))
+    csrf = re.search(
+        r'name="csrfmiddlewaretoken" value="([^"]+)"', allowed_page.content.decode()
+    ).group(1)
+    missing_pk = max(
+        test_with_attempt.pk,
+        test_without_attempt.pk,
+        live_with_attempt.pk,
+        live_without_attempt.pk,
+    ) + 100
+
+    def close_post(url, attempt_id):
+        return recovery_client.post(
+            url,
+            {
+                "csrfmiddlewaretoken": csrf,
+                "action": "close",
+                "attempt_id": str(attempt_id),
+            },
+        )
+
+    for url in (
+        hub_url("delivery", live_with_attempt),
+        delivery_url(live_with_attempt),
+        hub_url("delivery", live_without_attempt),
+        delivery_url(live_without_attempt),
+        hub_url("delivery", test_without_attempt),
+        delivery_url(test_without_attempt),
+    ):
+        assert close_post(url, test_attempt.pk).status_code == 404
+
+    assert (
+        close_post(
+            reverse("billing:native-delivery", args=[missing_pk]), test_attempt.pk
+        ).status_code
+        == 404
+    )
+    assert (
+        close_post(
+            reverse(
+                "admin_hub:native-delivery", args=[application.pk, missing_pk]
+            ),
+            test_attempt.pk,
+        ).status_code
+        == 404
+    )
+
+    # In-scope TEST history: the close POST succeeds once, and the service's
+    # own guard (not the scope check) refuses the replay.
+    assert (
+        close_post(hub_url("delivery", test_with_attempt), test_attempt.pk).status_code
+        == 302
+    )
+    assert (
+        close_post(delivery_url(test_with_attempt), test_attempt.pk).status_code == 409
     )

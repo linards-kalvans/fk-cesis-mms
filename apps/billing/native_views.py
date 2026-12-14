@@ -295,6 +295,21 @@ def delivery_response(
     surface. ``download_url``/``record_url``/``redirect_url`` keep a surface's
     own routes without a second implementation.
     """
+    # A delivery-capable sender keeps its existing GET and POST contract (a
+    # frozen wrong-series POST flow fetches this page first; the POST itself
+    # re-validates the series and fails closed). A recovery-only caller (can
+    # recover but lacks the delivery capability) may only ever view or act on
+    # the durable history of an issued TEST document that already has an
+    # attempt, so the same 404 applies uniformly before GET and POST dispatch
+    # — the service guards still run after it.
+    can_deliver = native_delivery.user_can_deliver(request.user)
+    if not can_deliver:
+        has_attempt = NativeInvoiceDeliveryAttempt.objects.filter(
+            document=document
+        ).exists()
+        if not has_attempt or not native_delivery.is_test_document(document):
+            raise Http404("native invoice delivery history")
+
     if request.method == "POST":
         # The action is the only thing read from the body, and it can only ever
         # select one of the three server-side operations below. The recipient,
@@ -330,15 +345,6 @@ def delivery_response(
         .prefetch_related("events")
         .first()
     )
-    # A delivery-capable sender keeps its existing GET contract (a frozen
-    # wrong-series POST flow fetches this page first; the POST itself already
-    # re-validates the series and fails closed). A recovery-only caller (can
-    # recover but lacks the delivery capability) may view only the durable
-    # history of an issued TEST document that already has an attempt.
-    can_deliver = native_delivery.user_can_deliver(request.user)
-    if not can_deliver:
-        if attempt is None or not native_delivery.is_test_document(document):
-            raise Http404("native invoice delivery history")
     # The synthetic recipient is only shown to a viewer who may actually send
     # (deliver). A recovery-only viewer (close/audit) sees it redacted.
     recipient = ""
