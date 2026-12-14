@@ -5,11 +5,19 @@ The workflow is deliberately small: select one covered installment, preview it
 permissioned, CSRF-protected), then download the private immutable PDF
 (no-store, audited). Providers, mail, the queue and payment state are never
 touched here.
+
+The ``*_response`` helpers are the single presentation of that workflow. They
+take an already-resolved record/document plus the template and the return
+routes to use, so a second surface (the Admin Hub) renders the same persisted
+state through the same code while resolving its own object scope. Business
+rules stay in :mod:`apps.billing.native_issuance` and
+:mod:`apps.billing.native_delivery`.
 """
 
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 
 from django.contrib.auth.views import redirect_to_login
 from django.core import signing
@@ -39,7 +47,8 @@ def _gate(request) -> HttpResponse | None:
     return None
 
 
-def _requires_series() -> str:
+def required_series() -> str:
+    """Return the configured TEST series, or 404 when issuance is disabled."""
     series = native_issuance.configured_series()
     if not series:
         raise Http404("native invoice issuance is disabled")
@@ -62,14 +71,29 @@ def _no_store(response: HttpResponse) -> HttpResponse:
     return response
 
 
-@require_GET
-def native_invoice_preview(request, record_id: int) -> HttpResponse:
-    """Render the read-only preview + confirmation form for one installment."""
-    gate = _gate(request)
-    if gate is not None:
-        return gate
-    series = _requires_series()
-    record = _record(record_id)
+def billing_download_url(document: NativeInvoiceDocument) -> str:
+    """Default download route: the direct staff endpoint."""
+    return str(reverse("billing:native-download", args=[document.pk]))
+
+
+def preview_response(
+    request,
+    record: BillingRecord,
+    *,
+    template_name: str = "billing/native_preview.html",
+    confirm_url: str = "",
+    download_url_for: Callable[[NativeInvoiceDocument], str] | None = None,
+    extra_context: dict | None = None,
+) -> HttpResponse:
+    """Render the read-only preview + confirmation form for one installment.
+
+    The caller resolves the record it is willing to show; this helper reads the
+    persisted eligibility, signs the stale-input token and renders one shared
+    context, so every surface previews the same facts. ``confirm_url`` and
+    ``download_url_for`` let a surface keep its own return routes without
+    re-implementing the workflow.
+    """
+    series = required_series()
     try:
         month = native_issuance.parse_month(request.GET.get("month", ""))
     except native_issuance.InvalidMonth:
@@ -93,6 +117,7 @@ def native_invoice_preview(request, record_id: int) -> HttpResponse:
         salt=native_issuance.PREVIEW_SALT,
         compress=True,
     )
+    resolver = download_url_for or billing_download_url
     context = {
         "record": record,
         "member": record.member,
@@ -107,24 +132,36 @@ def native_invoice_preview(request, record_id: int) -> HttpResponse:
         "issue_date": native_issuance.format_date(selection.issue_date),
         "due_date": native_issuance.format_date(selection.due_date),
         "preview_token": token,
-        "confirm_url": reverse("billing:native-confirm", args=[record.pk]),
+        "confirm_url": confirm_url or reverse("billing:native-confirm", args=[record.pk]),
         "existing": existing,
-        "download_url": (
-            reverse("billing:native-download", args=[existing.pk])
-            if existing is not None
-            else ""
-        ),
+        "download_url": resolver(existing) if existing is not None else "",
     }
-    return _no_store(render(request, "billing/native_preview.html", context))
+    if extra_context:
+        context.update(extra_context)
+    return _no_store(render(request, template_name, context))
 
 
-@require_POST
-def native_invoice_confirm(request, record_id: int) -> HttpResponse:
-    """Issue the previewed installment once (idempotent replay included)."""
+@require_GET
+def native_invoice_preview(request, record_id: int) -> HttpResponse:
+    """Staff preview of one installment, rendered by the shared helper."""
     gate = _gate(request)
     if gate is not None:
         return gate
-    series = _requires_series()
+    return preview_response(request, _record(record_id))
+
+
+def confirm_response(
+    request,
+    record_id: int,
+    *,
+    download_url_for: Callable[[NativeInvoiceDocument], str] | None = None,
+) -> HttpResponse:
+    """Issue the previewed installment once (idempotent replay included).
+
+    The signed token, the TEST-series gate and the single writer are shared with
+    every surface; only the redirect target differs (``download_url_for``).
+    """
+    series = required_series()
 
     token = request.POST.get("preview_token", "")
     if not token:
@@ -166,20 +203,21 @@ def native_invoice_confirm(request, record_id: int) -> HttpResponse:
     except native_issuance.IneligibleInstallment as exc:
         return HttpResponse(str(exc), status=409, content_type="text/plain")
 
-    return redirect("billing:native-download", document.pk)
+    resolver = download_url_for or billing_download_url
+    return redirect(resolver(document))
 
 
-@require_GET
-def native_invoice_download(request, document_id: int) -> HttpResponse:
-    """Stream the private immutable PDF with no-store and an audit record."""
+@require_POST
+def native_invoice_confirm(request, record_id: int) -> HttpResponse:
+    """Staff confirmation, delegating the write to the shared helper."""
     gate = _gate(request)
     if gate is not None:
         return gate
-    try:
-        document = NativeInvoiceDocument.objects.get(pk=document_id)
-    except NativeInvoiceDocument.DoesNotExist:
-        raise Http404("native invoice")
+    return confirm_response(request, record_id)
 
+
+def download_response(request, document: NativeInvoiceDocument) -> HttpResponse:
+    """Stream the private immutable PDF with no-store and an audit record."""
     pdf = bytes(document.pdf_bytes)
     if not pdf or (
         document.sha256
@@ -214,20 +252,82 @@ def native_invoice_download(request, document_id: int) -> HttpResponse:
     return _no_store(response)
 
 
+@require_GET
+def native_invoice_download(request, document_id: int) -> HttpResponse:
+    """Staff download of one issued document, resolved by its own id."""
+    gate = _gate(request)
+    if gate is not None:
+        return gate
+    try:
+        document = NativeInvoiceDocument.objects.get(pk=document_id)
+    except NativeInvoiceDocument.DoesNotExist:
+        raise Http404("native invoice")
+    return download_response(request, document)
+
+
 # ---------------------------------------------------------------------------
 # W2 D3 — synthetic test delivery and the private parent download
 # ---------------------------------------------------------------------------
 
 
-@require_http_methods(["GET", "POST"])
-def native_invoice_delivery(request, document_id: int) -> HttpResponse:
+def delivery_response(
+    request,
+    document: NativeInvoiceDocument,
+    *,
+    template_name: str = "billing/native_delivery.html",
+    download_url: str = "",
+    record_url: str = "",
+    redirect_url: str = "",
+    extra_context: dict | None = None,
+) -> HttpResponse:
     """Confirm and perform one synthetic test delivery of an issued document.
 
     GET renders the read-only confirmation (CSRF-protected POST). POST performs
     the single delivery: the recipient and the only link are resolved on the
     server, the intent commits before the synthetic sink is touched, and a
     repeated/concurrent confirmation can never send twice.
+
+    The caller has already resolved and scoped the document; the persisted
+    attempt, the server-derived recipient and the sink are shared with every
+    surface. ``download_url``/``record_url``/``redirect_url`` keep a surface's
+    own routes without a second implementation.
     """
+    if request.method == "POST":
+        try:
+            native_delivery.deliver(document, actor=request.user, request=request)
+        except native_delivery.DeliveryRejected as exc:
+            return HttpResponse(exc.code, status=exc.status, content_type="text/plain")
+        return redirect(
+            redirect_url or reverse("billing:native-delivery", args=[document.pk])
+        )
+
+    attempt = NativeInvoiceDeliveryAttempt.objects.filter(document=document).first()
+    try:
+        recipient = native_delivery.recipient_for(document)
+    except native_delivery.DeliveryRejected:
+        recipient = ""
+    context = {
+        "document": document,
+        "attempt": attempt,
+        "recipient": recipient,
+        "amount": native_issuance.format_money(
+            document.amount, document.currency or "EUR"
+        ),
+        "download_url": download_url
+        or reverse("billing:native-download", args=[document.pk]),
+        "record_url": record_url
+        or reverse(
+            "admin:billing_billingrecord_change", args=[document.billing_record_id]
+        ),
+    }
+    if extra_context:
+        context.update(extra_context)
+    return _no_store(render(request, template_name, context))
+
+
+@require_http_methods(["GET", "POST"])
+def native_invoice_delivery(request, document_id: int) -> HttpResponse:
+    """Staff-confirmed synthetic delivery of one issued document."""
     if not native_delivery.delivery_enabled():
         raise Http404("native invoice test delivery is disabled")
     if not request.user.is_authenticated:
@@ -242,34 +342,7 @@ def native_invoice_delivery(request, document_id: int) -> HttpResponse:
         ),
         pk=document_id,
     )
-
-    if request.method == "POST":
-        try:
-            attempt, _created = native_delivery.deliver(
-                document, actor=request.user, request=request
-            )
-        except native_delivery.DeliveryRejected as exc:
-            return HttpResponse(exc.code, status=exc.status, content_type="text/plain")
-        return redirect("billing:native-delivery", document.pk)
-
-    attempt = NativeInvoiceDeliveryAttempt.objects.filter(document=document).first()
-    try:
-        recipient = native_delivery.recipient_for(document)
-    except native_delivery.DeliveryRejected:
-        recipient = ""
-    context = {
-        "document": document,
-        "attempt": attempt,
-        "recipient": recipient,
-        "amount": native_issuance.format_money(
-            document.amount, document.currency or "EUR"
-        ),
-        "download_url": reverse("billing:native-download", args=[document.pk]),
-        "record_url": reverse(
-            "admin:billing_billingrecord_change", args=[document.billing_record_id]
-        ),
-    }
-    return _no_store(render(request, "billing/native_delivery.html", context))
+    return delivery_response(request, document)
 
 
 @require_GET

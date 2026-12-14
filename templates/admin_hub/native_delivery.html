@@ -1,0 +1,149 @@
+{% extends "admin_hub/base_hub.html" %}
+
+{% block hub_title %}FK Cēsis Admin — {{ member.full_name }} · {{ document.number_display }}{% endblock %}
+{% block hub_page_class %}hub-page--flush{% endblock %}
+{% block hub_steprail %}{% include "admin_hub/_step_rail.html" %}{% endblock %}
+
+{% block hub_content %}
+  <div class="crumbs">
+    <a href="{% url 'admin_hub:queue' %}">← Pieteikumu rinda</a><span>/</span>
+    <a href="{{ billing_url }}">{{ member.full_name }}</a><span>/</span>
+    <span>Testa rēķina piegāde</span>
+  </div>
+
+  <div class="page-head" style="margin-bottom:16px">
+    <div>
+      <h1 class="page-title">{{ member.full_name }} · Testa rēķina piegāde</h1>
+      <p class="page-sub">
+        {{ document.series }} · <strong>{{ document.number_display }}</strong>
+        · pārklātais mēnesis <strong>{{ document.covered_month }}</strong>
+      </p>
+    </div>
+    <div class="row">
+      <span class="badge badge--neutral">Vietējais sintētiskais sūtījums</span>
+    </div>
+  </div>
+
+  <div class="split-side">
+    <div class="stack">
+      <section class="card">
+        <div class="card__head">
+          <span class="card__step">6</span>
+          <h2 class="anton">Piegādes apstiprinājums</h2>
+        </div>
+        <div class="card__body">
+          <div class="callout" style="margin-bottom:14px">
+            <span class="callout__icon">i</span>
+            <span>
+              Šis ir vietējs un sintētisks testa sūtījums. Adresāts un vienīgā saite
+              tiek noteikti serverī (aktuālais verificētais vecāka konts un SITE_URL).
+              Sūtījums nekad nenonāk pie īsta adresāta un neizmanto SMTP vai
+              pakalpojumu sniedzēju.
+            </span>
+          </div>
+
+          {% if not recipient %}
+            <div class="callout callout--warn" style="margin-bottom:14px">
+              <span class="callout__icon">i</span>
+              <span>
+                Adresāts nav pieejams: aktīvā vecāka konts vai tā verificētā adrese
+                neatbilst prasībām, tāpēc piegāde netiks veikta.
+              </span>
+            </div>
+          {% endif %}
+
+          <table class="grid">
+            <tbody>
+              <tr><th>Biedrs</th><td class="strong">{{ document.member_name }}</td></tr>
+              <tr><th>Vecāks</th><td>{{ document.guardian_name }}</td></tr>
+              <tr><th>Norēķinu plāns</th><td>{{ document.plan_name }} ({{ document.season }})</td></tr>
+              <tr><th>Rēķina numurs</th><td>{{ document.number_display }}</td></tr>
+              <tr><th>Pārklātais mēnesis</th><td>{{ document.covered_month }}</td></tr>
+              <tr><th>Summa</th><td class="num">{{ amount }}</td></tr>
+              <tr><th>Adresāts (sintētisks)</th><td>{{ recipient|default:"—" }}</td></tr>
+              {% if attempt %}
+                <tr>
+                  <th>Piegādes statuss</th>
+                  <td data-delivery-status="{{ attempt.status }}">
+                    {{ attempt.get_status_display }} ({{ attempt.status }})
+                  </td>
+                </tr>
+              {% endif %}
+            </tbody>
+          </table>
+
+          {% if attempt.status == "accepted" %}
+            <div class="callout" style="margin-top:14px">
+              <span class="callout__icon">i</span>
+              <span>
+                Sintētiskais sinks ir pieņēmis sūtījumu. Tas nav apstiprinājums par
+                reālu piegādi un nemaina maksājuma statusu.
+              </span>
+            </div>
+          {% elif attempt.status == "pending" %}
+            <div class="callout callout--warn" style="margin-top:14px">
+              <span class="callout__icon">i</span>
+              <span>
+                Šis mēģinājums nav pabeigts ({{ attempt.status }}): piegādes iznākums
+                nav zināms. Tas jāpārbauda manuāli; automātiska atkārtošana nav
+                pieejama un sūtījums netiks atkārtots.
+              </span>
+            </div>
+          {% elif attempt %}
+            <div class="callout callout--warn" style="margin-top:14px">
+              <span class="callout__icon">i</span>
+              <span>
+                Šis mēģinājums ir beidzies ar statusu „{{ attempt.status }}” un netiks
+                automātiski atkārtots. Pārbaudiet to manuāli.
+              </span>
+            </div>
+          {% endif %}
+        </div>
+        <div class="card__foot">
+          {% if attempt %}
+            <span class="hint">
+              Šim rēķinam jau ir viens piegādes mēģinājums. Automātiska atkārtošana
+              nav pieejama; mēģinājums paliek nemainīgs.
+            </span>
+            <span class="card__spacer"></span>
+            <button type="button" class="btn btn-secondary" disabled>Piegādāt testa rēķinu</button>
+          {% else %}
+            <span class="hint">Solis 6 no 7 · viena sintētiskā piegāde</span>
+            <span class="card__spacer"></span>
+            <form method="post">
+              {% csrf_token %}
+              <button type="submit" class="btn btn-red">Piegādāt testa rēķinu</button>
+            </form>
+          {% endif %}
+        </div>
+      </section>
+    </div>
+
+    <aside class="sidecar">
+      <div class="minicard">
+        <h3 class="anton">Dokuments</h3>
+        <dl class="kv">
+          <dt>Numurs</dt><dd>{{ document.number_display }}</dd>
+          <dt>Mēnesis</dt><dd>{{ document.covered_month }}</dd>
+          <dt>Summa</dt><dd>{{ amount }}</dd>
+          <dt>Statuss</dt><dd>{{ attempt.get_status_display|default:"Nav piegādāts" }}</dd>
+        </dl>
+        <p class="hint" style="margin-top:10px">
+          <a href="{{ download_url }}">Lejupielādēt rēķina PDF</a>
+        </p>
+      </div>
+    </aside>
+  </div>
+{% endblock %}
+
+{% block hub_actionbar %}
+  <div class="actionbar">
+    <div class="actionbar__inner">
+      <span class="actionbar__note">Solis <strong>{{ steps_done }} / {{ steps_total }}</strong></span>
+      <span class="actionbar__note">·</span>
+      <span class="actionbar__note">{{ document.number_display }} · {{ amount }}</span>
+      <span class="actionbar__spacer"></span>
+      <a class="btn btn-secondary" href="{{ record_url }}">← Maksājumi</a>
+    </div>
+  </div>
+{% endblock %}

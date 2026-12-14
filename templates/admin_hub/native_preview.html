@@ -1,0 +1,104 @@
+{% extends "admin_hub/base_hub.html" %}
+
+{% block hub_title %}FK Cēsis Admin — {{ member.full_name }} · Rēķina priekšskatījums{% endblock %}
+{% block hub_page_class %}hub-page--flush{% endblock %}
+{% block hub_steprail %}{% include "admin_hub/_step_rail.html" %}{% endblock %}
+
+{% block hub_content %}
+  <div class="crumbs">
+    <a href="{% url 'admin_hub:queue' %}">← Pieteikumu rinda</a><span>/</span>
+    <a href="{{ billing_url }}">{{ member.full_name }}</a><span>/</span>
+    <span>Rēķina priekšskatījums</span>
+  </div>
+
+  <div class="page-head" style="margin-bottom:16px">
+    <div>
+      <h1 class="page-title">{{ member.full_name }} · Rēķina priekšskatījums</h1>
+      <p class="page-sub">
+        Vietējā TEST sērija <strong>{{ series }}</strong> · periods <strong>{{ period }}</strong>
+      </p>
+    </div>
+    <div class="row">
+      <span class="badge badge--neutral">Testa rēķins — nav nodokļu dokuments</span>
+    </div>
+  </div>
+
+  <div class="split-side">
+    <div class="stack">
+      <section class="card">
+        <div class="card__head">
+          <span class="card__step">6</span>
+          <h2 class="anton">Pārklātais mēnesis {{ month }}</h2>
+        </div>
+        <div class="card__body">
+          <div class="callout" style="margin-bottom:14px">
+            <span class="callout__icon">i</span>
+            <span>
+              Priekšskatījums neko nemaina. Apstiprinot tiek izveidots viens privāts,
+              nemainīgs PDF ar numuru no sērijas {{ series }}.
+            </span>
+          </div>
+
+          <table class="grid">
+            <tbody>
+              <tr><th>Biedrs</th><td class="strong">{{ member.full_name }}</td></tr>
+              <tr><th>Vecāks</th><td>{{ guardian.display_name }}</td></tr>
+              <tr><th>Norēķinu plāns</th><td>{{ plan.name }} ({{ plan.season }})</td></tr>
+              <tr><th>Pārklātais mēnesis</th><td>{{ month }}</td></tr>
+              <tr><th>Periods</th><td>{{ period }}</td></tr>
+              <tr><th>Summa</th><td class="num">{{ amount }}</td></tr>
+              <tr><th>Izrakstīšanas datums</th><td>{{ issue_date }}</td></tr>
+              <tr><th>Apmaksas termiņš</th><td>{{ due_date }}</td></tr>
+            </tbody>
+          </table>
+
+          {% if existing %}
+            <div class="callout" style="margin-top:14px">
+              <span class="callout__icon">i</span>
+              <span>
+                Šim mēnesim rēķins jau ir izrakstīts:
+                <strong>{{ existing.number_display }}</strong>.
+                Atkārtota apstiprināšana atgriezīs to pašu dokumentu.
+                <a href="{{ download_url }}">Lejupielādēt PDF</a>
+              </span>
+            </div>
+          {% endif %}
+        </div>
+        <div class="card__foot">
+          <span class="hint">Solis 6 no 7 · vietējais testa rēķins</span>
+          <span class="card__spacer"></span>
+          <a class="btn btn-secondary" href="{{ billing_url }}">← Maksājumi</a>
+          <form method="post" action="{{ confirm_url }}">
+            {% csrf_token %}
+            <input type="hidden" name="preview_token" value="{{ preview_token }}">
+            <button type="submit" class="btn btn-red">Apstiprināt un izrakstīt rēķinu</button>
+          </form>
+        </div>
+      </section>
+    </div>
+
+    <aside class="sidecar">
+      <div class="minicard">
+        <h3 class="anton">Priekšskatījuma kopsavilkums</h3>
+        <dl class="kv">
+          <dt>Sērija</dt><dd>{{ series }}</dd>
+          <dt>Mēnesis</dt><dd>{{ month }}</dd>
+          <dt>Summa</dt><dd>{{ amount }}</dd>
+          <dt>Termiņš</dt><dd>{{ due_date }}</dd>
+        </dl>
+      </div>
+    </aside>
+  </div>
+{% endblock %}
+
+{% block hub_actionbar %}
+  <div class="actionbar">
+    <div class="actionbar__inner">
+      <span class="actionbar__note">Solis <strong>{{ steps_done }} / {{ steps_total }}</strong></span>
+      <span class="actionbar__note">·</span>
+      <span class="actionbar__note">Vietējais TEST rēķins · {{ amount }}</span>
+      <span class="actionbar__spacer"></span>
+      <a class="btn btn-secondary" href="{{ billing_url }}">← Maksājumi</a>
+    </div>
+  </div>
+{% endblock %}

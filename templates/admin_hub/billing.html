@@ -123,6 +123,87 @@
         {% endif %}
       </section>
 
+      {% if native_panel %}
+        {% comment %}
+        Local TEST-only native invoicing for this one record. Issuance and
+        delivery stay in apps.billing; every link here is application-scoped
+        and capability-gated, and the persisted document/attempt rows are the
+        only status shown.
+        {% endcomment %}
+        <section class="card">
+          <div class="card__head">
+            <span class="card__step">6</span>
+            <h2 class="anton">Vietējie TEST rēķini</h2>
+            <span class="badge badge--sm badge--neutral" style="margin-left:auto">Sērija {{ native_series }}</span>
+          </div>
+          <div class="card__body">
+            <div class="callout" style="margin-bottom:14px">
+              <span class="callout__icon">i</span>
+              <span>
+                Vietējie, sintētiskie testa rēķini: viens ne-mainīgs PDF par vienu
+                pārklāto mēnesi. Tie nav nodokļu dokumenti un netiek sūtīti īstam
+                adresātam.
+              </span>
+            </div>
+
+            {% if native_months %}
+              <form method="get" action="{{ native_preview_url }}" class="toolbar" style="margin-bottom:16px">
+                <div class="field-inline">
+                  <label for="native-month">Pārklātais mēnesis</label>
+                  <select name="month" id="native-month">
+                    {% for month, amount in native_months %}
+                      <option value="{{ month }}">{{ month }} — {{ amount }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+                <button type="submit" class="btn btn-secondary">Priekšskatīt rēķinu</button>
+              </form>
+            {% else %}
+              <p class="hint" style="margin-bottom:14px">
+                Nav izrakstāmu mēnešu: ierakstam jābūt apstiprinātam un ar
+                neizrakstītiem mēnešiem.
+              </p>
+            {% endif %}
+
+            {% if native_documents %}
+              <div class="tablewrap">
+                <table class="grid">
+                  <thead>
+                    <tr>
+                      <th>Numurs</th><th>Mēnesis</th><th class="num">Summa</th>
+                      <th>PDF</th><th>Piegāde</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {% for row in native_documents %}
+                      <tr>
+                        <td class="strong">{{ row.document.number_display }}</td>
+                        <td>{{ row.document.covered_month }}</td>
+                        <td class="num">{{ row.document.amount }} €</td>
+                        <td><a href="{{ row.download_url }}">Lejupielādēt PDF</a></td>
+                        <td>
+                          {% if row.attempt %}
+                            <span class="badge badge--sm badge--neutral" data-delivery-status="{{ row.attempt.status }}">
+                              {{ row.attempt.get_status_display }} ({{ row.attempt.status }})
+                            </span>
+                          {% elif native_can_deliver %}
+                            <a href="{{ row.delivery_url }}">Piegādāt testa rēķinu</a>
+                          {% else %}
+                            <span class="hint">Nav piegādes tiesību</span>
+                          {% endif %}
+                        </td>
+                      </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+            {% else %}
+              <p class="hint">Neviens testa rēķins vēl nav izrakstīts.</p>
+            {% endif %}
+          </div>
+        </section>
+      {% endif %}
+
       <section class="card {% if not record %}card--locked{% endif %}">
         <div class="card__head {% if not record %}card__head--locked{% endif %}">
           <span class="card__step">7</span>

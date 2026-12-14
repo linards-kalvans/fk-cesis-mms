@@ -1,6 +1,6 @@
 from django.urls import path
 
-from apps.admin_hub import views
+from apps.admin_hub import native_views, views
 
 app_name = "admin_hub"
 
@@ -20,6 +20,28 @@ urlpatterns = [
         name="agreement_pdf_status",
     ),
     path("pieteikumi/<int:pk>/maksajumi/", views.billing_view, name="billing"),
+    # Local TEST-only native invoicing (single installment per record). The
+    # application id scopes every route; the billing services own the workflow.
+    path(
+        "pieteikumi/<int:application_pk>/native/rekins/<int:record_pk>/prieksskatijums/",
+        native_views.native_preview,
+        name="native-preview",
+    ),
+    path(
+        "pieteikumi/<int:application_pk>/native/rekins/<int:record_pk>/apstiprinat/",
+        native_views.native_confirm,
+        name="native-confirm",
+    ),
+    path(
+        "pieteikumi/<int:application_pk>/native/dokuments/<int:document_pk>/lejupielade/",
+        native_views.native_download,
+        name="native-download",
+    ),
+    path(
+        "pieteikumi/<int:application_pk>/native/dokuments/<int:document_pk>/piegade/",
+        native_views.native_delivery,
+        name="native-delivery",
+    ),
     path("rekini/", views.invoices_view, name="invoices"),
     path("eksporti/", views.exports_view, name="exports"),
 ]

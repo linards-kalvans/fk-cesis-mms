@@ -838,12 +838,13 @@ def billing_view(request, pk: int):
     from django.http import Http404
     from django.shortcuts import get_object_or_404
 
+    from apps.admin_hub import invoices as invoice_queries
+    from apps.admin_hub.native import native_panel
     from apps.admin_hub.pipeline import (
         build_pipeline,
         load_pipeline_objects,
         pipeline_progress,
     )
-    from apps.admin_hub import invoices as invoice_queries
     from apps.billing.models import BillingRecord, MembershipPlan
     from apps.billing.services import derive_installment_schedule
     from apps.registrations.models import RegistrationApplication
@@ -902,6 +903,10 @@ def billing_view(request, pk: int):
             "active_plans": list(
                 MembershipPlan.objects.filter(is_active=True).order_by("season", "name")
             ),
+            # Local TEST-only native invoicing: discoverable on the surface
+            # staff already use for this member's invoices. The block renders
+            # only with the issuance capability and a configured TEST series.
+            **native_panel(request, application, record),
         },
     )
 
