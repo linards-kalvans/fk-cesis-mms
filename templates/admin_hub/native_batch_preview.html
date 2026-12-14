@@ -1,0 +1,187 @@
+{% extends "admin_hub/base_hub.html" %}
+
+{% block hub_title %}FK Cēsis Admin — Testa rēķinu partija{% endblock %}
+
+{% block hub_content %}
+  <div class="crumbs">
+    <a href="{{ invoices_url }}">← Rēķini</a><span>/</span>
+    <span>Testa rēķinu partija</span>
+  </div>
+
+  <div class="page-head" style="margin-bottom:16px">
+    <div>
+      <h1 class="page-title">Testa rēķinu partija</h1>
+      <p class="page-sub">
+        Vietējā TEST sērija <strong>{{ series }}</strong> · viens pārklātais mēnesis ·
+        apstiprināšana neko nenosūta.
+      </p>
+    </div>
+    <div class="row">
+      <span class="badge badge--neutral">Testa rēķini — nav nodokļu dokuments</span>
+    </div>
+  </div>
+
+  {% if batch_error %}
+    <div class="callout callout--warn" style="margin-bottom:16px">
+      <span class="callout__icon">i</span><span>{{ batch_error }}</span>
+    </div>
+  {% endif %}
+
+  {% if preview %}
+    <div class="split-side">
+      <div class="stack">
+        <section class="card">
+          <div class="card__head">
+            <span class="card__step">6</span>
+            <h2 class="anton">Priekšskatījums — {{ preview.month }}</h2>
+          </div>
+          <div class="card__body">
+            <div class="callout" style="margin-bottom:14px">
+              <span class="callout__icon">i</span>
+              <span>
+                Priekšskatījums neko nemaina. Apstiprinot tiek izveidots ne vairāk kā
+                viens privāts, nemainīgs PDF par katru izsniedzamo ierakstu un mēnesi.
+                Piegāde šajā solī <strong>nav</strong> iekļauta.
+              </span>
+            </div>
+
+            <div class="tablewrap">
+              <table class="grid">
+                <thead>
+                  <tr>
+                    <th>Biedrs</th><th>Vecāks</th><th>Sezona</th><th>Mēnesis</th>
+                    <th>Izrakstīšana</th><th>Termiņš</th><th class="num">Summa</th><th>Statuss</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for row in preview.rows %}
+                    <tr>
+                      <td><strong>{{ row.member_name }}</strong></td>
+                      <td>{{ row.guardian_name|default:"—" }}</td>
+                      <td>{{ row.season|default:"—" }}</td>
+                      <td>{{ preview.month }}</td>
+                      <td>{{ row.issue_date_display|default:"—" }}</td>
+                      <td>{{ row.due_date_display|default:"—" }}</td>
+                      <td class="num">{% if row.eligible %}{{ row.amount_display }}{% else %}—{% endif %}</td>
+                      <td>
+                        {% if row.existing_number %}
+                          <span class="badge badge--sm badge--approved">Jau izsniegts {{ row.existing_number }}</span>
+                        {% elif row.eligible %}
+                          <span class="badge badge--sm badge--submitted">Izsniedzams</span>
+                        {% else %}
+                          <span class="badge badge--sm badge--draft">Nav izsniedzams</span>
+                          <div class="muted">{{ row.reason_label }}</div>
+                        {% endif %}
+                      </td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td colspan="6">Izsniedzamie ieraksti: {{ preview.issuable_count }} no {{ preview.selected_count }}</td>
+                    <td class="num">
+                      {% for total in preview.totals %}
+                        <div>{{ total.display }}</div>
+                      {% empty %}
+                        —
+                      {% endfor %}
+                    </td>
+                    <td></td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+          <div class="card__foot">
+            <a class="btn btn-secondary" href="{{ selection_url }}">← Mainīt izvēli</a>
+            <span class="card__spacer"></span>
+            <form method="post" action="{{ confirm_url }}">
+              {% csrf_token %}
+              <input type="hidden" name="preview_token" value="{{ preview_token }}">
+              <button type="submit" class="btn btn-red">Apstiprināt un izsniegt {{ preview.issuable_count }} TEST rēķinus</button>
+            </form>
+          </div>
+        </section>
+      </div>
+
+      <aside class="sidecar">
+        <div class="minicard">
+          <h3 class="anton">Kopsavilkums</h3>
+          <dl class="kv">
+            <dt>Sērija</dt><dd>{{ series }}</dd>
+            <dt>Mēnesis</dt><dd>{{ preview.month }}</dd>
+            <dt>Izvēlēti</dt><dd>{{ preview.selected_count }}</dd>
+            <dt>Izsniedzami</dt><dd>{{ preview.issuable_count }}</dd>
+            <dt>Kopā</dt>
+            <dd>{% for total in preview.totals %}{{ total.display }}{% if not forloop.last %} + {% endif %}{% empty %}—{% endfor %}</dd>
+          </dl>
+        </div>
+      </aside>
+    </div>
+  {% else %}
+    <section class="card">
+      <div class="card__head">
+        <span class="card__step">6</span>
+        <h2 class="anton">Izvēlieties mēnesi un rēķina ierakstus</h2>
+      </div>
+      <div class="card__body">
+        <div class="callout" style="margin-bottom:14px">
+          <span class="callout__icon">i</span>
+          <span>
+            Viens pārklātais mēnesis un skaidri atzīmēti ieraksti. Priekšskatījums neko
+            nemaina; apstiprināšana izsniedz ne vairāk kā vienu TEST rēķinu par ierakstu
+            un mēnesi. Neapstiprinātie ieraksti nav atlasāmi; jau izsniegto mēnesi
+            priekšskatījums parādīs kā jau izsniegtu un neko nemainīs.
+          </span>
+        </div>
+
+        {# A GET form must not carry the CSRF token: it would leak into the URL, logs and history. #}
+        <form method="get" action="{{ selection_url }}">
+          <div class="toolbar" style="margin-bottom:14px">
+            <span class="field-inline">
+              <label for="batch-month">Pārklātais mēnesis</label>
+              <input id="batch-month" type="month" name="month" value="{{ default_month }}" required>
+            </span>
+            <span class="toolbar__spacer"></span>
+            <button type="submit" class="btn btn-red">Priekšskatīt izvēli</button>
+          </div>
+
+          <div class="tablewrap">
+            <table class="grid">
+              <thead>
+                <tr>
+                  <th>Izvēle</th><th>Biedrs</th><th>Vecāks</th><th>Sezona</th>
+                  <th>Statuss</th><th>Piezīme</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for row in selection_rows %}
+                  <tr>
+                    <td>
+                      <input type="checkbox" name="records" value="{{ row.record.pk }}"
+                             id="record-{{ row.record.pk }}"
+                             {% if not row.selectable %}disabled{% endif %}>
+                    </td>
+                    <td><label for="record-{{ row.record.pk }}"><strong>{{ row.record.member.full_name }}</strong></label></td>
+                    <td>{{ row.record.member.guardian.display_name|default:"—" }}</td>
+                    <td>{{ row.record.season }}</td>
+                    <td>{{ row.record.get_status_display }}</td>
+                    <td>
+                      {% if row.selectable %}
+                        <span class="muted">Atlasāms</span>
+                      {% else %}
+                        <span class="muted">Nav atlasāms</span>
+                      {% endif %}
+                    </td>
+                  </tr>
+                {% empty %}
+                  <tr><td colspan="6" class="muted" style="text-align:center;padding:22px">Nav rēķina ierakstu.</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </form>
+      </div>
+    </section>
+  {% endif %}
+{% endblock %}

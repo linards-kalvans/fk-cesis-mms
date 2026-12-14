@@ -27,8 +27,9 @@ from typing import cast
 
 from django.contrib.admin.views.decorators import staff_member_required
 from django.http import Http404, HttpResponse
-from django.shortcuts import get_object_or_404
+from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.admin_hub.pipeline import (
@@ -37,6 +38,7 @@ from apps.admin_hub.pipeline import (
     load_pipeline_objects,
     pipeline_progress,
 )
+from apps.billing import native_batch
 from apps.billing import native_delivery as delivery_service
 from apps.billing import native_issuance, native_views
 from apps.billing.models import BillingRecord, NativeInvoiceDocument
@@ -178,4 +180,201 @@ def native_delivery(request, application_pk: int, document_pk: int) -> HttpRespo
             )
         ),
         extra_context=_hub_context(application, objects),
+    )
+
+
+# ---------------------------------------------------------------------------
+# W2 D2 — staff-confirmed batch issuance (one covered month, explicit rows)
+# ---------------------------------------------------------------------------
+
+
+def _no_store(response: HttpResponse) -> HttpResponse:
+    response["Cache-Control"] = "no-store"
+    response["Pragma"] = "no-cache"
+    return response
+
+
+def _selection_rows() -> list[dict]:
+    """Every billing record with whether a batch may select it.
+
+    The month is chosen in the same form, so per-month eligibility (already
+    issued, month outside the schedule, month still in the future) belongs to
+    the preview, where it is explained row by row. Selectability here is only
+    the month-independent capability the single writer requires: a confirmed
+    installments record. A draft row stays visible but cannot be selected, and a
+    fully issued record simply previews as "already issued" and writes nothing.
+
+    This is only called when the selection form itself is rendered: an explicit
+    preview must not load every billing record in the club.
+    """
+    records = (
+        BillingRecord.objects.select_related("member", "member__guardian", "plan")
+        .order_by("member__full_name", "pk")
+    )
+    return [
+        {
+            "record": record,
+            "selectable": (
+                record.status == BillingRecord.Status.CONFIRMED
+                and record.payment_mode == BillingRecord.PaymentMode.INSTALLMENTS
+            ),
+        }
+        for record in records
+    ]
+
+
+def _batch_context(*, series: str, month: str = "") -> dict:
+    return {
+        "hub_section": "invoices",
+        "series": series,
+        "selection_url": reverse("admin_hub:native-batch-preview"),
+        "invoices_url": reverse("admin_hub:invoices"),
+        # A rejected submission keeps the staff member's month; otherwise the
+        # control defaults to the current Riga month.
+        "default_month": month or timezone.localdate().strftime("%Y-%m"),
+        "batch_error": "",
+        "preview": None,
+    }
+
+
+def _selection_context(*, series: str, month: str = "", error: str = "") -> dict:
+    context = _batch_context(series=series, month=month)
+    context["selection_rows"] = _selection_rows()
+    context["batch_error"] = error
+    return context
+
+
+def _selection_form(
+    request, *, series: str, month: str = "", error: str = "", status: int = 200
+) -> HttpResponse:
+    return _no_store(
+        render(
+            request,
+            "admin_hub/native_batch_preview.html",
+            _selection_context(series=series, month=month, error=error),
+            status=status,
+        )
+    )
+
+
+@staff_member_required
+@require_GET
+def native_batch_preview(request) -> HttpResponse:
+    """Selection form, or a read-only preview of the selected rows.
+
+    The unparameterized request only presents the form. A parameterized request
+    resolves only the selected records, through the single writer's own evidence
+    lookup, eligibility and state builder, and signs the selection; it never
+    writes a document, an audit event or a billing-record change.
+    """
+    _require_issue(request)
+    series = native_views.required_series()
+    month_raw = (request.GET.get("month") or "").strip()
+    try:
+        record_ids = native_batch.parse_record_ids(request.GET.getlist("records"))
+    except native_batch.InvalidSelection:
+        return _selection_form(
+            request,
+            series=series,
+            month=month_raw,
+            error="Nederīga atlase — atzīmējiet ierakstus no saraksta.",
+            status=400,
+        )
+
+    if not month_raw and not record_ids:
+        return _selection_form(request, series=series)
+    if not month_raw or not record_ids:
+        return _selection_form(
+            request,
+            series=series,
+            month=month_raw,
+            error="Izvēlieties pārklāto mēnesi un vismaz vienu rēķina ierakstu.",
+        )
+
+    try:
+        preview = native_batch.build_preview(
+            month=month_raw, record_ids=record_ids, series=series
+        )
+    except native_issuance.InvalidMonth:
+        return _selection_form(
+            request,
+            series=series,
+            month=month_raw,
+            error="Nederīgs mēnesis — izmantojiet formātu GGGG-MM.",
+            status=400,
+        )
+
+    context = _batch_context(series=series, month=month_raw)
+    context.update(
+        {
+            "preview": preview,
+            "preview_token": native_batch.sign_preview(preview),
+            "confirm_url": reverse("admin_hub:native-batch-confirm"),
+        }
+    )
+    return _no_store(
+        render(request, "admin_hub/native_batch_preview.html", context)
+    )
+
+
+@staff_member_required
+@require_POST
+def native_batch_confirm(request) -> HttpResponse:
+    """Revalidate the signed selection and issue at most one document per row.
+
+    The posted ``records``/``month`` fields are ignored on purpose: only the
+    signed token selects rows, so a tampered form cannot widen a batch. Every
+    row is revalidated and then delegated to the single writer; the response
+    reports one outcome per row and never delivers anything.
+    """
+    _require_issue(request)
+    series = native_views.required_series()
+    try:
+        selection = native_batch.load_preview(request.POST.get("preview_token", ""))
+    except native_batch.InvalidPreviewToken:
+        return HttpResponse("preview_token", status=400, content_type="text/plain")
+    except native_issuance.InvalidMonth:
+        return HttpResponse("month", status=400, content_type="text/plain")
+
+    if selection.series and selection.series != series:
+        # A different TEST series means the previewed numbers are obsolete.
+        return HttpResponse("series_changed", status=409, content_type="text/plain")
+
+    outcomes = native_batch.confirm_batch(
+        selection=selection, series=series, actor=request.user, request=request
+    )
+    rows = [
+        native_batch.with_download_url(
+            outcome,
+            reverse("billing:native-download", args=[outcome.document_id])
+            if outcome.document_id
+            else "",
+        )
+        for outcome in outcomes
+    ]
+    context = {
+        "hub_section": "invoices",
+        "series": series,
+        "month": selection.month,
+        "rows": rows,
+        "selection_url": reverse("admin_hub:native-batch-preview"),
+        "invoices_url": reverse("admin_hub:invoices"),
+        "issued_count": sum(
+            1 for row in rows if row.status == native_batch.Outcome.ISSUED
+        ),
+        "already_count": sum(
+            1 for row in rows if row.status == native_batch.Outcome.ALREADY_ISSUED
+        ),
+        "stale_count": sum(
+            1 for row in rows if row.status == native_batch.Outcome.STALE
+        ),
+        "skipped_count": sum(
+            1 for row in rows if row.status == native_batch.Outcome.SKIPPED
+        ),
+        "failed_count": sum(
+            1 for row in rows if row.status == native_batch.Outcome.FAILED
+        ),
+    }
+    return _no_store(
+        render(request, "admin_hub/native_batch_result.html", context)
     )

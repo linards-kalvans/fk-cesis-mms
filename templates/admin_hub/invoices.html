@@ -9,6 +9,11 @@
       <h1 class="page-title">Neapmaksātie rēķini</h1>
       <p class="page-sub">Dati no Invoice Ninja sinhronizācijas. Kavējums rēķināts pret šodienas datumu.</p>
     </div>
+    <div class="row">
+      {% if native_batch_url %}
+        <a class="btn btn-secondary" href="{{ native_batch_url }}">Testa rēķinu partija</a>
+      {% endif %}
+    </div>
   </div>
 
   <div class="stat-strip">

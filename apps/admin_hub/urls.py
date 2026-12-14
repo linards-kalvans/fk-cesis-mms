@@ -42,6 +42,19 @@ urlpatterns = [
         native_views.native_delivery,
         name="native-delivery",
     ),
+    # Staff-confirmed native TEST batch: one covered month, explicitly selected
+    # billing records. The preview is read-only; the confirmation revalidates
+    # every row and delegates to the existing single writer.
+    path(
+        "rekini/partija/prieksskatijums/",
+        native_views.native_batch_preview,
+        name="native-batch-preview",
+    ),
+    path(
+        "rekini/partija/apstiprinat/",
+        native_views.native_batch_confirm,
+        name="native-batch-confirm",
+    ),
     path("rekini/", views.invoices_view, name="invoices"),
     path("eksporti/", views.exports_view, name="exports"),
 ]

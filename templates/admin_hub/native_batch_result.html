@@ -1,0 +1,105 @@
+{% extends "admin_hub/base_hub.html" %}
+
+{% block hub_title %}FK Cēsis Admin — Partijas rezultāts{% endblock %}
+
+{% block hub_content %}
+  <div class="crumbs">
+    <a href="{{ invoices_url }}">← Rēķini</a><span>/</span>
+    <a href="{{ selection_url }}">Testa rēķinu partija</a><span>/</span>
+    <span>Rezultāts</span>
+  </div>
+
+  <div class="page-head" style="margin-bottom:16px">
+    <div>
+      <h1 class="page-title">Partijas rezultāts — {{ month }}</h1>
+      <p class="page-sub">
+        Vietējā TEST sērija <strong>{{ series }}</strong> · nekas netika nosūtīts ·
+        maksājumu statuss nav mainīts.
+      </p>
+    </div>
+    <div class="row">
+      <span class="badge badge--neutral">Testa rēķini — nav nodokļu dokuments</span>
+    </div>
+  </div>
+
+  <div class="stat-strip">
+    <div class="stat stat--ok">
+      <div class="stat__icon">&#10003;</div>
+      <div><div class="stat__value">{{ issued_count }}</div><div class="stat__label">Izsniegti</div></div>
+    </div>
+    <div class="stat">
+      <div class="stat__icon">&#8635;</div>
+      <div><div class="stat__value">{{ already_count }}</div><div class="stat__label">Jau izsniegti</div></div>
+    </div>
+    <div class="stat stat--warn">
+      <div class="stat__icon">&#9888;</div>
+      <div><div class="stat__value">{{ stale_count }}</div><div class="stat__label">Mainījušies</div></div>
+    </div>
+    <div class="stat">
+      <div class="stat__icon">&#8212;</div>
+      <div><div class="stat__value">{{ skipped_count }}</div><div class="stat__label">Izlaisti</div></div>
+    </div>
+    <div class="stat stat--alert">
+      <div class="stat__icon">!</div>
+      <div><div class="stat__value">{{ failed_count }}</div><div class="stat__label">Neizdevās</div></div>
+    </div>
+  </div>
+
+  <div class="tablecard">
+    <div class="tablewrap">
+      <table class="grid">
+        <thead>
+          <tr>
+            <th>Biedrs</th><th>Vecāks</th><th>Sezona</th><th>Statuss</th>
+            <th class="num">Summa</th><th>Termiņš</th><th>Numurs</th><th>Paskaidrojums</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+            <tr>
+              <td><strong>{{ row.member_name }}</strong></td>
+              <td>{{ row.guardian_name|default:"—" }}</td>
+              <td>{{ row.season|default:"—" }}</td>
+              <td>
+                {% if row.status == "issued" %}
+                  <span class="badge badge--sm badge--submitted">{{ row.status_label }}</span>
+                {% elif row.status == "already_issued" %}
+                  <span class="badge badge--sm badge--approved">{{ row.status_label }}</span>
+                {% elif row.status == "stale" %}
+                  <span class="badge badge--sm badge--fix">{{ row.status_label }}</span>
+                {% elif row.status == "failed" %}
+                  <span class="badge badge--sm badge--rejected">{{ row.status_label }}</span>
+                {% else %}
+                  <span class="badge badge--sm badge--draft">{{ row.status_label }}</span>
+                {% endif %}
+              </td>
+              <td class="num">{% if row.amount_display %}{{ row.amount_display }}{% else %}—{% endif %}</td>
+              <td>{{ row.due_date_display|default:"—" }}</td>
+              <td>
+                {% if row.number_display %}
+                  {% if row.download_url %}
+                    <a href="{{ row.download_url }}">{{ row.number_display }}</a>
+                  {% else %}
+                    {{ row.number_display }}
+                  {% endif %}
+                {% else %}
+                  —
+                {% endif %}
+              </td>
+              <td>{% if row.reason %}<span class="muted">{{ row.reason_label }}</span>{% else %}—{% endif %}</td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="8" class="muted" style="text-align:center;padding:22px">Nav rindu.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card__foot" style="border:1px solid var(--line);border-radius:20px;margin-top:16px">
+    <a class="btn btn-secondary" href="{{ invoices_url }}">← Rēķini</a>
+    <a class="btn btn-secondary" href="{{ selection_url }}">Jauna partija</a>
+    <span class="card__spacer"></span>
+    <span class="hint">Atkārtota apstiprināšana atgriež jau izsniegtos dokumentus bez izmaiņām.</span>
+  </div>
+{% endblock %}

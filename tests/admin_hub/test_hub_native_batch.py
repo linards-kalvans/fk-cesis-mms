@@ -1,0 +1,530 @@
+"""Developer tests for staff-confirmed native TEST batches in the Admin Hub.
+
+The batch is a *selection and revalidation* surface over the existing single
+writer: the TEST series fence, the preview-state fingerprint, the row lock, the
+number counter, the immutable evidence row and the issuance audit all belong to
+``apps.billing.native_issuance`` and are covered by its own suite. What is owned
+here is the Hub contract: the selection form, the read-only preview, the signed
+selection token, per-row outcomes (issued / already issued / stale / skipped /
+failed), and the gates.
+
+``transaction=True`` mirrors a real autocommit request so a failed row rolls
+back its own number allocation instead of poisoning an enclosing test
+transaction.
+"""
+
+from __future__ import annotations
+
+import datetime
+import re
+from decimal import Decimal
+from html.parser import HTMLParser
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+import pytest
+from django.contrib.auth import get_user_model
+from django.test import Client
+from django.urls import reverse
+
+from tests.support import make_guardian
+
+pytestmark = pytest.mark.django_db(transaction=True)
+
+RIGA = ZoneInfo("Europe/Riga")
+NOW = "2027-01-05T12:00:00"
+MONTH = "2027-01"
+
+
+def frozen(value: str = NOW):
+    return patch(
+        "django.utils.timezone.now",
+        return_value=datetime.datetime.fromisoformat(value).replace(tzinfo=RIGA),
+    )
+
+
+class _Page(HTMLParser):
+    """Inputs (last wins) plus checkbox value -> disabled."""
+
+    def __init__(self):
+        super().__init__()
+        self.inputs: dict[str, str] = {}
+        self.checkboxes: dict[str, bool] = {}
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        name = attributes.get("name")
+        if tag != "input" or not name:
+            return
+        self.inputs[name] = attributes.get("value", "")
+        if attributes.get("type") == "checkbox":
+            self.checkboxes[attributes.get("value", "")] = "disabled" in attributes
+
+
+def page(response) -> _Page:
+    parsed = _Page()
+    parsed.feed(response.content.decode())
+    return parsed
+
+
+def row(html: str, name: str) -> str:
+    rows = re.findall(r"<tr\b[^>]*>.*?</tr>", html, re.I | re.S)
+    return next((candidate for candidate in rows if name in candidate), "")
+
+
+def preview_url() -> str:
+    return str(reverse("admin_hub:native-batch-preview"))
+
+
+def confirm_url() -> str:
+    return str(reverse("admin_hub:native-batch-confirm"))
+
+
+def preview(client, records, month: str = MONTH):
+    response = client.get(
+        preview_url(),
+        {"month": month, "records": [str(record.pk) for record in records]},
+    )
+    assert response.status_code == 200
+    parsed = page(response)
+    assert parsed.inputs.get("preview_token")
+    assert parsed.inputs.get("csrfmiddlewaretoken")
+    return response, parsed.inputs
+
+
+def confirm(client, data):
+    return client.post(confirm_url(), data, follow=True)
+
+
+def documents():
+    from apps.billing.models import NativeInvoiceDocument
+
+    return NativeInvoiceDocument.objects.order_by("billing_record_id")
+
+
+@pytest.fixture(autouse=True)
+def configured(settings, tmp_path):
+    settings.PRIVATE_DOCUMENTS_ROOT = tmp_path / "private"
+    settings.MEDIA_ROOT = tmp_path / "media"
+    settings.NATIVE_INVOICE_SERIES = "TEST-W2"
+    return settings
+
+
+@pytest.fixture
+def staff_client(db):
+    user = get_user_model().objects.create_superuser(
+        username="batch_staff", password="synthetic"
+    )
+    client = Client(enforce_csrf_checks=True)
+    # Session expiry is computed on login, so login uses the test clock too.
+    with frozen():
+        client.force_login(user)
+    return client
+
+
+@pytest.fixture
+def plan(db):
+    from apps.billing.models import MembershipPlan
+
+    return MembershipPlan.objects.create(
+        name="Synthetic",
+        season="2026/2027",
+        annual_amount=Decimal("500"),
+        installment_count=10,
+        first_installment_month=1,
+        payment_due_day=20,
+        skip_months="7,12",
+    )
+
+
+@pytest.fixture
+def records(plan):
+    from apps.billing.models import BillingRecord
+    from apps.members.models import Member
+
+    first = BillingRecord.objects.create(
+        member=Member.objects.create(
+            full_name="Rūdis Paraugs",
+            guardian=make_guardian(
+                full_name="Līga Parauga", email="synthetic@example.invalid"
+            ),
+        ),
+        plan=plan,
+        season=plan.season,
+        base_amount=Decimal("1000"),
+        discount_amount=Decimal("0"),
+        final_amount=Decimal("1000"),
+        payment_mode=BillingRecord.PaymentMode.INSTALLMENTS,
+        status=BillingRecord.Status.CONFIRMED,
+        first_billing_month=MONTH,
+        scheduled_installment_count=10,
+    )
+    made = [first]
+    for index, status in ((2, "confirmed"), (3, "confirmed"), (4, "draft")):
+        guardian = make_guardian(
+            full_name=f"Guardian {index}", email=f"batch{index}@example.invalid"
+        )
+        member = Member.objects.create(
+            full_name=f"Synthetic Child {index}", guardian=guardian
+        )
+        made.append(
+            BillingRecord.objects.create(
+                member=member,
+                plan=plan,
+                season=plan.season,
+                base_amount=Decimal("500"),
+                discount_amount=Decimal("0"),
+                final_amount=Decimal("500"),
+                payment_mode=BillingRecord.PaymentMode.INSTALLMENTS,
+                status=status,
+                first_billing_month=MONTH,
+                scheduled_installment_count=10,
+            )
+        )
+    return made
+
+
+def test_selection_page_lists_records_and_month_control(staff_client, records):
+    with frozen():
+        response = staff_client.get(preview_url())
+    assert response.status_code == 200
+    parsed = page(response)
+    assert parsed.inputs.get("month") == MONTH
+    # A GET form must never carry the CSRF token: it would leak into the URL.
+    assert "csrfmiddlewaretoken" not in parsed.inputs
+    assert parsed.checkboxes[str(records[0].pk)] is False
+    assert parsed.checkboxes[str(records[1].pk)] is False
+    assert parsed.checkboxes[str(records[3].pk)] is True
+    html = response.content.decode()
+    for name in ("Rūdis Paraugs", "Synthetic Child 2", "Synthetic Child 4"):
+        assert name in html
+
+
+def test_preview_shows_facts_and_writes_nothing(staff_client, records):
+    from apps.billing.models import BillingRecord
+    from apps.core.models import AuditEvent
+
+    before = list(BillingRecord.objects.order_by("pk").values())
+    audits = AuditEvent.objects.count()
+    with frozen():
+        response, _ = preview(staff_client, [records[0], records[1], records[3]])
+    html = response.content.decode()
+    for value in (
+        "Rūdis Paraugs",
+        "Synthetic Child 2",
+        "Synthetic Child 4",
+        MONTH,
+        "10.01.2027",
+        "preview_token",
+        "csrfmiddlewaretoken",
+    ):
+        assert value in html
+    assert re.search(r"(?<!\d)100[,.]00(?!\d)", row(html, "Rūdis Paraugs"))
+    assert re.search(r"(?<!\d)50[,.]00(?!\d)", row(html, "Synthetic Child 2"))
+    assert re.search(r"(?<!\d)150[,.]00(?!\d)", html)
+    assert re.search(r"sagatav|neapstiprin|draft", row(html, "Synthetic Child 4"), re.I)
+    assert not documents().exists()
+    assert AuditEvent.objects.count() == audits
+    assert list(BillingRecord.objects.order_by("pk").values()) == before
+
+
+def test_confirmation_issues_each_selected_row_once(staff_client, records):
+    from apps.billing.models import (
+        BillingRecord,
+        NativeInvoiceDeliveryAttempt,
+    )
+    from apps.core.models import AuditEvent
+
+    before = list(BillingRecord.objects.order_by("pk").values())
+    with frozen():
+        _, data = preview(staff_client, [records[0], records[1], records[3]])
+        response = confirm(staff_client, data)
+    assert response.status_code == 200
+    html = response.content.decode()
+    for name in ("Rūdis Paraugs", "Synthetic Child 2", "Synthetic Child 4"):
+        assert name in html
+    for name in ("Rūdis Paraugs", "Synthetic Child 2"):
+        assert re.search(r"izsnieg", row(html, name), re.I)
+    assert re.search(r"izlaist|sagatav|neizsnieg", row(html, "Synthetic Child 4"), re.I)
+
+    issued = list(documents())
+    assert len(issued) == 2
+    assert {document.billing_record_id for document in issued} == {
+        records[0].pk,
+        records[1].pk,
+    }
+    assert all(document.covered_month == MONTH for document in issued)
+    assert all(document.series == "TEST-W2" for document in issued)
+    assert len({document.number_display for document in issued}) == 2
+    assert sum(document.amount for document in issued) == Decimal("150")
+    assert not documents().filter(billing_record=records[2]).exists()
+    assert not NativeInvoiceDeliveryAttempt.objects.exists()
+
+    events = AuditEvent.objects.filter(action="native_invoice_issued")
+    assert events.count() == 2
+    for document in issued:
+        assert (
+            events.filter(
+                target_type="nativeinvoicedocument", target_id=str(document.pk)
+            ).count()
+            == 1
+        )
+    assert list(BillingRecord.objects.order_by("pk").values()) == before
+
+
+def test_replay_reports_already_issued_and_preserves_bytes(staff_client, records):
+    from apps.core.models import AuditEvent
+
+    with frozen():
+        _, data = preview(staff_client, [records[0], records[1]])
+        confirm(staff_client, data)
+        originals = [
+            (document.number_display, bytes(document.pdf_bytes), document.sha256)
+            for document in documents()
+        ]
+        replay = confirm(staff_client, data)
+    assert replay.status_code == 200
+    html = replay.content.decode()
+    for name in ("Rūdis Paraugs", "Synthetic Child 2"):
+        assert re.search(r"jau|already", row(html, name), re.I)
+    assert [
+        (document.number_display, bytes(document.pdf_bytes), document.sha256)
+        for document in documents()
+    ] == originals
+    assert AuditEvent.objects.filter(action="native_invoice_issued").count() == 2
+
+
+def test_changed_record_is_stale_and_not_issued(staff_client, records):
+    with frozen():
+        _, data = preview(staff_client, [records[0], records[1]])
+        records[0].final_amount = Decimal("900")
+        records[0].save(update_fields=["final_amount"])
+        response = confirm(staff_client, data)
+    assert response.status_code in (200, 409, 422)
+    html = response.content.decode()
+    assert re.search(r"mainīj|stale|changed", row(html, "Rūdis Paraugs"), re.I)
+    assert not documents().filter(billing_record=records[0]).exists()
+    assert documents().filter(billing_record=records[1]).exists()
+
+
+def test_render_failure_leaves_no_document_and_retry_succeeds(staff_client, records):
+    from apps.billing.models import NativeInvoiceSequence
+
+    with frozen():
+        _, data = preview(staff_client, [records[0]])
+        with patch(
+            "apps.billing.native_issuance.render_pdf",
+            side_effect=RuntimeError("synthetic failure"),
+        ):
+            failed = confirm(staff_client, data)
+        assert failed.status_code == 200
+        assert re.search(
+            r"neizdev|failed|kļūd", row(failed.content.decode(), "Rūdis Paraugs"), re.I
+        )
+        assert not documents().filter(billing_record=records[0]).exists()
+        assert not NativeInvoiceSequence.objects.filter(series="TEST-W2").exists()
+        retry = confirm(staff_client, data)
+    assert retry.status_code == 200
+    assert documents().filter(billing_record=records[0], covered_month=MONTH).count() == 1
+
+
+def test_confirmation_requires_permission_csrf_and_enabled_series(
+    staff_client, records, settings
+):
+    with frozen():
+        _, data = preview(staff_client, records[:2])
+        assert staff_client.post(confirm_url(), {}).status_code == 403
+
+        denied_user = get_user_model().objects.create_user(
+            username="batch-no-issue", is_staff=True
+        )
+        denied = Client(enforce_csrf_checks=True)
+        denied.force_login(denied_user)
+        denied.cookies["csrftoken"] = staff_client.cookies["csrftoken"].value
+        assert denied.post(confirm_url(), data).status_code in (403, 404)
+        assert denied.get(preview_url()).status_code in (403, 404)
+
+        settings.NATIVE_INVOICE_SERIES = ""
+        assert staff_client.post(confirm_url(), data).status_code in (
+            400,
+            403,
+            404,
+            409,
+            422,
+        )
+        assert staff_client.get(
+            preview_url(), {"month": MONTH, "records": [records[0].pk]}
+        ).status_code in (403, 404)
+    assert not documents().exists()
+
+
+def test_tampered_token_and_invalid_month_are_rejected(staff_client, records):
+    with frozen():
+        _, data = preview(staff_client, [records[0]])
+        tampered = dict(data)
+        tampered["preview_token"] = data["preview_token"][:-2] + "AA"
+        assert staff_client.post(confirm_url(), tampered).status_code == 400
+        invalid = staff_client.get(
+            preview_url(), {"month": "2027-13", "records": [records[0].pk]}
+        )
+        assert invalid.status_code == 400
+        partial = staff_client.get(preview_url(), {"month": MONTH})
+        assert partial.status_code == 200
+        assert page(partial).inputs.get("month") == MONTH
+    assert not documents().exists()
+
+
+def test_confirmation_uses_only_the_signed_selection(staff_client, records):
+    with frozen():
+        _, data = preview(staff_client, [records[0]])
+        tampered = dict(data)
+        tampered["records"] = [str(records[1].pk)]
+        tampered["month"] = "2027-02"
+        response = confirm(staff_client, tampered)
+    assert response.status_code == 200
+    assert [document.billing_record_id for document in documents()] == [records[0].pk]
+    assert documents().get().covered_month == MONTH
+
+
+def test_preview_and_replay_describe_the_immutable_document(staff_client, records):
+    """Issued evidence wins over live rows, in the preview and on replay."""
+    from apps.billing.models import NativeInvoiceDocument
+
+    with frozen():
+        _, data = preview(staff_client, [records[0]])
+        confirm(staff_client, data)
+        original = NativeInvoiceDocument.objects.get()
+        # The live record and member change after issuance; the evidence must
+        # not follow them.
+        records[0].final_amount = Decimal("900")
+        records[0].status = "draft"
+        records[0].save(update_fields=["final_amount", "status"])
+        records[0].member.full_name = "Changed Child"
+        records[0].member.save(update_fields=["full_name"])
+
+        again, replay_data = preview(staff_client, [records[0]])
+        replay = confirm(staff_client, replay_data)
+
+    preview_html = again.content.decode()
+    assert "Jau izsniegts" in row(preview_html, "Rūdis Paraugs")
+    assert "Changed Child" not in row(preview_html, "Rūdis Paraugs")
+    assert original.number_display in preview_html
+    assert re.search(r"(?<!\d)100[,.]00(?!\d)", row(preview_html, "Rūdis Paraugs"))
+
+    replay_html = replay.content.decode()
+    assert re.search(r"jau|already", row(replay_html, "Rūdis Paraugs"), re.I)
+    assert "Changed Child" not in row(replay_html, "Rūdis Paraugs")
+    assert original.number_display in replay_html
+    assert re.search(r"(?<!\d)100[,.]00(?!\d)", row(replay_html, "Rūdis Paraugs"))
+    stored = NativeInvoiceDocument.objects.get()
+    assert stored.pk == original.pk
+    assert stored.amount == Decimal("100")
+    assert stored.member_name == "Rūdis Paraugs"
+
+
+def test_totals_are_summed_per_currency(staff_client, records):
+    """Amounts in different currencies are never added together."""
+    from apps.billing import native_batch
+    from apps.billing.models import BillingRecord, MembershipPlan
+    from apps.members.models import Member
+
+    plan = MembershipPlan.objects.create(
+        name="Synthetic USD",
+        season="2026/2027",
+        currency="USD",
+        annual_amount=Decimal("500"),
+        installment_count=10,
+        first_installment_month=1,
+        payment_due_day=20,
+        skip_months="7,12",
+    )
+    usd = BillingRecord.objects.create(
+        member=Member.objects.create(
+            full_name="Synthetic Child 9",
+            guardian=make_guardian(
+                full_name="Guardian 9", email="batch9@example.invalid"
+            ),
+        ),
+        plan=plan,
+        season=plan.season,
+        base_amount=Decimal("500"),
+        discount_amount=Decimal("0"),
+        final_amount=Decimal("500"),
+        payment_mode=BillingRecord.PaymentMode.INSTALLMENTS,
+        status=BillingRecord.Status.CONFIRMED,
+        first_billing_month=MONTH,
+        scheduled_installment_count=10,
+    )
+    with frozen():
+        built = native_batch.build_preview(
+            month=MONTH,
+            record_ids=[records[0].pk, usd.pk],
+            series="TEST-W2",
+        )
+        response, _ = preview(staff_client, [records[0], usd])
+    assert [(total.currency, total.amount) for total in built.totals] == [
+        ("EUR", Decimal("100.00")),
+        ("USD", Decimal("50.00")),
+    ]
+    html = response.content.decode()
+    assert "100,00 €" in html
+    assert "50,00 USD" in html
+    # No cross-currency sum is ever rendered.
+    assert "150,00" not in html
+
+
+def test_malformed_selection_is_rejected_without_a_crash(staff_client, records):
+    with frozen():
+        for raw in ("٢٠٢٧", "9" * 30, "abc", "-1", "0"):
+            response = staff_client.get(
+                preview_url(), {"month": MONTH, "records": [raw]}
+            )
+            assert response.status_code == 400, raw
+    assert not documents().exists()
+
+
+def test_unexpected_failure_log_carries_no_details(
+    staff_client, records, caplog
+):
+    with frozen():
+        _, data = preview(staff_client, [records[0]])
+        with caplog.at_level("DEBUG"):
+            with patch(
+                "apps.billing.native_issuance.render_pdf",
+                side_effect=RuntimeError("Rūdis Paraugs render input"),
+            ):
+                failed = confirm(staff_client, data)
+    assert failed.status_code == 200
+    assert re.search(r"neizdev", row(failed.content.decode(), "Rūdis Paraugs"), re.I)
+    assert "Rūdis Paraugs render input" not in caplog.text
+    assert "Rūdis Paraugs" not in caplog.text
+    assert not documents().exists()
+
+
+def test_batch_touches_no_delivery_provider_or_queue_boundary(
+    staff_client, records, monkeypatch
+):
+    from apps.billing.models import NativeInvoiceDeliveryAttempt
+    from apps.integrations import invoice_platform
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("batch issuance reached a delivery or provider boundary")
+
+    monkeypatch.setattr("requests.sessions.Session.request", forbidden)
+    monkeypatch.setattr("django.core.mail.get_connection", forbidden)
+    monkeypatch.setattr("django_q.tasks.async_task", forbidden)
+    for name in (
+        "ensure_product",
+        "ensure_client",
+        "create_invoice",
+        "email_invoice",
+        "fetch_invoice_payment",
+        "cancel_invoice",
+        "archive_invoice",
+    ):
+        monkeypatch.setattr(invoice_platform, name, forbidden)
+    with frozen():
+        _, data = preview(staff_client, [records[0]])
+        assert confirm(staff_client, data).status_code == 200
+    assert documents().count() == 1
+    assert not NativeInvoiceDeliveryAttempt.objects.exists()

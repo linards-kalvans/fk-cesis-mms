@@ -913,7 +913,10 @@ def billing_view(request, pk: int):
 
 @staff_member_required
 def invoices_view(request):
+    from django.urls import reverse
+
     from apps.admin_hub import invoices as invoice_queries
+    from apps.billing import native_issuance
 
     tab = invoice_queries.normalize_invoice_tab(request.GET.get("tab"))
     queryset = invoice_queries.invoice_queryset(tab)
@@ -921,6 +924,15 @@ def invoices_view(request):
     # so a figure describing only the current page would understate it.
     totals = invoice_queries.invoice_totals(queryset)
     rows, page_obj = invoice_queries.invoice_page(queryset, request.GET.get("page"))
+    # The batch entry needs both the issuance capability and an explicit TEST
+    # series; without either the confirmation endpoint 404s, so the link hides
+    # rather than leading to a dead end.
+    native_batch_url = (
+        reverse("admin_hub:native-batch-preview")
+        if native_issuance.configured_series()
+        and native_issuance.user_can_issue(request.user)
+        else ""
+    )
     return render(
         request,
         "admin_hub/invoices.html",
@@ -932,6 +944,7 @@ def invoices_view(request):
             "rows": rows,
             "page_obj": page_obj,
             "payment_badge_classes": invoice_queries.PAYMENT_BADGE_CLASSES,
+            "native_batch_url": native_batch_url,
         },
     )
 
