@@ -267,6 +267,10 @@ NATIVE_INVOICE_TEST_CORRECTIONS_ENABLED = (
 # {str(document_id): {source_id: state}}. Never writable by HTTP and empty by
 # default; only test settings populate it.
 NATIVE_INVOICE_TEST_EVIDENCE_FIXTURES: dict[str, dict[str, str]] = {}
+# Process-owned synthetic termination evidence allowlist. Shape:
+# {str(billing_record_id): source_id}. Never writable by HTTP and empty by
+# default; only test settings populate it.
+NATIVE_INVOICE_TEST_TERMINATION_FIXTURES: dict[str, str] = {}
 
 # Localization / time zone. Datetimes are stored in UTC (USE_TZ); TIME_ZONE is
 # the project's local zone used for `timezone.localtime()` and admin rendering.

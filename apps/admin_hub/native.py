@@ -13,7 +13,7 @@ staff endpoints which 404 in the same situations.
 
 from __future__ import annotations
 
-from apps.billing import native_delivery, native_issuance
+from apps.billing import native_corrections, native_delivery, native_issuance
 from apps.billing.models import BillingRecord
 
 
@@ -100,6 +100,46 @@ def _recovery_history(request, application, record: BillingRecord | None) -> dic
     return {"native_recovery_panel": bool(rows), "native_recovery_documents": rows}
 
 
+def _correction_panel(request, application, record: BillingRecord | None) -> dict:
+    """Discoverable correction/termination links for correction-only staff."""
+    from django.urls import reverse
+
+    from apps.billing.models import NativeInvoiceDocument
+
+    if record is None or not (
+        native_corrections.corrections_enabled()
+        and native_corrections.user_can_correct(request.user)
+    ):
+        return {
+            "native_correction_panel": False,
+            "native_correction_documents": [],
+            "native_termination_url": "",
+        }
+    documents = list(
+        NativeInvoiceDocument.objects.filter(billing_record=record).order_by(
+            "-covered_month"
+        )
+    )
+    rows = [
+        {
+            "document": document,
+            "correction_url": reverse(
+                "admin_hub:native-correction", args=[application.pk, document.pk]
+            ),
+        }
+        for document in documents
+        if native_corrections.is_test_document(document)
+    ]
+    return {
+        "native_correction_panel": True,
+        "native_correction_documents": rows,
+        "native_termination_url": reverse(
+            "admin_hub:native-termination-correction",
+            args=[application.pk, record.pk],
+        ),
+    }
+
+
 def native_panel(request, application, record: BillingRecord | None) -> dict:
     """Context for the billing page's native block (empty when not available)."""
     from django.urls import reverse
@@ -112,12 +152,14 @@ def native_panel(request, application, record: BillingRecord | None) -> dict:
             "native_panel": False,
             "native_series_enabled": False,
             **_recovery_history(request, application, record),
+            **_correction_panel(request, application, record),
         }
     if record is None or not native_issuance.user_can_issue(request.user):
         return {
             "native_panel": False,
             "native_series_enabled": True,
             **_recovery_history(request, application, record),
+            **_correction_panel(request, application, record),
         }
 
     can_deliver = native_delivery.delivery_enabled() and (
@@ -125,6 +167,10 @@ def native_panel(request, application, record: BillingRecord | None) -> dict:
     )
     can_recover = native_delivery.delivery_enabled() and (
         native_delivery.user_can_recover(request.user)
+    )
+    can_correct = (
+        native_corrections.corrections_enabled()
+        and native_corrections.user_can_correct(request.user)
     )
     documents = list(
         NativeInvoiceDocument.objects.filter(billing_record=record)
@@ -143,6 +189,15 @@ def native_panel(request, application, record: BillingRecord | None) -> dict:
                     "admin_hub:native-delivery", args=[application.pk, document.pk]
                 ),
                 "attempt": getattr(document, "delivery_attempt", None),
+                "correction_url": (
+                    reverse(
+                        "admin_hub:native-correction",
+                        args=[application.pk, document.pk],
+                    )
+                    if can_correct
+                    and native_corrections.is_test_document(document)
+                    else ""
+                ),
             }
         )
     return {
@@ -162,4 +217,13 @@ def native_panel(request, application, record: BillingRecord | None) -> dict:
         # recovery card is not rendered a second time.
         "native_recovery_panel": False,
         "native_recovery_documents": [],
+        "native_termination_url": (
+            reverse(
+                "admin_hub:native-termination-correction",
+                args=[application.pk, record.pk],
+            )
+            if can_correct
+            else ""
+        ),
+        **_correction_panel(request, application, record),
     }

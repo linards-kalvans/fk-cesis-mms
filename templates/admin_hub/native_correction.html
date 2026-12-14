@@ -15,7 +15,7 @@
       <p class="page-sub">
         Vietējais TEST rēķins <strong>{{ document.number_display }}</strong>
         · pārklātais mēnesis <strong>{{ document.covered_month }}</strong>
-        · summa <strong>{{ document.amount }} {{ document.currency }}</strong>
+        · sākotnējā summa <strong>{{ document.amount }} {{ currency }}</strong>
       </p>
     </div>
   </div>
@@ -30,9 +30,18 @@
         <tbody>
           <tr><th>Numurs</th><td>{{ document.number_display }}</td></tr>
           <tr><th>Pārklātais mēnesis</th><td>{{ document.covered_month }}</td></tr>
-          <tr><th>Summa</th><td>{{ document.amount }} {{ document.currency }}</td></tr>
+          <tr><th>Sākotnējā summa</th><td>{{ document.amount }} {{ currency }}</td></tr>
           <tr><th>SHA-256</th><td>{{ document.sha256 }}</td></tr>
-          <tr><th>Atlikums</th><td>{{ outstanding }}</td></tr>
+          <tr>
+            <th>Atlikums</th>
+            <td>
+              {% if balance.verified %}
+                {{ balance.outstanding_text }} ({{ balance.outstanding_display }})
+              {% else %}
+                {{ balance.display }}
+              {% endif %}
+            </td>
+          </tr>
         </tbody>
       </table>
       <p class="hint">
@@ -49,9 +58,11 @@
       <div class="card__body">
         <table class="grid">
           <tbody>
-            <tr><th>Darbība</th><td>{{ preview.kind }}</td></tr>
-            <tr><th>Summa</th><td>{{ preview.amount_text }} ({{ preview.amount_display }})</td></tr>
-            <tr><th>Atlikums pirms</th><td>{{ preview.outstanding_text }}</td></tr>
+            <tr><th>Darbība</th><td>{{ preview.kind_label }}</td></tr>
+            <tr><th>Summa</th><td>{{ preview.amount_text }} {{ preview.currency }} ({{ preview.amount_display }})</td></tr>
+            <tr><th>Pašreizējais verificētais atlikums</th><td>{{ preview.current_balance_text }} {{ preview.currency }} ({{ preview.current_balance_display }})</td></tr>
+            <tr><th>Rezultāts</th><td>{{ preview.result_label }}</td></tr>
+            <tr><th>Atlikums pēc darbības</th><td>{{ preview.resulting_balance_text }} {{ preview.currency }} ({{ preview.resulting_balance_display }})</td></tr>
             <tr><th>Iemesls</th><td>{{ preview.reason }}</td></tr>
           </tbody>
         </table>
@@ -68,7 +79,17 @@
         <h2 class="anton">Korekcija reģistrēta</h2>
       </div>
       <div class="card__body">
-        <p>Korekcija #{{ correction.pk }} ({{ correction.kind }}) — {{ correction.amount }} EUR.</p>
+        <p>Korekcija #{{ correction.pk }} ({{ correction.get_kind_display }}) — {{ correction.amount }} {{ currency }}.</p>
+        {% if committed_balance %}
+          <p>
+            Atlikums pēc apstiprināšanas:
+            {% if committed_balance.verified %}
+              {{ committed_balance.outstanding_text }} ({{ committed_balance.outstanding_display }})
+            {% else %}
+              {{ committed_balance.display }}
+            {% endif %}
+          </p>
+        {% endif %}
       </div>
     </section>
   {% else %}
@@ -82,8 +103,8 @@
           <div class="f">
             <label for="correction-kind">Darbība</label>
             <select name="kind" id="correction-kind">
-              <option value="credit" {% if kind == "credit" %}selected{% endif %}>credit</option>
-              <option value="void" {% if kind == "void" %}selected{% endif %}>void</option>
+              <option value="credit" {% if kind == "credit" %}selected{% endif %}>Kredīts</option>
+              <option value="void" {% if kind == "void" %}selected{% endif %}>Anulēšana</option>
             </select>
           </div>
           <div class="f">
@@ -108,7 +129,7 @@
       <div class="card__body">
         <ul>
           {% for item in existing_corrections %}
-            <li>{{ item.pk }} — {{ item.kind }} — {{ item.amount }}</li>
+            <li>{{ item.pk }} — {{ item.get_kind_display }} — {{ item.amount }} {{ currency }}</li>
           {% endfor %}
         </ul>
       </div>

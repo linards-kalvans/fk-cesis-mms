@@ -30,6 +30,7 @@ from typing import Any, cast
 from django.conf import settings
 from django.core import signing
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.billing import native_issuance
@@ -40,6 +41,7 @@ from apps.billing.models import (
     NativeInvoiceDeliveryAttempt,
     NativeInvoiceDocument,
     NativeInvoicePaymentEvidence,
+    NativeInvoiceTerminationEvidence,
 )
 from apps.core.audit import record_audit_event
 from apps.core.models import AuditEvent
@@ -49,8 +51,16 @@ CORRECTION_PERMISSION = "billing.correct_native_invoice"
 DOCUMENT_PREVIEW_SALT = "billing.native-correction.document-preview"
 TERMINATION_PREVIEW_SALT = "billing.native-correction.termination-preview"
 PREVIEW_MAX_AGE_SECONDS = 24 * 60 * 60
+MAX_AMOUNT_RAW_LENGTH = 32
+MAX_REASON_LENGTH = 2000
 
 EVIDENCE_VERIFIED_ZERO = "verified_zero"
+
+KIND_LABELS = {
+    "credit": "Kredīts",
+    "void": "Anulēšana",
+    "cancel": "Atcelšana",
+}
 
 _CENTS = Decimal("0.01")
 _AMOUNT_PATTERN = re.compile(r"^[0-9]+(\.[0-9]{1,2})?$")
@@ -80,6 +90,14 @@ class DocumentCorrectionPreview:
     token: str
     outstanding_text: str
     evidence_state: str
+    kind_label: str = ""
+    currency: str = "EUR"
+    integer_text: str = ""
+    current_balance_text: str = ""
+    current_balance_display: str = ""
+    resulting_balance_text: str = ""
+    resulting_balance_display: str = ""
+    result_label: str = ""
 
 
 @dataclass(frozen=True)
@@ -87,10 +105,15 @@ class TerminationItem:
     month: str
     kind: str  # "credit" (issued document) or "cancel" (unissued obligation)
     amount: Decimal
+    currency: str = "EUR"
     installment_id: int | None = None
     document_id: int | None = None
     document_number: str = ""
     description: str = ""
+    current_balance_text: str = ""
+    current_balance_display: str = ""
+    resulting_balance_text: str = ""
+    resulting_balance_display: str = ""
 
     @property
     def amount_text(self) -> str:
@@ -98,7 +121,11 @@ class TerminationItem:
 
     @property
     def amount_display(self) -> str:
-        return native_issuance.format_money(self.amount)
+        return native_issuance.format_money(self.amount, self.currency)
+
+    @property
+    def kind_label(self) -> str:
+        return KIND_LABELS.get(self.kind, self.kind)
 
     @property
     def expected_result(self) -> str:
@@ -143,9 +170,12 @@ def user_can_correct(user: Any) -> bool:
     return _staff_capability(user, CORRECTION_PERMISSION)
 
 
-def _is_test_document(document: Any) -> bool:
+def is_test_document(document: Any) -> bool:
     series = str(getattr(document, "series", "") or "").strip()
     return bool(native_issuance.SERIES_PATTERN.match(series)) and series.startswith("TEST-")
+
+
+_is_test_document = is_test_document
 
 
 def _require_correction_actor(actor: Any) -> None:
@@ -258,6 +288,97 @@ def record_synthetic_payment_evidence(
         return evidence
 
 
+def _termination_fixture_source(record: Any) -> str | None:
+    mapping = getattr(settings, "NATIVE_INVOICE_TEST_TERMINATION_FIXTURES", {}) or {}
+    if not isinstance(mapping, dict):
+        return None
+    source = mapping.get(str(getattr(record, "pk", "")))
+    if not isinstance(source, str) or not source.strip() or source != source.strip():
+        return None
+    return source
+
+
+def record_synthetic_termination_evidence(*, record, actor, source_id):
+    """Create durable, record-bound synthetic termination evidence (TEST only).
+
+    No HTTP endpoint exists. Requires the correction gate, a valid configured
+    TEST series, the dedicated correction capability, a confirmed local record
+    and an exact process-owned allowlist match. Runs under the billing-record
+    lock and preserves the record, actor and source ID.
+    """
+    _require_evidence_boundary(actor)
+    if not native_issuance.configured_series():
+        raise ValueError("valid_test_series_required")
+    if not isinstance(source_id, str) or not source_id.strip() or source_id != source_id.strip():
+        raise ValueError("termination_source_not_allowlisted")
+    if str(getattr(record, "status", "")) != str(BillingRecord.Status.CONFIRMED):
+        raise ValueError("record_not_confirmed")
+    if _record_provider_conflict(record):
+        raise ValueError("record_provider_state_conflict")
+    if _termination_fixture_source(record) != source_id:
+        raise ValueError("termination_source_not_allowlisted")
+    with transaction.atomic():
+        locked = (
+            BillingRecord.objects.select_for_update(of=("self",))
+            .select_related("plan", "member__guardian", "agreement")
+            .get(pk=record.pk)
+        )
+        if str(locked.status) != str(BillingRecord.Status.CONFIRMED):
+            raise CorrectionRejected("record_not_confirmed", 409)
+        if _record_provider_conflict(locked):
+            raise CorrectionRejected("record_provider_state_conflict", 409)
+        if _termination_fixture_source(locked) != source_id:
+            raise CorrectionRejected("termination_source_not_allowlisted", 409)
+        conflicting = (
+            NativeInvoiceTerminationEvidence.objects.filter(record_id=locked.pk)
+            .exclude(source_id=source_id)
+            .exists()
+        )
+        if conflicting:
+            raise CorrectionRejected("termination_evidence_conflict", 409)
+        evidence, _created = NativeInvoiceTerminationEvidence.objects.get_or_create(
+            record=locked,
+            source_id=source_id,
+            defaults={"actor": actor if getattr(actor, "pk", None) else None},
+        )
+        return evidence
+
+
+def _termination_evidence_state(record: Any) -> tuple[str, str, list[NativeInvoiceTerminationEvidence]]:
+    rows = list(
+        NativeInvoiceTerminationEvidence.objects.filter(
+            record_id=record.pk
+        ).order_by("pk")
+    )
+    source = _termination_fixture_source(record)
+    if source is None:
+        return ("revoked" if rows else "missing", "", rows)
+    if not rows:
+        return ("missing", source, rows)
+    if any(row.source_id != source for row in rows):
+        return ("conflicting", source, rows)
+    return ("verified", source, rows)
+
+
+def _require_termination_evidence(record: Any) -> str:
+    if not native_issuance.configured_series():
+        raise CorrectionRejected("valid_test_series_required", 409)
+    if str(getattr(record, "status", "")) != str(BillingRecord.Status.CONFIRMED):
+        raise CorrectionRejected("record_not_confirmed", 409)
+    conflict = _record_provider_conflict(record)
+    if conflict:
+        raise CorrectionRejected("conflicting_provider_state", 409)
+    state, source, _rows = _termination_evidence_state(record)
+    if state != "verified":
+        code = {
+            "missing": "termination_evidence_missing",
+            "revoked": "termination_evidence_revoked",
+            "conflicting": "termination_evidence_conflicting",
+        }.get(state, "termination_evidence_missing")
+        raise CorrectionRejected(code, 409)
+    return source
+
+
 def _evidence_rows(document: Any) -> list[NativeInvoicePaymentEvidence]:
     return list(
         NativeInvoicePaymentEvidence.objects.filter(document_id=document.pk).order_by("pk")
@@ -319,10 +440,27 @@ def effective_signed_opening_adjustments(document: Any) -> Decimal:
 
 
 def _allocations_for(document: Any) -> Decimal:
-    value = net_valid_allocations(document)
-    if value is None:
-        return Decimal("0.00")
-    return _money(value)
+    try:
+        value = net_valid_allocations(document)
+    except CorrectionRejected:
+        raise
+    except Exception:
+        raise CorrectionRejected("allocation_state_invalid", 409) from None
+    if value is None or isinstance(value, bool):
+        raise CorrectionRejected("allocation_state_invalid", 409)
+    if isinstance(value, Decimal):
+        raw = value
+    else:
+        try:
+            raw = Decimal(str(value))
+        except (InvalidOperation, ValueError, TypeError):
+            raise CorrectionRejected("allocation_state_invalid", 409) from None
+    if not raw.is_finite():
+        raise CorrectionRejected("allocation_state_invalid", 409)
+    result = _money(raw)
+    if result < Decimal("0.00"):
+        raise CorrectionRejected("allocation_state_invalid", 409)
+    return result
 
 
 def _outstanding_breakdown(document: Any) -> dict[str, Any]:
@@ -347,8 +485,6 @@ def _outstanding_breakdown(document: Any) -> dict[str, Any]:
         outstanding = _money(
             _money(document.amount) + opening - allocations - _money(credits)
         )
-        if outstanding < Decimal("0.00"):
-            outstanding = Decimal("0.00")
     return {
         "allocations": allocations,
         "opening": opening,
@@ -413,10 +549,14 @@ def append_correction_audit(
 
 
 def _normalize_reason(reason: Any) -> str:
-    if not isinstance(reason, str):
+    if not isinstance(reason, str) or len(reason) > MAX_REASON_LENGTH:
         raise CorrectionRejected("reason_required", 400)
+    if any(ord(char) < 32 and char not in "\n\r\t" for char in reason):
+        raise CorrectionRejected("reason_invalid", 400)
     text = reason.strip()
     if not text:
+        raise CorrectionRejected("reason_required", 400)
+    if len(text) > MAX_REASON_LENGTH:
         raise CorrectionRejected("reason_required", 400)
     return text
 
@@ -428,14 +568,20 @@ def _parse_amount(amount: Any) -> Decimal:
         text = amount.strip()
     else:
         text = ""
-    if not _AMOUNT_PATTERN.match(text):
+    if not text or len(text) > MAX_AMOUNT_RAW_LENGTH:
         raise CorrectionRejected("amount_invalid", 422)
-    value = _money(Decimal(text))
+    if not _AMOUNT_PATTERN.match(text) or len(text) > 12:
+        raise CorrectionRejected("amount_invalid", 422)
+    try:
+        raw = Decimal(text)
+    except (InvalidOperation, ValueError):
+        raise CorrectionRejected("amount_invalid", 422) from None
+    if not raw.is_finite():
+        raise CorrectionRejected("amount_invalid", 422)
+    value = _money(raw)
     if value <= Decimal("0.00") or value > Decimal("999999.99"):
         raise CorrectionRejected("amount_invalid", 422)
-    # Reject amounts that would be changed by quantization (e.g. >2 decimals
-    # are already rejected by the pattern, this also protects exponent forms).
-    if value != Decimal(text):
+    if value != raw:
         raise CorrectionRejected("amount_invalid", 422)
     return value
 
@@ -488,6 +634,136 @@ def _plan_fields(record: BillingRecord) -> dict[str, Any]:
     }
 
 
+def _record_provider_conflict(record: Any) -> str:
+    """A legacy/provider mirror cannot prove zero and conflicts with D4."""
+    payment_status = str(getattr(record, "payment_status", "") or "")
+    if payment_status in ("paid", "partial"):
+        return "record_provider_paid_or_partial"
+    if getattr(record, "external_status", ""):
+        return "record_legacy_provider_state"
+    if getattr(record, "external_error_code", ""):
+        return "record_legacy_provider_error"
+    if getattr(record, "payment_error_code", ""):
+        return "record_provider_payment_error"
+    return ""
+
+
+def _invoice_payment_conflict(invoice: Any) -> str:
+    """Any paid/partial/positive-payment mirror evidence is unsafe for D4."""
+    payment_status = str(getattr(invoice, "payment_status", "") or "")
+    if payment_status in ("paid", "partial"):
+        return "installment_paid_or_partial"
+    try:
+        paid_to_date = Decimal(getattr(invoice, "paid_to_date", None) or "0.00")
+    except (InvalidOperation, ValueError, TypeError):
+        return "installment_payment_state_invalid"
+    if paid_to_date > Decimal("0.00"):
+        return "installment_positive_paid_to_date"
+    balance = getattr(invoice, "balance", None)
+    amount = getattr(invoice, "amount", None)
+    if balance is not None:
+        try:
+            balance_value = Decimal(balance)
+            amount_value = Decimal(amount) if amount is not None else None
+        except (InvalidOperation, ValueError, TypeError):
+            return "installment_balance_invalid"
+        if amount_value is None or balance_value != amount_value:
+            return "installment_balance_indicates_payment"
+    if getattr(invoice, "last_payment_date", None) is not None:
+        return "installment_payment_date_present"
+    if payment_status and payment_status != "unpaid":
+        return "installment_payment_state_conflict"
+    return ""
+
+
+def _document_linked_installments(document: Any) -> list[BillingInvoice]:
+    rows: list[BillingInvoice] = []
+    try:
+        invoices = document.billing_record.invoices.all()
+    except Exception:
+        invoices = BillingInvoice.objects.filter(
+            billing_record_id=document.billing_record_id
+        )
+    for invoice in invoices:
+        if invoice_month(invoice) == document.covered_month:
+            rows.append(invoice)
+    return rows
+
+
+def _document_provider_conflict(
+    record: Any, document: Any, *, check_record: bool = True
+) -> str:
+    if check_record:
+        conflict = _record_provider_conflict(record)
+        if conflict:
+            return conflict
+    for invoice in _document_linked_installments(document):
+        if (
+            getattr(invoice, "external_invoice_id", "")
+            or getattr(invoice, "external_status", "")
+            or getattr(invoice, "sent_at", None) is not None
+        ):
+            return "installment_legacy_provider_state"
+        conflict = _invoice_payment_conflict(invoice)
+        if conflict:
+            return conflict
+    return ""
+
+
+def document_balance_context(document: Any) -> dict[str, Any]:
+    """Fresh, evidence-gated balance presentation for the correction GET."""
+    state = evidence_state(document)
+    if state != "verified":
+        return {
+            "verified": False,
+            "state": state,
+            "outstanding_text": "",
+            "outstanding_display": "",
+            "display": "Nav pārbaudīts",
+        }
+    try:
+        conflict = _document_provider_conflict(document.billing_record, document)
+    except Exception:
+        conflict = "provider_state_unavailable"
+    if conflict:
+        return {
+            "verified": False,
+            "state": "conflicting_provider_state",
+            "outstanding_text": "",
+            "outstanding_display": "",
+            "display": "Nav pārbaudīts",
+        }
+    try:
+        breakdown = _outstanding_breakdown(document)
+    except CorrectionRejected:
+        return {
+            "verified": False,
+            "state": "balance_unavailable",
+            "outstanding_text": "",
+            "outstanding_display": "",
+            "display": "Nav pieejams",
+        }
+    value = breakdown["outstanding"]
+    if value < Decimal("0.00"):
+        return {
+            "verified": False,
+            "state": "corrupt_negative_balance",
+            "outstanding_text": "",
+            "outstanding_display": "",
+            "display": "Nav pieejams",
+        }
+    text = _money_text(value)
+    return {
+        "verified": True,
+        "state": "verified",
+        "outstanding_text": text,
+        "outstanding_display": native_issuance.format_money(
+            value, document.currency or "EUR"
+        ),
+        "display": text,
+    }
+
+
 def _document_financial_state(record: BillingRecord, document: NativeInvoiceDocument) -> dict[str, Any]:
     evidence_rows = _evidence_rows(document)
     entries = _fixture_entries(document)
@@ -510,6 +786,7 @@ def _document_financial_state(record: BillingRecord, document: NativeInvoiceDocu
         .values_list("pk", "status")
         .first()
     )
+    linked = _document_linked_installments(document)
     return {
         "version": 1,
         "document_id": document.pk,
@@ -536,6 +813,18 @@ def _document_financial_state(record: BillingRecord, document: NativeInvoiceDocu
             [c.pk, c.kind, _money_text(c.amount)] for c in corrections
         ],
         "delivery_attempt": list(attempt) if attempt is not None else None,
+        "provider_conflict": _document_provider_conflict(record, document),
+        "linked_installments": [
+            {
+                "id": row.pk,
+                "payment_status": row.payment_status,
+                "paid_to_date": _money_text(row.paid_to_date or "0.00"),
+                "balance": str(row.balance) if row.balance is not None else None,
+                "amount": _money_text(row.amount),
+                "cancelled_at": str(row.cancelled_at) if row.cancelled_at else None,
+            }
+            for row in linked
+        ],
     }
 
 
@@ -577,11 +866,15 @@ def _validate_document_correction(
             }.get(state["evidence_state"], "unverified_payment_evidence"),
             409,
         )
+    if state.get("provider_conflict"):
+        raise CorrectionRejected("conflicting_provider_state", 409)
     allocations = Decimal(state["allocations"])
     if allocations > Decimal("0.00"):
         raise CorrectionRejected("allocation_conflict", 409)
     breakdown = _outstanding_breakdown(document)
     current = breakdown["outstanding"]
+    if current < Decimal("0.00"):
+        raise CorrectionRejected("corrupt_negative_balance", 409)
     if kind == NativeInvoiceCorrection.Kind.CREDIT:
         if amount > current or current <= Decimal("0.00"):
             raise CorrectionRejected("insufficient_outstanding", 409)
@@ -656,19 +949,35 @@ def preview_document_correction(
         salt=DOCUMENT_PREVIEW_SALT,
         compress=True,
     )
+    currency = document.currency or record.plan.currency or "EUR"
+    current = Decimal(state["outstanding"])
+    if kind_text == NativeInvoiceCorrection.Kind.VOID:
+        resulting = Decimal("0.00")
+        result_label = "Rēķins tiek anulēts"
+    else:
+        resulting = _money(current - amount_value)
+        result_label = "Kredīts tiek piemērots"
+    if resulting < Decimal("0.00"):
+        raise CorrectionRejected("corrupt_negative_balance", 409)
     return DocumentCorrectionPreview(
         document=document,
         record=record,
         kind=kind_text,
         amount=amount_value,
         amount_text=amount_text,
-        amount_display=native_issuance.format_money(
-            amount_value, document.currency or "EUR"
-        ),
+        amount_display=native_issuance.format_money(amount_value, currency),
         reason=reason_text,
         token=token,
         outstanding_text=_money_text(state["outstanding"]),
         evidence_state=state["evidence_state"],
+        kind_label=KIND_LABELS.get(kind_text, kind_text),
+        currency=currency,
+        integer_text=amount_text,
+        current_balance_text=_money_text(current),
+        current_balance_display=native_issuance.format_money(current, currency),
+        resulting_balance_text=_money_text(resulting),
+        resulting_balance_display=native_issuance.format_money(resulting, currency),
+        result_label=result_label,
     )
 
 
@@ -767,7 +1076,7 @@ def _parse_id_list(values: Any) -> list[int]:
         text = str(value).strip()
         if not text:
             continue
-        if not _ID_PATTERN.match(text):
+        if len(text) > 19 or not _ID_PATTERN.match(text):
             raise CorrectionRejected("selection_invalid", 400)
         number = int(text)
         if number <= 0 or number > MAX_ID:
@@ -787,7 +1096,7 @@ def _parse_month_list(values: Any) -> list[str]:
         text = str(value).strip()
         if not text:
             continue
-        if not MONTH_PATTERN.match(text):
+        if len(text) > 7 or not MONTH_PATTERN.match(text):
             raise CorrectionRejected("month_invalid", 400)
         if text not in months:
             months.append(text)
@@ -816,6 +1125,7 @@ def _month_start(month: str) -> date:
 
 
 def _termination_prerequisites(record: BillingRecord, *, require_reached: bool) -> date:
+    _require_termination_evidence(record)
     member = record.member
     if str(member.status) != "discontinued":
         raise CorrectionRejected("member_not_discontinued", 409)
@@ -872,6 +1182,7 @@ def _resolve_termination_items(
         raise CorrectionRejected("selection_required", 400)
 
     effective_month_start = date(effective_date.year, effective_date.month, 1)
+    currency = record.plan.currency or "EUR"
     items: list[TerminationItem] = []
     obligations: dict[str, Decimal] | None = None
     for month in sorted(month_to_installment):
@@ -888,6 +1199,8 @@ def _resolve_termination_items(
             doc_state = _document_financial_state(record, document)
             if doc_state["evidence_state"] != "verified":
                 _require_verified_zero_evidence(document)
+            if doc_state.get("provider_conflict"):
+                raise CorrectionRejected("conflicting_provider_state", 409)
             if Decimal(doc_state["allocations"]) > Decimal("0.00"):
                 raise CorrectionRejected("allocation_conflict", 409)
             if document.amount <= Decimal("0.00"):
@@ -895,18 +1208,30 @@ def _resolve_termination_items(
             if doc_state["corrections"] or doc_state["outstanding"] == "0.00":
                 raise CorrectionRejected("existing_correction_blocks_credit", 409)
             amount = Decimal(doc_state["outstanding"])
+            if amount < Decimal("0.00"):
+                raise CorrectionRejected("corrupt_negative_balance", 409)
             if amount <= Decimal("0.00"):
                 raise CorrectionRejected("insufficient_outstanding", 409)
+            doc_currency = document.currency or currency
             items.append(
                 TerminationItem(
                     month=month,
                     kind="credit",
                     amount=amount,
+                    currency=doc_currency,
                     installment_id=installment_id,
                     document_id=document.pk,
                     document_number=document.number_display,
                     description=(
                         f"Izsniegtais rēķins {document.number_display} — pilns kredīts"
+                    ),
+                    current_balance_text=_money_text(amount),
+                    current_balance_display=native_issuance.format_money(
+                        amount, doc_currency
+                    ),
+                    resulting_balance_text=_money_text(Decimal("0.00")),
+                    resulting_balance_display=native_issuance.format_money(
+                        Decimal("0.00"), doc_currency
                     ),
                 )
             )
@@ -921,6 +1246,9 @@ def _resolve_termination_items(
                 or getattr(invoice, "sent_at", None) is not None
             ):
                 raise CorrectionRejected("unissued_native_required", 409)
+            payment_conflict = _invoice_payment_conflict(invoice)
+            if payment_conflict:
+                raise CorrectionRejected("conflicting_provider_state", 409)
             existing = NativeInvoiceCorrection.objects.filter(
                 billing_record=record,
                 covered_month=month,
@@ -934,6 +1262,7 @@ def _resolve_termination_items(
                     month=month,
                     kind="cancel",
                     amount=amount,
+                    currency=currency,
                     installment_id=invoice.pk,
                     description=f"Neizsniegta iemaksa #{invoice.sequence} — atcelšana",
                 )
@@ -959,6 +1288,7 @@ def _resolve_termination_items(
                 month=month,
                 kind="cancel",
                 amount=_money(obligations[month]),
+                currency=currency,
                 installment_id=None,
                 description=f"Izriesto grafika mēnesi {month} — atcelšana",
             )
@@ -1024,11 +1354,21 @@ def _termination_state(
             billing_record=record
         ).order_by("pk")
     ]
+    evidence_state, evidence_source, evidence_rows = _termination_evidence_state(record)
     return {
         "version": 1,
         "scope": "termination-correction",
         "actor": getattr(actor, "pk", None),
         "reason_hash": hashlib.sha256(reason.encode("utf-8")).hexdigest(),
+        "termination_evidence": {
+            "state": evidence_state,
+            "source_id": evidence_source,
+            "rows": [
+                [row.pk, row.record_id, row.source_id, row.actor_id]
+                for row in evidence_rows
+            ],
+        },
+        "record_provider_conflict": _record_provider_conflict(record),
         "record": _record_fields(record),
         "plan": _plan_fields(record),
         "member": {
@@ -1078,7 +1418,7 @@ def preview_termination_correction(
     reason_text = _normalize_reason(reason)
     ids = _parse_id_list(installment_ids)
     months = _parse_month_list(covered_months)
-    effective_date = _termination_prerequisites(record, require_reached=False)
+    effective_date = _termination_prerequisites(record, require_reached=True)
     items = _resolve_termination_items(
         record,
         installment_ids=ids,
@@ -1154,15 +1494,35 @@ def confirm_termination_correction(
             )
         except BillingRecord.DoesNotExist:
             raise CorrectionRejected("record_missing", 404) from None
-        # Lock issued documents in ascending primary key before correction rows.
-        list(
-            NativeInvoiceDocument.objects.select_for_update(of=("self",))
-            .filter(billing_record=record)
+        candidate_months = set(months)
+        if ids:
+            for row in BillingInvoice.objects.filter(
+                pk__in=ids, billing_record=record
+            ):
+                candidate_months.add(invoice_month(row))
+        affected_doc_ids = list(
+            NativeInvoiceDocument.objects.filter(
+                billing_record=record, covered_month__in=candidate_months
+            )
             .order_by("pk")
+            .values_list("pk", flat=True)
         )
+        # Lock affected issued documents in ascending primary key, then the
+        # associated correction rows, after the parent record lock.
+        if affected_doc_ids:
+            list(
+                NativeInvoiceDocument.objects.select_for_update(of=("self",))
+                .filter(pk__in=affected_doc_ids)
+                .order_by("pk")
+            )
         list(
             NativeInvoiceCorrection.objects.select_for_update(of=("self",))
             .filter(billing_record=record)
+            .filter(
+                Q(document_id__in=affected_doc_ids)
+                | Q(installment_id__in=ids)
+                | Q(covered_month__in=candidate_months)
+            )
             .order_by("pk")
         )
         effective_date = _termination_prerequisites(record, require_reached=True)
@@ -1188,6 +1548,8 @@ def confirm_termination_correction(
                 if not _is_test_document(document):
                     raise CorrectionRejected("not_test_series", 409)
                 _require_verified_zero_evidence(document)
+                if _document_provider_conflict(record, document):
+                    raise CorrectionRejected("conflicting_provider_state", 409)
                 if _allocations_for(document) > Decimal("0.00"):
                     raise CorrectionRejected("allocation_conflict", 409)
                 if NativeInvoiceCorrection.objects.filter(
@@ -1199,6 +1561,8 @@ def confirm_termination_correction(
                 ).exists():
                     raise CorrectionRejected("existing_correction_blocks_credit", 409)
                 current = outstanding(document)
+                if current < Decimal("0.00"):
+                    raise CorrectionRejected("corrupt_negative_balance", 409)
                 if current <= Decimal("0.00") or _money(item.amount) != current:
                     raise CorrectionRejected("insufficient_outstanding", 409)
                 correction = NativeInvoiceCorrection.objects.create(

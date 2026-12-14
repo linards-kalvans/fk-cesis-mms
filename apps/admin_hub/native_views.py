@@ -107,11 +107,17 @@ def _require_issue(request) -> None:
         raise Http404("native invoice issuance")
 
 
-def _require_original_read(request) -> None:
-    """Issuance or the dedicated correction capability may read the original."""
+def _require_original_read(request, document=None) -> None:
+    """Issuer access is independent; correction-only needs gate + TEST doc."""
+    if native_issuance.user_can_issue(request.user):
+        return
+    if not native_corrections.user_can_correct(request.user):
+        raise Http404("native invoice original")
+    if document is None:
+        raise Http404("native invoice original")
     if not (
-        native_issuance.user_can_issue(request.user)
-        or native_corrections.user_can_correct(request.user)
+        native_corrections.corrections_enabled()
+        and native_corrections.is_test_document(document)
     ):
         raise Http404("native invoice original")
 
@@ -172,9 +178,14 @@ def native_confirm(request, application_pk: int, record_pk: int) -> HttpResponse
 @require_GET
 def native_download(request, application_pk: int, document_pk: int) -> HttpResponse:
     """Audited, no-store staff download scoped to this application."""
-    _require_original_read(request)
+    if not (
+        native_issuance.user_can_issue(request.user)
+        or native_corrections.user_can_correct(request.user)
+    ):
+        raise Http404("native invoice original")
     application, objects = _scope(application_pk)
     document = _scoped_document(application, objects, document_pk)
+    _require_original_read(request, document)
     return native_views.download_response(request, document)
 
 
@@ -426,6 +437,8 @@ def native_correction(
     _require_correction(request)
     application, objects = _scope(application_pk)
     document = _scoped_document(application, objects, document_pk)
+    if not native_corrections.is_test_document(document):
+        raise Http404("native invoice corrections require a TEST document")
     record = document.billing_record
     correction_url = reverse(
         "admin_hub:native-correction", args=[application.pk, document.pk]
@@ -441,13 +454,15 @@ def native_correction(
             "reason": "",
             "preview": None,
             "correction": None,
-            "existing_corrections": list(
-                NativeInvoiceCorrection.objects.filter(document=document).order_by("pk")
-            ),
-            "outstanding": native_corrections.outstanding(document),
+            "balance": native_corrections.document_balance_context(document),
+            "committed_balance": None,
+            "currency": document.currency or record.plan.currency or "EUR",
         }
     )
     if request.method == "GET":
+        context["existing_corrections"] = list(
+            NativeInvoiceCorrection.objects.filter(document=document).order_by("pk")
+        )
         return _no_store(
             render(request, "admin_hub/native_correction.html", context)
         )
@@ -469,6 +484,7 @@ def native_correction(
                     "kind": preview.kind,
                     "amount": preview.amount_text,
                     "reason": preview.reason,
+                    "currency": preview.currency,
                 }
             )
             return _no_store(
@@ -481,7 +497,17 @@ def native_correction(
                 token=request.POST.get("preview_token", ""),
                 request=request,
             )
+            # Fresh committed state, never the stale pre-confirm context.
+            fresh = NativeInvoiceDocument.objects.select_related(
+                "billing_record__plan"
+            ).get(pk=document.pk)
+            context["document"] = fresh
             context["correction"] = result.corrections[0]
+            context["existing_corrections"] = list(
+                NativeInvoiceCorrection.objects.filter(document=fresh).order_by("pk")
+            )
+            context["balance"] = native_corrections.document_balance_context(fresh)
+            context["committed_balance"] = context["balance"]
             return _no_store(
                 render(request, "admin_hub/native_correction.html", context)
             )
@@ -504,15 +530,32 @@ def native_termination_correction(
         "admin_hub:native-termination-correction", args=[application.pk, record.pk]
     )
     context = _hub_context(application, objects)
+    currency = record.plan.currency or "EUR"
+    derived_months = []
+    try:
+        obligations = native_issuance.installment_obligations(record)
+    except ValueError:
+        obligations = {}
+    for month, amount in obligations.items():
+        derived_months.append(
+            {
+                "month": month,
+                "amount": amount,
+                "amount_display": native_issuance.format_money(amount, currency),
+            }
+        )
     context.update(
         {
             "record": record,
             "termination_url": termination_url,
+            "currency": currency,
             "installments": list(
                 BillingInvoice.objects.filter(billing_record=record).order_by("pk")
             ),
+            "derived_months": derived_months,
             "preview": None,
             "result": None,
+            "committed_items": [],
         }
     )
     if request.method == "GET":
@@ -547,6 +590,31 @@ def native_termination_correction(
                 request=request,
             )
             context["result"] = result
+            committed_items = []
+            for correction in result.corrections:
+                item = {
+                    "id": correction.pk,
+                    "kind": correction.kind,
+                    "kind_label": native_corrections.KIND_LABELS.get(
+                        correction.kind, correction.kind
+                    ),
+                    "covered_month": correction.covered_month,
+                    "amount": correction.amount,
+                    "currency": currency,
+                    "balance_text": "",
+                    "balance_display": "",
+                }
+                if correction.document_id is not None:
+                    doc = NativeInvoiceDocument.objects.select_related(
+                        "billing_record__plan"
+                    ).get(pk=correction.document_id)
+                    balance = native_corrections.document_balance_context(doc)
+                    item["currency"] = doc.currency or currency
+                    if balance["verified"]:
+                        item["balance_text"] = balance["outstanding_text"]
+                        item["balance_display"] = balance["outstanding_display"]
+                committed_items.append(item)
+            context["committed_items"] = committed_items
             return _no_store(
                 render(
                     request,

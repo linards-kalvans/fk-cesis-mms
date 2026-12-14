@@ -27,14 +27,16 @@
       <div class="card__body">
         <table class="grid">
           <thead>
-            <tr><th>Mēnesis</th><th>Darbība</th><th class="num">Summa</th><th>Rezultāts</th></tr>
+            <tr><th>Mēnesis</th><th>Darbība</th><th class="num">Summa</th><th class="num">Pašreizējais atlikums</th><th class="num">Atlikums pēc</th><th>Rezultāts</th></tr>
           </thead>
           <tbody>
             {% for item in preview.items %}
               <tr>
                 <td>{{ item.month }}</td>
-                <td>{{ item.kind }}</td>
-                <td class="num">{{ item.amount_text }}</td>
+                <td>{{ item.kind_label }}</td>
+                <td class="num">{{ item.amount_text }} {{ item.currency }}</td>
+                <td class="num">{% if item.current_balance_text %}{{ item.current_balance_text }} {{ item.currency }}{% else %}—{% endif %}</td>
+                <td class="num">{% if item.resulting_balance_text %}{{ item.resulting_balance_text }} {{ item.currency }}{% else %}—{% endif %}</td>
                 <td>{{ item.description }} — {{ item.expected_result }}</td>
               </tr>
             {% endfor %}
@@ -55,8 +57,13 @@
       </div>
       <div class="card__body">
         <ul>
-          {% for item in result.corrections %}
-            <li>{{ item.pk }} — {{ item.kind }} — {{ item.covered_month }} — {{ item.amount }} EUR</li>
+          {% for item in committed_items %}
+            <li>
+              #{{ item.id }} — {{ item.kind_label }} — {{ item.covered_month }} — {{ item.amount }} {{ item.currency }}
+              {% if item.balance_text %}
+                — atlikums pēc: {{ item.balance_text }} {{ item.currency }}
+              {% endif %}
+            </li>
           {% endfor %}
         </ul>
       </div>
@@ -70,19 +77,26 @@
         <form method="post" action="{{ termination_url }}" data-d4-preview>
           {% csrf_token %}
           <div class="f">
-            <label>Neizšķirti maksājuma ieraksti</label>
+            <label>Derivētā grafika mēneši</label>
+            {% for item in derived_months %}
+              <label>
+                <input type="checkbox" name="covered_month" value="{{ item.month }}">
+                {{ item.month }} — {{ item.amount_display }}
+              </label>
+            {% empty %}
+              <span class="hint">Nav derivētu mēnešu.</span>
+            {% endfor %}
+          </div>
+          <div class="f">
+            <label>Materializētās iemaksas</label>
             {% for invoice in installments %}
               <label>
                 <input type="checkbox" name="installment" value="{{ invoice.pk }}">
-                #{{ invoice.sequence }} — {{ invoice.covered_month|default:invoice.due_date }} — {{ invoice.amount }} EUR
+                #{{ invoice.sequence }} — {{ invoice.covered_month|default:invoice.due_date }} — {{ invoice.amount }} {{ currency }}
               </label>
             {% empty %}
               <span class="hint">Nav materializētu iemaksu.</span>
             {% endfor %}
-          </div>
-          <div class="f">
-            <label for="termination-covered-month">Pārklātais mēnesis (GGGG-MM)</label>
-            <input type="text" name="covered_month" id="termination-covered-month" value="">
           </div>
           <div class="f">
             <label for="termination-reason">Iemesls</label>

@@ -19,6 +19,7 @@ from apps.billing.models import (
     MembershipPlan,
     NativeInvoiceCorrection,
     NativeInvoiceDocument,
+    NativeInvoicePaymentEvidence,
 )
 from apps.core.models import AuditEvent
 from tests.support import make_guardian
@@ -324,6 +325,13 @@ def termination_record(configured, staff):
         note="synthetic",
         actor_label="staff",
     )
+    source_id = f"fixture:termination-{record.pk}"
+    configured.NATIVE_INVOICE_TEST_TERMINATION_FIXTURES = {
+        str(record.pk): source_id
+    }
+    native_corrections.record_synthetic_termination_evidence(
+        record=record, actor=staff, source_id=source_id
+    )
     return record, agreement
 
 
@@ -537,3 +545,235 @@ def test_route_requires_correction_permission_and_csrf(configured, scenario):
     staff_client = Client(enforce_csrf_checks=True)
     staff_client.force_login(staff)
     assert staff_client.post(url, {"intent": "confirm"}).status_code == 403
+
+
+def test_termination_evidence_boundary_and_removed_mapping(configured, scenario):
+    from apps.agreements.models import Agreement
+    from apps.members.models import Member
+    from apps.registrations.models import RegistrationApplication
+    from django.urls import reverse
+
+    record, _doc, staff, agreement = scenario
+    record.member.status = Member.Status.DISCONTINUED
+    record.member.discontinued_effective_date = date(2027, 2, 28)
+    record.member.save()
+    agreement.state = Agreement.State.DISCONTINUED
+    agreement.save(update_fields=["state"])
+    record.save(update_fields=["agreement"])
+    source_id = f"fixture:termination-{record.pk}"
+    configured.NATIVE_INVOICE_TEST_TERMINATION_FIXTURES = {}
+    with pytest.raises((native_corrections.CorrectionRejected, ValueError, PermissionError)):
+        native_corrections.record_synthetic_termination_evidence(
+            record=record, actor=staff, source_id=source_id
+        )
+    configured.NATIVE_INVOICE_TEST_TERMINATION_FIXTURES = {
+        str(record.pk): source_id
+    }
+    configured.NATIVE_INVOICE_SERIES = "LIVE"
+    with pytest.raises((native_corrections.CorrectionRejected, ValueError, PermissionError)):
+        native_corrections.record_synthetic_termination_evidence(
+            record=record, actor=staff, source_id=source_id
+        )
+    configured.NATIVE_INVOICE_SERIES = "TEST-W2"
+    evidence = native_corrections.record_synthetic_termination_evidence(
+        record=record, actor=staff, source_id=source_id
+    )
+    assert evidence.record_id == record.pk and evidence.actor_id == staff.pk
+
+    term_record, _agreement = termination_record(configured, staff)
+    application = RegistrationApplication.objects.create(
+        approved_member=term_record.member, status="approved"
+    )
+    endpoint = reverse(
+        "admin_hub:native-termination-correction",
+        args=[application.pk, term_record.pk],
+    )
+    client = Client(enforce_csrf_checks=True)
+    with frozen("2027-03-05T12:00:00"):
+        client.force_login(staff)
+        entry = client.get(endpoint)
+        assert entry.status_code == 200
+        from tests.acceptance.w2_native.test_native_issuance import Form
+
+        form = Form()
+        form.feed(entry.content.decode())
+        page = client.post(
+            endpoint,
+            {
+                "csrfmiddlewaretoken": form.inputs["csrfmiddlewaretoken"],
+                "intent": "preview",
+                "covered_month": ["2027-03"],
+                "reason": "synthetic termination",
+            },
+        )
+        assert page.status_code == 200 and "no-store" in page.get("Cache-Control", "")
+        confirm_form = Form()
+        confirm_form.feed(page.content.decode())
+        assert confirm_form.inputs.get("preview_token")
+        confirm_form.inputs["intent"] = "confirm"
+        configured.NATIVE_INVOICE_TEST_TERMINATION_FIXTURES = {}
+        denied = client.post(endpoint, confirm_form.inputs)
+        assert denied.status_code in (403, 409, 422)
+
+
+def test_provider_mirror_conflicts_and_balance_hidden(configured, scenario):
+    from apps.billing.models import BillingInvoice
+
+    record, doc, staff, _agreement = scenario
+    zero_evidence(configured, doc, staff)
+    # Missing evidence never presents a numeric balance.
+    assert native_corrections.document_balance_context(doc)["verified"] is True
+    evidence = native_corrections.evidence_state(doc)
+    assert evidence == "verified"
+    NativeInvoicePaymentEvidence.objects.all().delete()
+    balance = native_corrections.document_balance_context(doc)
+    assert balance["verified"] is False and balance["outstanding_text"] == ""
+    zero_evidence(configured, doc, staff)
+    # A paid/partially paid provider mirror blocks corrections.
+    record.payment_status = "paid"
+    record.save(update_fields=["payment_status"])
+    with pytest.raises(native_corrections.CorrectionRejected):
+        native_corrections.preview_document_correction(
+            document=doc, actor=staff, kind="credit", amount="10.00", reason="synthetic"
+        )
+    record.payment_status = ""
+    record.save(update_fields=["payment_status"])
+    # Matching installment mirror state also blocks, never proving zero.
+    BillingInvoice.objects.create(
+        billing_record=record,
+        sequence=1,
+        due_date=date(2026, 5, 20),
+        covered_month=date(2026, 5, 1),
+        amount=Decimal("100.00"),
+        payment_status="partial",
+    )
+    with pytest.raises(native_corrections.CorrectionRejected):
+        native_corrections.preview_document_correction(
+            document=doc, actor=staff, kind="credit", amount="10.00", reason="synthetic"
+        )
+
+
+def test_allocation_hook_unknown_and_negative_balance_unclamped(configured, scenario):
+    _record, doc, staff, _agreement = scenario
+    zero_evidence(configured, doc, staff)
+    with patch(
+        "apps.billing.native_corrections.net_valid_allocations", return_value=None
+    ):
+        with pytest.raises(native_corrections.CorrectionRejected):
+            native_corrections.outstanding(doc)
+        with pytest.raises(native_corrections.CorrectionRejected):
+            native_corrections.preview_document_correction(
+                document=doc, actor=staff, kind="credit", amount="10.00", reason="synthetic"
+            )
+    with patch(
+        "apps.billing.native_corrections.net_valid_allocations",
+        return_value=Decimal("150.00"),
+    ):
+        assert native_corrections.outstanding(doc) == Decimal("-50.00")
+        with pytest.raises(native_corrections.CorrectionRejected):
+            native_corrections.preview_document_correction(
+                document=doc, actor=staff, kind="credit", amount="10.00", reason="synthetic"
+            )
+
+
+def test_raw_amount_and_reason_are_bounded_before_signing(configured, scenario):
+    _record, doc, staff, _agreement = scenario
+    zero_evidence(configured, doc, staff)
+    with pytest.raises(native_corrections.CorrectionRejected):
+        native_corrections.preview_document_correction(
+            document=doc, actor=staff, kind="credit", amount="9" * 10000, reason="synthetic"
+        )
+    with pytest.raises(native_corrections.CorrectionRejected):
+        native_corrections.preview_document_correction(
+            document=doc,
+            actor=staff,
+            kind="credit",
+            amount="10.00",
+            reason="x" * 100000,
+        )
+
+
+def test_materialized_cancel_rejects_payment_mirror_without_external_fields(
+    configured, staff
+):
+    from apps.billing.services import materialize_installments
+
+    record, _agreement = termination_record(configured, staff)
+    rows = list(materialize_installments(record))
+    rows[1].payment_status = "partial"
+    rows[1].save(update_fields=["payment_status"])
+    with frozen("2027-03-05T12:00:00"):
+        with pytest.raises(native_corrections.CorrectionRejected):
+            native_corrections.preview_termination_correction(
+                record=record,
+                actor=staff,
+                installment_ids=[rows[1].pk],
+                reason="synthetic termination",
+            )
+    rows[1].payment_status = ""
+    rows[1].paid_to_date = Decimal("1.00")
+    rows[1].save(update_fields=["payment_status", "paid_to_date"])
+    with frozen("2027-03-05T12:00:00"):
+        with pytest.raises(native_corrections.CorrectionRejected):
+            native_corrections.preview_termination_correction(
+                record=record,
+                actor=staff,
+                installment_ids=[rows[1].pk],
+                reason="synthetic termination",
+            )
+
+
+def test_hub_billing_links_for_correction_only_staff(configured, scenario):
+    from django.contrib.auth import get_user_model
+    from django.contrib.auth.models import Permission
+    from django.urls import reverse
+    from apps.registrations.models import RegistrationApplication
+
+    record, doc, _staff, _agreement = scenario
+    application = RegistrationApplication.objects.create(
+        approved_member=record.member, status="approved"
+    )
+    user = get_user_model().objects.create_user(
+        username="correction-only-links", is_staff=True
+    )
+    user.user_permissions.add(Permission.objects.get(codename="correct_native_invoice"))
+    client = Client()
+    billing_url = reverse("admin_hub:billing", args=[application.pk])
+    with frozen("2027-03-05T12:00:00"):
+        client.force_login(user)
+        response = client.get(billing_url)
+    html = response.content.decode()
+    assert reverse("admin_hub:native-correction", args=[application.pk, doc.pk]) in html
+    assert (
+        reverse("admin_hub:native-termination-correction", args=[application.pk, record.pk])
+        in html
+    )
+    assert reverse("admin_hub:native-preview", args=[application.pk, record.pk]) not in html
+    assert reverse("admin_hub:native-confirm", args=[application.pk, record.pk]) not in html
+    configured.NATIVE_INVOICE_TEST_CORRECTIONS_ENABLED = False
+    with frozen("2027-03-05T12:00:00"):
+        hidden = client.get(billing_url).content.decode()
+    assert reverse("admin_hub:native-correction", args=[application.pk, doc.pk]) not in hidden
+    assert (
+        reverse("admin_hub:native-termination-correction", args=[application.pk, record.pk])
+        not in hidden
+    )
+
+
+def test_termination_form_lists_repeated_derived_month_controls(configured, staff):
+    from django.urls import reverse
+    from apps.registrations.models import RegistrationApplication
+
+    record, _agreement = termination_record(configured, staff)
+    application = RegistrationApplication.objects.create(
+        approved_member=record.member, status="approved"
+    )
+    url = reverse("admin_hub:native-termination-correction", args=[application.pk, record.pk])
+    client = Client()
+    with frozen("2027-03-05T12:00:00"):
+        client.force_login(staff)
+        response = client.get(url)
+    html = response.content.decode()
+    assert html.count('name="covered_month"') >= 2
+    assert 'value="2027-03"' in html and 'value="2027-04"' in html
+    assert "Kredīts" not in html or "EUR" in html

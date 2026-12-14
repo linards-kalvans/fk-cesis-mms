@@ -641,3 +641,38 @@ class NativeInvoicePaymentEvidence(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"{self.document_id} {self.state} {self.source_id}"
+
+
+class NativeInvoiceTerminationEvidence(TimeStampedModel):
+    """Durable, record-bound synthetic termination evidence (TEST only).
+
+    Created exclusively by the internal allowlist boundary; never writable by
+    HTTP. Preview and confirmation require both the current process-owned
+    mapping and a matching durable row.
+    """
+
+    record = models.ForeignKey(
+        BillingRecord,
+        on_delete=models.PROTECT,
+        related_name="termination_evidence",
+    )
+    actor = models.ForeignKey(
+        "auth.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="native_invoice_termination_evidence",
+    )
+    source_id = models.CharField(max_length=255)
+
+    class Meta:
+        ordering = ("pk",)
+        constraints = [
+            models.UniqueConstraint(
+                fields=["record", "source_id"],
+                name="unique_native_termination_evidence_source",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.record_id} {self.source_id}"

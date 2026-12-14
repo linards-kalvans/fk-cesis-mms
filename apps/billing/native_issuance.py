@@ -617,7 +617,7 @@ def issue_native_invoice(
     month_text = parse_month(month)
     with transaction.atomic():
         record = (
-            BillingRecord.objects.select_for_update()
+            BillingRecord.objects.select_for_update(of=("self",))
             .select_related("plan", "member__guardian")
             .get(pk=record_id)
         )
