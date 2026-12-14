@@ -1,13 +1,17 @@
 # W2 — Questions for the accountant
 
 **Status:** Open; owner decisions are proposals where accounting approval is required. No legal or tax conclusion is implied. No accountant answer is recorded as of 2026-12-14.
-**Context:** The owner approved the synthetic sample invoice (contract revision 3) on 2026-12-13, and a local, test-only issuance and synthetic delivery path now exists on `dev` through `3300849`. The sample approval and that local implementation do not constitute accountant, legal or tax review. Target first send is late December 2026 or early January 2027, subject to all release gates.
+**Context:** The owner approved the synthetic sample invoice (contract revision 3) on 2026-12-13 and signed off the local test-only Hub and parent portal workflow on 2026-12-14. The UAT fixes are on `dev` through `730f05c`. Accountant, legal and tax review remain open. Target first send is late December 2026 or early January 2027, subject to all release gates.
 
 ## Recorded owner confirmations, 2026-12-13
 
-- **Invoice Ninja was never used in production.** Therefore no Invoice Ninja data migration is required; there are no production provider invoices, payments or provider-side outcomes to reconcile into the native model. Outside-MMS collections in the bank remain the real unknown.
+- **Invoice Ninja was never used in production (reaffirmed 2026-12-14).** Exclude provider data migration and history reconciliation from W2. At the cutoff, confirm any invoices, obligations, prepayments or collections recorded outside MMS so the first native run can avoid duplicates.
 - **Synthetic sample approved.** The owner approved the revision-3 synthetic sample invoice on 2026-12-13. It is a presentation and structure sample; it is not a legal template, a VAT wording decision, a numbering decision or permission to issue or send to parents.
 - **Local test-only implementation.** Native issuance and a single synthetic delivery exist locally with a non-legal `TEST` series, an in-memory `locmem` mail sink, verified `.invalid` addresses and default-off gates. No production issuance, no real sending and no live parent communication have occurred.
+
+## Local UAT sign-off, 2026-12-14
+
+The owner approved hiding the Invoice Ninja panel on the native Hub payment page and displaying issued invoice details in the parent portal before PDF download. The portal continues to show payment status as unverified. The sign-off covers synthetic TEST invoicing through the Hub. Accountant decisions below and any live issue, real mail or staged launch remain open.
 
 ## Invoice content and legal treatment
 
@@ -29,7 +33,7 @@
 10. Approve issue timing for current/next month, including issuing January invoices in late December. Owner proposes the 10th for monthly invoices and the next 10th strictly after issue for delayed/current-month late invoices, without skipping July or December as due dates. Upfront uses a separately configurable due day, initially the same rule.
 11. The owner requests that real invoices may be sent before MMS payment reconciliation is ready, with the accountant manually tracking bank payments every few days after the due date. This is a material change to F0. Can the accountant operate and approve this interim process, including owner, evidence, coverage, discrepancy handling and transition? What is the approved fallback if the 10 January MMS target is missed?
 12. How will all interim bank receipts, partial payments, overpayments and earlier obligations be identified and reconciled exactly once when MMS is ready? Specify stable bank transaction identity and overlap checks; no invented receipts or double allocation. Before reconciliation MMS shows payment status not yet verified and sends no payment reminders.
-13. Can the accountant independently confirm opening obligations, prepayments, invoices and payments both inside and outside MMS as of an agreed cutoff? Any real financial history needs explicit treatment; it is not assumed away. Invoice Ninja side is closed: it was never used in production, so no provider migration or provider reconciliation applies. Prepayments and collections held only outside MMS remain open and must be evidenced. The owner recorded a bounded read-only production inventory authorization on 2026-12-11; it has not been performed, and its scope, redacted evidence format and the accountant-approved cutoff remain outstanding.
+13. The owner expects no manual January 2027 invoices. At the agreed cutoff, can the accountant confirm that expectation and flag any payments or prepayments covering the first-run periods? If the first run includes earlier months, check those selected periods for previously issued invoices too. Record any overlap before issuance. The bounded read-only MMS inventory authorized on 2026-12-11 remains pending.
 
 ## Statements, reporting and retention
 
