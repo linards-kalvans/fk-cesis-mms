@@ -1,61 +1,77 @@
-# W2 Admin Hub native invoicing — final acceptance
+# W2 Hub and parent portal UAT final acceptance
 
-Candidate: `fe53c1a`, branch `hh/w2-hub-native-invoicing`, base `111f2ff`. Commands were run sequentially in this worktree using `UV_PROJECT_ENVIRONMENT=/data/applications/home/linards/projects/fk-cesis-mms/.venv`, `W2_STRICT_ACCEPTANCE=1`, and the dedicated disposable loopback PostgreSQL instance; `uv run --no-sync` is permitted by ACCEPTANCE.md. Pytest used its test database. Browser: `/home/linards/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell`; `"$W2_CHROME_HEADLESS_SHELL" --version` produced `Google Chrome for Testing 158.0.8127.18`. All commands below exited 0. No product code was changed during acceptance.
+Candidate: `b7fa2a8` on `hh/w2-invoice-uat-polish`, in this worktree. Strict acceptance was enabled (`W2_STRICT_ACCEPTANCE=1`); `UV_PROJECT_ENVIRONMENT=/data/applications/home/linards/projects/fk-cesis-mms/.venv`. Browser: `/home/linards/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell`. Database: disposable PostgreSQL, separate Django test database. No primary `.env` was read. Outputs below are trimmed; all reported pytest results have zero failures and skips.
 
-1. **PASS — Hub journey and persisted evidence**
+1. **PASS**
    ```text
-   uv run --no-sync pytest -q tests/acceptance/w2_hub/test_hub_native.py::test_hub_journey_and_duplicate_protection
-   1 passed, 2 warnings in 4.87s
+   uv run --no-sync pytest -q tests/acceptance/w2_portal_polish/test_polish.py::test_native_hub_preview_and_legacy_rows
+   1 passed, 2 warnings in 4.76s
    ```
-2. **PASS — actual rendered browser UI**
+   Chromium was invoked by the test with `check=True`.
+
+2. **PASS**
    ```text
-   uv run --no-sync pytest -q tests/acceptance/w2_hub/test_hub_native.py::test_browser_hub_entry_and_confirmation
-   1 passed, 2 warnings in 4.77s
+   uv run --no-sync pytest -q tests/acceptance/w2_portal_polish/test_polish.py::test_native_mode_without_issue_permission_or_record
+   1 passed, 2 warnings in 4.04s
    ```
-   The test launches the configured headless shell with `subprocess.run(..., check=True)`; its successful exit verifies the subprocess completed successfully.
-3. **PASS — authorization, CSRF, gates and application isolation**
+
+3. **PASS**
    ```text
-   uv run --no-sync pytest -q tests/acceptance/w2_hub/test_hub_native.py::test_gates_permissions_csrf_and_application_scope
-   1 passed, 2 warnings in 4.69s
+   uv run --no-sync pytest -q tests/acceptance/w2_portal_polish/test_polish.py::test_legacy_mode_preserves_preview_and_persisted_rows
+   1 passed, 2 warnings in 3.88s
    ```
-4. **PASS — database prerequisite**
+   Repeated in isolation after an overlapping, interrupted regression attempt produced a database teardown warning.
+
+4. **PASS**
    ```text
-   uv run --no-sync pytest -q tests/acceptance/w2_hub/test_hub_native.py::test_strict_database
-   1 passed in 3.22s
+   uv run --no-sync pytest -q tests/acceptance/w2_portal_polish/test_polish.py::test_parent_issued_facts_visibility_and_ownership
+   1 passed, 2 warnings in 5.19s
+   ```
+   Chromium was invoked by the test with `check=True`.
+
+5. **PASS**
+   ```text
+   uv run --no-sync pytest -q tests/acceptance/w2_portal_polish/test_polish.py::test_legacy_parent_rows_remain_visible
+   1 passed, 2 warnings in 4.56s
+   ```
+
+6. **PASS**
+   ```text
+   uv run --no-sync pytest -q tests/acceptance/w2_portal_polish tests/acceptance/w2_native tests/acceptance/w2_delivery tests/acceptance/w2_example tests/acceptance/w2_hub tests/admin_hub tests/billing tests/registrations
+   2214 passed, 1154 warnings in 333.04s (0:05:33)
+   exit=0
+
    psql "$DATABASE_URL" -Atc 'SHOW server_version'
    18.6
    ```
-5. **PASS — existing W2 behavior and regressions**
-   ```text
-   uv run --no-sync pytest -q tests/acceptance/w2_native tests/acceptance/w2_delivery tests/acceptance/w2_example tests/acceptance/w2_hub tests/admin_hub tests/billing
-   995 passed, 530 warnings in 212.77s (0:03:32)
-   ```
-   Zero failures and zero skips. Warnings included the absent collected `staticfiles/` directory and a WeasyPrint HarfBuzz-Subset deprecation warning.
-6. **PASS — static quality, schema drift and scope**
+   Strict mode was enabled and the PostgreSQL 18 assertion and concurrency checks ran. An earlier overlapping regression attempt was interrupted; the result above is the complete standalone rerun.
+
+7. **PASS**
    ```text
    uv run --no-sync ruff check .
    All checks passed!
+
    uv run --no-sync python manage.py makemigrations --check --dry-run
    No changes detected
-   git diff --name-only
-   [no output]
-   git diff --name-only 111f2ff..HEAD
-   ACCEPTANCE.md
-   BRIEF.md
-   IMPLEMENTATION.md
-   apps/admin_hub/native.py
-   apps/admin_hub/native_views.py
-   apps/admin_hub/urls.py
-   apps/admin_hub/views.py
-   apps/billing/native_views.py
-   templates/admin_hub/billing.html
-   templates/admin_hub/native_delivery.html
-   templates/admin_hub/native_preview.html
-   tests/acceptance/w2_hub/test_hub_native.py
-   tests/admin_hub/test_hub_native.py
-   ```
-   Reviewed the implementation diff against BRIEF.md: no migration, settings surface, live mail, external payment integration, production access, deployment or provider retirement in the changes; Hub uses existing billing services, and direct staff URLs remain available.
 
-Acceptance is local and test-only; it does not authorize integration or deployment.
+   git diff --stat d1b62c1 HEAD
+   10 files changed, 403 insertions(+), 222 deletions(-)
+
+   git diff --name-status d1b62c1 HEAD
+   M ACCEPTANCE.md
+   M BRIEF.md
+   M IMPLEMENTATION.md
+   M apps/admin_hub/native.py
+   M apps/billing/parent_portal.py
+   M templates/admin_hub/billing.html
+   M templates/registrations/parent_portal.html
+   A tests/acceptance/w2_portal_polish/test_polish.py
+   M tests/admin_hub/test_hub_native.py
+   M tests/billing/test_native_delivery.py
+
+   git diff d1b62c1 HEAD -- apps/admin_hub/native.py apps/billing/parent_portal.py templates/admin_hub/billing.html templates/registrations/parent_portal.html
+   [trimmed: native-series visibility, issued member name and due date, portal facts and empty-state presentation]
+   ```
+   Inspection found no changes to existing W2 acceptance tests, settings, schema, batch or scheduling, delivery, credentials or provider retirement. No production data was accessed, and no push or deployment was performed during acceptance. Integration and demo changes remain subject to the separate lead-owned gate.
 
 OVERALL: PASS
