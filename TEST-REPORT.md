@@ -1,5 +1,14 @@
 # W2 D3 test-delivery verification report
 
+Two rounds are recorded here, in order:
+
+1. **Round 1** — first verification of candidate `f19297a` (kept for history;
+   its "Results", digest and inspection sections follow immediately below).
+2. **Round 2** — final re-verification of the recipient/origin repair at
+   `17f4e2a` (latest task HEAD) and of the combined copy
+   `/tmp/mms-w2-delivery.yMDzjynE/combined.Qt7rq5BA`, in the last section of this
+   file. **That section is the current evidence.**
+
 Independent verification of the committed W2 D3 candidate against `BRIEF.md` and
 `ACCEPTANCE.md`, run on 2026-12-13. Every command below was executed through the
 `uv run --no-sync` entry point in this session; the environment (disposable
@@ -191,3 +200,188 @@ action taken here):
   product, migration, acceptance or configuration file was modified, and this
   report is the only file written. The previous native-issuance test report
   remains available at `621d848`.
+
+---
+
+# Round 2 — final recipient/origin repair, 2026-12-13
+
+Re-verification of the recipient-verification and origin-validation repair on the
+latest committed task HEAD and on the combined copy. Round 1 evidence above was
+committed by the lead at `79cc9cf`; this section is the current evidence.
+
+## Candidate ladder and identity
+
+From `.git/worktrees/w2-invoice-delivery/logs/HEAD`:
+
+| Commit | Subject |
+| --- | --- |
+| `b574c2f` | test(billing): freeze W2 test-delivery acceptance |
+| `f19297a` | feat(billing): deliver native test invoices to parents (round 1) |
+| `79cc9cf` | test(billing): record independent test-delivery verification |
+| `1c1c67e` | test(billing): cover verified delivery recipient and valid origin |
+| `ae20746` | fix(billing): verify delivery recipient and HTTPS origin port |
+| `17f4e2a` | fix(billing): reject illegal hostname characters in the delivery origin — **HEAD** |
+
+| Item | Value |
+| --- | --- |
+| Worktree HEAD | `17f4e2a11e62d23a62dc1cefa9b6ad775d0343f4` |
+| Combined tree | `/tmp/mms-w2-delivery.yMDzjynE/combined.Qt7rq5BA` |
+| `.w2-candidate` | `17f4e2a11e62d23a62dc1cefa9b6ad775d0343f4` — **matches HEAD** |
+| `.w2-overlaps` | `apps/billing/admin.py` (unchanged) |
+| Environment | re-probed this round and unchanged from round 1: `W2_STRICT_ACCEPTANCE=1`, PostgreSQL `127.0.0.1:32771/w2_delivery_independent` (role `w2_test`), `Europe/Riga`, Chrome for Testing 159.0.8154.6 (rev 1255) |
+
+## Commands and actual output
+
+Executed separately in each directory (`workdir` set per tool call), all exit `0`.
+
+### Frozen delivery acceptance — branch `17f4e2a`
+
+```
+uv run --no-sync pytest -q --disable-warnings -p no:cacheprovider tests/acceptance/w2_delivery
+.......                                                                  [100%]
+7 passed, 8 warnings in 11.71s
+```
+
+### Frozen delivery acceptance — combined `combined.Qt7rq5BA`
+
+```
+uv run --no-sync pytest -q --disable-warnings -p no:cacheprovider tests/acceptance/w2_delivery
+.......                                                                  [100%]
+7 passed, 8 warnings in 11.55s
+```
+
+**7 passed, 0 failed, 0 errors, 0 skipped** in both trees.
+
+### Criterion 4 (gate, series, recipient, origin, egress) in isolation
+
+```
+# branch
+…::test_gate_series_recipient_origin_and_egress      1 passed, 2 warnings in 5.07s
+# combined
+…::test_gate_series_recipient_origin_and_egress      1 passed, 2 warnings in 5.37s
+```
+
+### Delivery developer tests (new recipient/origin coverage) — both trees
+
+```
+uv run --no-sync pytest -q --disable-warnings -p no:cacheprovider tests/billing/test_native_delivery.py
+..............................................                           [100%]
+46 passed, 41 warnings in 28.26s      # branch
+46 passed, 41 warnings in 27.99s      # combined
+```
+
+### Targeted proof / origin cases — branch
+
+```
+uv run --no-sync pytest -q --disable-warnings -p no:cacheprovider tests/billing/test_native_delivery.py \
+  -k "recipient_requires_consumed_verification_evidence or consumed_claimed_email_magic_link_is_evidence or invalid_site_url_is_refused_before_side_effects or different_current_address_needs_its_own_proof"
+.............                                                            [100%]
+13 passed, 33 deselected, 14 warnings in 11.11s
+```
+
+13 = 10 malformed-`SITE_URL` parameters + 1 missing/unconsumed-proof case + 1
+consumed-magic-link case + 1 address-change case.
+
+### Migration drift — both trees
+
+```
+uv run --no-sync python manage.py makemigrations --check --dry-run
+No changes detected      # branch
+No changes detected      # combined
+```
+
+The repair reads existing `EmailVerificationCode` / `MagicLinkToken` rows only, so
+it adds no model field and no migration; `billing/0018` remains the head of the
+billing migrations.
+
+## Named cases
+
+| Case | Behaviour | Evidence |
+| --- | --- | --- |
+| **Consumed proof accepted** | `recipient_verified()` (`apps/billing/native_delivery.py:163-189`) accepts a consumed `EmailVerificationCode` (`used_at__isnull=False`) matching the current address, or a consumed account-bound claimed-email `MagicLinkToken` matching the same address. The frozen fixture now performs a real `issue_one_time_code` → `verify_one_time_code` for `synthetic@example.invalid` before delivering (`test_delivery.py:51-60`). | Frozen suite 7 passed (criterion 1 delivers and asserts exactly one message to that address); dev `test_consumed_claimed_email_magic_link_is_evidence` green; 13-case targeted run green. |
+| **Missing proof refused** | `recipient_unverified` (422) is raised before the intent row exists. Frozen criterion 4 sets `unverified@example.invalid` (no supporting evidence) and asserts a 4xx plus **no attempt** and **sink not called** (`test_delivery.py:198-203`). Dev additionally refuses a deleted proof, an issued-but-unconsumed code, an account-issued consumed token, a claimed-but-unconsumed token, and a changed address without its own proof (`test_native_delivery.py:372-435`), each asserting `mail.outbox == []`. | criterion 4 `1 passed` in both trees; `test_recipient_requires_consumed_verification_evidence`, `test_different_current_address_needs_its_own_proof` green. |
+| **Malformed origin refused** | `site_origin()` (`native_delivery.py:220-259`) runs a full `https` `URLValidator` first (illegal hostname characters, blank port, credentials forms), then rejects nonnumeric/out-of-range ports via `parsed.port`, trailing `:`, whitespace in the host and any path/query/fragment, and rebuilds the origin from the validated host + port (bracketing IPv6). Frozen criterion 4 uses `https://club.example.invalid:abc` and `:65536` and asserts refusal, no attempt, sink not called (`test_delivery.py:192-197`). Dev covers 10 malformed forms including `https://bad|host`, `https://host:`, `:0`, http, a path, and an empty value (`test_native_delivery.py:319-341`). | criterion 4 `1 passed` in both trees; 13-case targeted run green. |
+| **Valid origins still work** | `https://localhost` and `https://[::1]:8443` normalise unchanged; a valid `:8443` port is preserved in the single link. | `test_site_origin_keeps_localhost_and_valid_ipv6`, `test_valid_https_port_is_kept_in_the_only_link` green. |
+
+## No external messages
+
+- `settings.EMAIL_BACKEND` is deliberately set to the SMTP backend in the fixture, and criterion 4 monkeypatches `django.core.mail.backends.smtp.EmailBackend.send_messages`, `requests.sessions.Session.request` and `socket.socket.connect` to `pytest.fail` — the suite is green, so none was reached.
+- The sink remains the hardwired `locmem` backend; the journey asserts exactly one message, addressed only to `synthetic@example.invalid`, with the canonical PDF and exactly one `https` `SITE_URL` link.
+- Every refusal case asserts `mail.outbox == []` (developer tests) or that the sink mock was not called (frozen criterion 4), so refused proofs and origins produce no message at all.
+
+## No acceptance drift
+
+```
+1ba16152dcd01fe2bc2da3296492b287076b7f640092b76cebc8de5c3b9f1f9f  tests/acceptance/w2_delivery/test_delivery.py   == ACCEPTANCE.md:34
+a814a79e61d01ab29b826af96baece1c37251c30d7d7bb9210dd2e0a12068148  ACCEPTANCE.md
+77bddd93edcd2afd1b97943c81e0507ac5de5ad3c814280f0f00a80e399ddef3  BRIEF.md  (unchanged since round 1)
+b9ba43a68be5d7fff489d9566629f822cbca9ca190eb06ca5333957fb456004c  apps/billing/native_delivery.py
+feb5628e4772157b95b29ec30aabb2b025668e4a794e69c661ae2901af2b0dd3  tests/billing/test_native_delivery.py
+```
+
+The same five digests were recomputed in `combined.Qt7rq5BA` and are identical
+line-for-line, so branch and combination carry the same frozen test, contract and
+repair.
+
+The contract **was re-frozen deliberately** by the lead at `1c1c67e`: the frozen
+test digest moved `7ee57f2d…` → `1ba16152…` and `ACCEPTANCE.md` moved `a795dfe2…`
+→ `a814a79e…`, with `ACCEPTANCE.md:34` itself now recording `1ba16152…`. The file
+on disk matches the value frozen in the current contract, so this is an authorised
+re-freeze, not drift. `BRIEF.md` and both earlier W2 acceptance inputs are
+byte-identical to round 1 (`09403125…`, `4722558e…`, `9c857f22…`); those suites
+were not rerun this round, per instruction not to repeat broad runs.
+
+Change scope is unchanged in kind: `.w2-task-paths` lists 21 paths (the 20 D3
+files plus this report), no `apps/accounts`, no `apps/integrations`, no invoice or
+payment path, and no provider or SMTP code.
+
+## Findings after the repair
+
+No blocking, major or minor defect found. The repair closes the recipient-proof
+and origin-hole the earlier review implied, and it does so without schema change,
+without new network surface, and with refusals that precede every side effect
+(asserted by "no attempt created" plus "sink not called").
+
+Carry-over observations from round 1, still open and still outside the repair:
+
+1. `reserve_intent()`'s `except IntegrityError` handler still assumes the
+   one-to-one document constraint and then calls `.get(document_id=…)`; a
+   violation from the in-block audit insert would surface as `DoesNotExist`.
+2. `_fresh_document()` still does not catch `DoesNotExist` (500 instead of 404).
+3. `record_audit_event` still logs `exc_info=True` on audit-write failure.
+4. `reserve_intent()` still refuses an ambient transaction — correct today (no
+   `ATOMIC_REQUESTS`), but request-level atomicity would turn every delivery into
+   a 409.
+
+Design note (not a defect): verification evidence is bound to the **address**, not
+the account — `EmailVerificationCode` has no account FK and `ParentAccount.email`
+is unique, which is why `recipient_verified()` scopes by `email__iexact` and
+documents that a different current address needs its own proof. That matches the
+tested "address change needs new proof" behaviour.
+
+## Limits of round 2
+
+- Only `tests/acceptance/w2_delivery` and `tests/billing/test_native_delivery.py`
+  were run, plus the two migration checks. The broad suite, `w2_native` and
+  `w2_example` were **not** rerun this round (lead owns the broad rerun); their
+  inputs are digest-verified unchanged.
+- Browser evidence is still the criterion's own `chrome-headless-shell`
+  invocation; no interactive session, physical mobile or non-Chromium browser.
+- `git` remains unavailable, so working-tree cleanliness is unverified; no product,
+  migration, acceptance or configuration file was edited and this report is the
+  only file touched.
+
+## Lead final combined regression, 2026-12-14
+
+The complete suite ran against product commit `17f4e2a` combined with the
+64 pending `dev` paths, using disposable PostgreSQL 18 and Chrome Headless
+Shell 159.0.8154.6 in strict acceptance mode. The test process exited 0 with
+zero failures or skips.
+
+```text
+pytest -q --disable-warnings -p no:cacheprovider
+4083 passed, 1714 warnings in 479.91s (0:07:59)
+```
+
+Ruff and the migration drift check also passed on this combined tree.
+The resumed Terra session confirmed the saved D3 acceptance verdict.
