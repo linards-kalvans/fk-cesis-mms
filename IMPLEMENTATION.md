@@ -192,3 +192,35 @@ changed files are clean. They predate this task and were left untouched.
 Independent acceptance/verdict on this worktree: run the frozen
 `tests/acceptance/w2_batch` module plus the existing W2 suites on disposable
 PostgreSQL 18 and record `VERDICT.md`. Then the lead decides local integration.
+
+## Follow-up: review finding (row that became unavailable after preview)
+
+Independent review approved `9496104` and noted one minor UX gap: a row that
+the signed preview listed as issuable (non-empty state hash) but that is
+ineligible or missing at confirmation was reported as skipped. It is now
+reported as **stale** with its reason (ineligibility code, or "Ieraksts nav
+atrasts" when the record disappeared). Rows the preview already excluded
+(empty hash) and that are still excluded remain **skipped**. Existing-document-
+first handling and the exact eligibility rules are unchanged. The same mapping
+covers the writer's post-revalidation `IneligibleInstallment` /
+`DoesNotExist` race results.
+
+Changed files: `apps/billing/native_batch.py`,
+`tests/admin_hub/test_hub_native_batch.py` (5 new focused tests: stale after
+becoming ineligible, stale after disappearing, excluded-stays-skipped
+contrast, writer ineligibility race + safe retry, and the result page PDF
+download link including replay), this report.
+
+Focused verification on disposable PostgreSQL 18.6 `w2_batch_lead`:
+
+```bash
+export DATABASE_URL='postgresql://w2_batch:w2_batch_disposable@127.0.0.1:32776/w2_batch_lead'
+export UV_PROJECT_ENVIRONMENT=/data/applications/home/linards/projects/fk-cesis-mms/.venv
+uv run --no-sync pytest -q tests/admin_hub/test_hub_native_batch.py   # 19 passed
+UNSET/changed: W2_STRICT_ACCEPTANCE=1 + W2_CHROME_HEADLESS_SHELL=...
+uv run --no-sync pytest -q tests/acceptance/w2_batch/test_batch.py    # 7 passed
+uv run --no-sync ruff check .                                         # All checks passed!
+uv run --no-sync python manage.py makemigrations --check --dry-run    # No changes detected
+```
+
+`TEST-REPORT.md` and the frozen acceptance artifacts were not touched.

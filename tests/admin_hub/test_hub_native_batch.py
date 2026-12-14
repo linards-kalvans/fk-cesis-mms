@@ -16,6 +16,7 @@ transaction.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import re
 from decimal import Decimal
 from html.parser import HTMLParser
@@ -499,6 +500,103 @@ def test_unexpected_failure_log_carries_no_details(
     assert "Rūdis Paraugs render input" not in caplog.text
     assert "Rūdis Paraugs" not in caplog.text
     assert not documents().exists()
+
+
+def test_previewed_issuable_row_becomes_stale_when_ineligible(staff_client, records):
+    """A row previewed as issuable is stale, not skipped, once it is ineligible."""
+    with frozen():
+        _, data = preview(staff_client, [records[0], records[1]])
+        records[1].status = "draft"
+        records[1].save(update_fields=["status"])
+        response = confirm(staff_client, data)
+    assert response.status_code == 200
+    html = response.content.decode()
+    changed = row(html, "Synthetic Child 2")
+    assert re.search(r"mainīj", changed, re.I)
+    assert re.search(r"neapstiprināt|sagatav", changed, re.I)
+    assert not re.search(r"izlaist", changed, re.I)
+    assert documents().filter(billing_record=records[0]).exists()
+    assert not documents().filter(billing_record=records[1]).exists()
+
+
+def test_previewed_issuable_row_that_disappears_is_stale(staff_client, records):
+    """A selected record missing at confirmation is stale, with its reason."""
+    with frozen():
+        _, data = preview(staff_client, [records[0], records[1]])
+        missing_id = records[1].pk
+        records[1].delete()
+        response = confirm(staff_client, data)
+    assert response.status_code == 200
+    html = response.content.decode()
+    missing = row(html, f"#{missing_id}")
+    assert re.search(r"mainīj", missing, re.I)
+    assert re.search(r"nav atrasts", missing, re.I)
+    assert not re.search(r"izlaist", missing, re.I)
+    assert documents().filter(billing_record=records[0]).exists()
+    assert not documents().filter(billing_record_id=missing_id).exists()
+
+
+def test_excluded_row_stays_skipped_while_became_ineligible_row_is_stale(
+    staff_client, records
+):
+    """Skipped means 'still excluded'; stale means 'changed after preview'."""
+    with frozen():
+        _, data = preview(staff_client, [records[0], records[3]])
+        records[0].status = "draft"
+        records[0].save(update_fields=["status"])
+        response = confirm(staff_client, data)
+    assert response.status_code == 200
+    html = response.content.decode()
+    changed = row(html, "Rūdis Paraugs")
+    excluded = row(html, "Synthetic Child 4")
+    assert re.search(r"mainīj", changed, re.I)
+    assert not re.search(r"izlaist", changed, re.I)
+    assert re.search(r"izlaist", excluded, re.I)
+    assert not re.search(r"mainīj", excluded, re.I)
+    assert not documents().exists()
+
+
+def test_writer_ineligibility_race_is_reported_stale_and_retryable(
+    staff_client, records
+):
+    from apps.billing import native_issuance
+
+    with frozen():
+        _, data = preview(staff_client, [records[0]])
+        with patch(
+            "apps.billing.native_issuance.issue_native_invoice",
+            side_effect=native_issuance.IneligibleInstallment("month_not_billable"),
+        ):
+            raced = confirm(staff_client, data)
+        assert raced.status_code == 200
+        race_row = row(raced.content.decode(), "Rūdis Paraugs")
+        assert re.search(r"mainīj", race_row, re.I)
+        assert re.search(r"grafik", race_row, re.I)
+        assert not documents().exists()
+        retry = confirm(staff_client, data)
+    assert retry.status_code == 200
+    assert documents().filter(billing_record=records[0], covered_month=MONTH).count() == 1
+
+
+def test_result_download_link_serves_the_issued_pdf(staff_client, records):
+    with frozen():
+        _, data = preview(staff_client, [records[0]])
+        result = confirm(staff_client, data)
+        document = documents().get()
+        download_url = str(
+            reverse("billing:native-download", args=[document.pk])
+        )
+        assert download_url in result.content.decode()
+        download = staff_client.get(download_url)
+        replay = confirm(staff_client, data)
+        assert download_url in replay.content.decode()
+        replay_download = staff_client.get(download_url)
+    assert download.status_code == 200
+    assert download["Content-Type"] == "application/pdf"
+    assert "no-store" in download.get("Cache-Control", "")
+    assert download.content.startswith(b"%PDF-")
+    assert hashlib.sha256(download.content).hexdigest() == document.sha256
+    assert replay_download.content == download.content
 
 
 def test_batch_touches_no_delivery_provider_or_queue_boundary(

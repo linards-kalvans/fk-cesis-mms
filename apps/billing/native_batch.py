@@ -27,6 +27,11 @@ the same way. A changed live record therefore never rewrites, hides or
 re-explains evidence that staff already issued; only rows that have *not* been
 issued can be reported stale.
 
+"Stale" also covers a row that the signed preview listed as issuable but that is
+ineligible, or has disappeared, by the time confirmation runs: staff saw it as
+issuable, so silently skipping it would hide the change. A row that was already
+excluded at preview and is still excluded stays skipped.
+
 Nothing here delivers, emails, queues, calls a provider or changes a payment
 state: confirming a batch issues evidence only, and the synthetic test delivery
 stays the separate individual staff action.
@@ -501,6 +506,20 @@ def _already_issued(document: Any) -> BatchOutcome:
     )
 
 
+def _not_issuable(
+    selected: SelectedRow, *, reason: str, facts: dict[str, Any]
+) -> BatchOutcome:
+    """A row that cannot be issued right now.
+
+    A non-empty signed state hash means the preview listed the row as issuable;
+    if it is now ineligible or has disappeared, that is a change staff must see,
+    so the row is reported stale rather than silently skipped. A row the preview
+    already excluded (empty hash) and that is still excluded stays skipped.
+    """
+    status = Outcome.STALE if selected.state_hash else Outcome.SKIPPED
+    return _outcome(status=status, reason=reason, **facts)
+
+
 def _confirm_row(
     selected: SelectedRow,
     *,
@@ -520,11 +539,13 @@ def _confirm_row(
         return _already_issued(existing)
 
     if record is None:
-        return _outcome(
-            status=Outcome.SKIPPED,
+        return _not_issuable(
+            selected,
             reason="record_missing",
-            record_id=selected.record_id,
-            member_name=f"#{selected.record_id}",
+            facts={
+                "record_id": selected.record_id,
+                "member_name": f"#{selected.record_id}",
+            },
         )
 
     base = _base(record)
@@ -533,10 +554,10 @@ def _confirm_row(
     except native_issuance.IneligibleInstallment as exc:
         # A row that is no longer issuable is reported (with its reason), not
         # attempted: the writer would reject it anyway.
-        return _outcome(status=Outcome.SKIPPED, reason=str(exc), **base)
+        return _not_issuable(selected, reason=str(exc), facts=base)
     except ValueError:
-        return _outcome(
-            status=Outcome.SKIPPED, reason="record_schedule_unavailable", **base
+        return _not_issuable(
+            selected, reason="record_schedule_unavailable", facts=base
         )
 
     facts = {**base, **_amount_facts(state, base["currency"])}
@@ -559,13 +580,13 @@ def _confirm_row(
             request=request,
         )
     except BillingRecord.DoesNotExist:
-        return _outcome(status=Outcome.SKIPPED, reason="record_missing", **base)
+        return _not_issuable(selected, reason="record_missing", facts=facts)
     except native_issuance.StalePreview:
         return _outcome(
             status=Outcome.STALE, reason="preview_state_changed", **facts
         )
     except native_issuance.IneligibleInstallment as exc:
-        return _outcome(status=Outcome.SKIPPED, reason=str(exc), **facts)
+        return _not_issuable(selected, reason=str(exc), facts=facts)
     except native_issuance.IssuanceDisabled:
         # Configuration disappeared mid-request; a caller-level rejection, not
         # a per-row outcome.
