@@ -167,7 +167,7 @@
   </article>
   {% endfor %}
 </section>
-{% else %}
+{% elif not native_deliveries %}
 {% include "parent_ui/includes/empty_state.html" with title="Nav rēķinu" body="Šobrīd nav izsūtītu rēķinu." %}
 {% endif %}
 
@@ -185,6 +185,11 @@
         <span>Mēnesis: {{ row.covered_month }}</span>
       </div>
     </header>
+    <div class="fk-invoice-meta">
+      <span>Izdošanas datums: {{ row.issue_date|date:"d.m.Y" }}</span>
+      <span>Termiņš: {{ row.due_date|date:"d.m.Y" }}</span>
+      <span>Summa: {{ row.amount }} {{ row.currency }}</span>
+    </div>
     <p class="fk-invoice-muted">
       Šis ir vietējs sintētisks testa rēķins. Maksājuma statuss nav pārbaudīts.
     </p>

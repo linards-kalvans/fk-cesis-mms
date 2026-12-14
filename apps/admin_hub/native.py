@@ -67,8 +67,10 @@ def native_panel(request, application, record: BillingRecord | None) -> dict:
     from apps.billing.models import NativeInvoiceDocument
 
     series = native_issuance.configured_series()
-    if record is None or not series or not native_issuance.user_can_issue(request.user):
-        return {"native_panel": False}
+    if not series:
+        return {"native_panel": False, "native_series_enabled": False}
+    if record is None or not native_issuance.user_can_issue(request.user):
+        return {"native_panel": False, "native_series_enabled": True}
 
     can_deliver = native_delivery.delivery_enabled() and (
         native_delivery.user_can_deliver(request.user)
@@ -94,6 +96,7 @@ def native_panel(request, application, record: BillingRecord | None) -> dict:
         )
     return {
         "native_panel": True,
+        "native_series_enabled": True,
         "native_series": series,
         "native_can_deliver": can_deliver,
         "native_preview_url": reverse(

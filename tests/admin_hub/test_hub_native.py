@@ -572,3 +572,61 @@ def test_draft_record_has_no_pending_native_months(configured, record):
     record.status = BillingRecord.Status.DRAFT
     record.save(update_fields=["status"])
     assert pending_months(record) == []
+
+
+def test_native_series_hides_legacy_invoice_card_without_capability_or_record(
+    configured, staff_client, application, record
+):
+    from apps.billing.models import BillingInvoice
+
+    configured.NATIVE_INVOICE_TEST_DELIVERY_ENABLED = False
+    billing = billing_url(application)
+    push_url = reverse("admin:billing_billingrecord_push", args=[record.pk])
+
+    body = staff_client.get(billing).content.decode()
+    assert "Invoice Ninja" not in body
+    assert "IN statuss" not in body
+    assert "Rēķinu priekšskatījums" not in body
+    assert "Izrakstīt rēķinus →" not in body
+    assert push_url not in body
+    assert url("preview", application.pk, record.pk) in body
+    assert body.count('<span class="card__step">6</span>') == 1
+
+    BillingInvoice.objects.create(
+        billing_record=record,
+        sequence=47,
+        due_date="2026-05-20",
+        covered_month="2026-05-01",
+        amount=Decimal("37.25"),
+        external_invoice_id="synthetic-provider-id",
+        external_status="sent",
+    )
+    persisted = staff_client.get(billing).content.decode()
+    assert "Invoice Ninja" not in persisted
+    assert push_url not in persisted
+
+    limited = get_user_model().objects.create_user(
+        username="hub_native_limited_uat", is_staff=True
+    )
+    limited_client = Client()
+    limited_client.force_login(limited)
+    limited_body = limited_client.get(billing).content.decode()
+    assert "Invoice Ninja" not in limited_body
+    assert push_url not in limited_body
+
+    record.delete()
+    no_record_body = staff_client.get(billing).content.decode()
+    assert "Invoice Ninja" not in no_record_body
+    assert "Izrakstīt rēķinus →" not in no_record_body
+
+
+def test_disabled_series_keeps_legacy_invoice_card(
+    configured, staff_client, application, record
+):
+    configured.NATIVE_INVOICE_SERIES = ""
+    body = staff_client.get(billing_url(application)).content.decode()
+    assert "Invoice Ninja" in body
+    assert "Rēķinu priekšskatījums" in body
+    assert reverse(
+        "admin:billing_billingrecord_push", args=[record.pk]
+    ) in body

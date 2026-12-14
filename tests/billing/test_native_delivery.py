@@ -783,3 +783,35 @@ def test_admin_link_requires_the_gate_and_the_delivery_capability(
     page = issuer.get(change_url)
     assert page.status_code == 200
     assert delivery_url(document) not in page.content.decode()
+
+
+def test_portal_native_card_shows_issued_facts_and_no_empty_state(
+    scenario, staff_client
+):
+    document = make_document(scenario)
+    scenario.member.full_name = "Changed Synthetic Name"
+    scenario.member.save(update_fields=["full_name"])
+    scenario.plan.currency = "USD"
+    scenario.plan.save(update_fields=["currency"])
+
+    assert confirm(staff_client, document).status_code == 302
+    owner = parent_client(scenario.member.guardian.parent_account)
+    page = owner.get(reverse("registrations:parent-portal"))
+    assert page.status_code == 200
+    body = page.content.decode()
+    for value in (
+        document.number_display,
+        document.member_name,
+        document.covered_month,
+        "09.05.2026",
+        "10.05.2026",
+        "50.00",
+        "EUR",
+    ):
+        assert value in body
+    assert "Changed Synthetic Name" not in body
+    assert "USD" not in body
+    assert "Maksājuma statuss nav pārbaudīts" in body
+    assert "Nav rēķinu" not in body
+    assert parent_url(document) in body
+    assert document.sha256 not in body

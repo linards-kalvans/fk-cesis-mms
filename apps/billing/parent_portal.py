@@ -109,10 +109,11 @@ def parent_native_deliveries(account: ParentAccount) -> list[dict[str, Any]]:
     return [
         {
             "document": document,
-            "member_name": document.billing_record.member.full_name,
+            "member_name": document.member_name,
             "number_display": document.number_display,
             "covered_month": document.covered_month,
             "issue_date": document.issue_date,
+            "due_date": document.due_date,
             "amount": document.amount,
             "currency": document.currency,
             "download_url": reverse(
