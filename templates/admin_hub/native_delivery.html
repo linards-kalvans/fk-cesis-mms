@@ -223,9 +223,11 @@
           <dt>Summa</dt><dd>{{ amount }}</dd>
           <dt>Statuss</dt><dd>{{ attempt.get_status_display|default:"Nav piegādāts" }}</dd>
         </dl>
-        <p class="hint" style="margin-top:10px">
-          <a href="{{ download_url }}">Lejupielādēt rēķina PDF</a>
-        </p>
+        {% if can_download_pdf %}
+          <p class="hint" style="margin-top:10px">
+            <a href="{{ download_url }}">Lejupielādēt rēķina PDF</a>
+          </p>
+        {% endif %}
       </div>
     </aside>
   </div>

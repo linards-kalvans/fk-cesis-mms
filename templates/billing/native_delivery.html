@@ -123,7 +123,7 @@ server, never from this form.
   </form>
 
   <p>
-    <a href="{{ download_url }}">Lejupielādēt rēķina PDF</a> ·
+    {% if can_download_pdf %}<a href="{{ download_url }}">Lejupielādēt rēķina PDF</a> ·{% endif %}
     <a href="{{ record_url }}">Atgriezties pie norēķinu ieraksta</a>
   </p>
 </body>

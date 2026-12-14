@@ -330,11 +330,19 @@ def delivery_response(
         .prefetch_related("events")
         .first()
     )
+    # A delivery-capable sender keeps its existing GET contract (a frozen
+    # wrong-series POST flow fetches this page first; the POST itself already
+    # re-validates the series and fails closed). A recovery-only caller (can
+    # recover but lacks the delivery capability) may view only the durable
+    # history of an issued TEST document that already has an attempt.
+    can_deliver = native_delivery.user_can_deliver(request.user)
+    if not can_deliver:
+        if attempt is None or not native_delivery.is_test_document(document):
+            raise Http404("native invoice delivery history")
     # The synthetic recipient is only shown to a viewer who may actually send
     # (deliver). A recovery-only viewer (close/audit) sees it redacted.
-    can_see_recipient = native_delivery.user_can_deliver(request.user)
     recipient = ""
-    if can_see_recipient:
+    if can_deliver:
         try:
             recipient = native_delivery.recipient_for(document)
         except native_delivery.DeliveryRejected:
@@ -344,12 +352,15 @@ def delivery_response(
         "attempt": attempt,
         "attempt_events": list(attempt.events.all()) if attempt else [],
         "recipient": recipient,
-        "recipient_redacted": not can_see_recipient,
+        "recipient_redacted": not can_deliver,
         "amount": native_issuance.format_money(
             document.amount, document.currency or "EUR"
         ),
         "download_url": download_url
         or reverse("billing:native-download", args=[document.pk]),
+        # The PDF link is only offered with the existing issuance/download
+        # capability; the download endpoints already enforce it themselves.
+        "can_download_pdf": native_issuance.user_can_issue(request.user),
         "record_url": record_url
         or reverse(
             "admin:billing_billingrecord_change", args=[document.billing_record_id]

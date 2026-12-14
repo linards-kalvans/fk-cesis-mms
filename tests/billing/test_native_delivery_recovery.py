@@ -1259,3 +1259,101 @@ def test_attempt_from_another_invoice_is_refused(scenario, staff_client, staff):
             document.pk, attempt_id=other_attempt.pk, actor=staff
         )
     assert close_exc.value.code == "unknown_attempt"
+
+
+def test_recovery_only_history_get_is_limited_to_test_documents_with_attempts(
+    scenario, staff_client
+):
+    from django.urls import reverse
+
+    application = _hub_application(scenario)
+    test_with_attempt, _ = _issue_document(
+        scenario,
+        month="2026-05",
+        number=1,
+        attempt_status=NativeInvoiceDeliveryAttempt.Status.FAILED,
+    )
+    test_without_attempt, _ = _issue_document(scenario, month="2026-06", number=2)
+    live_with_attempt, _ = _issue_document(
+        scenario,
+        month="2026-08",
+        number=3,
+        series="LIVE",
+        attempt_status=NativeInvoiceDeliveryAttempt.Status.FAILED,
+    )
+    live_without_attempt, _ = _issue_document(
+        scenario, month="2026-09", number=4, series="LIVE"
+    )
+
+    def hub_url(name, document):
+        return reverse("admin_hub:native-" + name, args=[application.pk, document.pk])
+
+    _user, recovery_client = _permission_user(
+        "history-recover-only", "recover_native_invoice_delivery"
+    )
+
+    # Allowed: TEST history with an existing attempt, on both URLs.
+    assert recovery_client.get(hub_url("delivery", test_with_attempt)).status_code == 200
+    assert recovery_client.get(delivery_url(test_with_attempt)).status_code == 200
+
+    # Denied: non-TEST history and history without an attempt, on both URLs.
+    for document in (live_with_attempt, live_without_attempt, test_without_attempt):
+        assert recovery_client.get(hub_url("delivery", document)).status_code == 404
+        assert recovery_client.get(delivery_url(document)).status_code == 404
+
+    # The delivery-capable GET contract is preserved (frozen wrong-series POST
+    # flows fetch this page as a sender first; their POST already fails closed).
+    assert staff_client.get(hub_url("delivery", live_with_attempt)).status_code == 200
+    assert staff_client.get(delivery_url(live_with_attempt)).status_code == 200
+
+    # Recovery-only: neither history template offers a PDF link, and the
+    # existing download endpoints stay denied (no route changes).
+    for url in (
+        hub_url("delivery", test_with_attempt),
+        delivery_url(test_with_attempt),
+    ):
+        page = recovery_client.get(url)
+        assert page.status_code == 200
+        content = page.content.decode()
+        assert "Lejupielādēt rēķina PDF" not in content
+        assert (
+            reverse("billing:native-download", args=[test_with_attempt.pk])
+            not in content
+        )
+        assert (
+            reverse(
+                "admin_hub:native-download", args=[application.pk, test_with_attempt.pk]
+            )
+            not in content
+        )
+    assert recovery_client.get(
+        reverse("billing:native-download", args=[test_with_attempt.pk])
+    ).status_code in (403, 404)
+    assert recovery_client.get(
+        reverse(
+            "admin_hub:native-download", args=[application.pk, test_with_attempt.pk]
+        )
+    ).status_code in (403, 404)
+
+    # An issue-capable viewer keeps both PDF links and the download endpoint.
+    _issue_user, issue_client = _permission_user(
+        "history-issuer",
+        "issue_native_invoice",
+        "recover_native_invoice_delivery",
+    )
+    direct_content = issue_client.get(delivery_url(test_with_attempt)).content.decode()
+    assert (
+        reverse("billing:native-download", args=[test_with_attempt.pk])
+        in direct_content
+    )
+    hub_content = issue_client.get(hub_url("delivery", test_with_attempt)).content.decode()
+    assert (
+        reverse("admin_hub:native-download", args=[application.pk, test_with_attempt.pk])
+        in hub_content
+    )
+    assert (
+        issue_client.get(
+            reverse("billing:native-download", args=[test_with_attempt.pk])
+        ).status_code
+        == 200
+    )
