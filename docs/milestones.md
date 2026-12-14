@@ -17,6 +17,14 @@ Do **not** use archived implementation plans for current planning unless user ex
 
 ## 2. Current implemented baseline
 
+### W2 native billing — local test-only issuance and synthetic delivery (dev `3300849`)
+
+- Owner-confirmed scope: Invoice Ninja was never used in production, so no Invoice Ninja data migration is required. The owner approved the synthetic sample invoice (contract revision 3) on 2026-12-13; that approval covers a presentation sample only, not legal, tax or VAT content, numbering or live issuance. The owner also recorded a bounded read-only production inventory authorization on 2026-12-11; it has not been performed and implies no production writes or deployment.
+- D1–D3 partial local progress merged to `dev`: a closed financial-operation gate, additive immutable native evidence (billing `0016`–`0018`, core `0014`–`0015`), staff preview → one numbered, immutable PDF issued under a row lock, private no-store staff and parent retrieval, and one synthetic delivery attempt to the owning verified `.invalid` guardian through `locmem`, behind a default-off gate.
+- Evidence: `VERDICT.md` (D3 repaired candidate PASS), `TEST-REPORT.md` (independent verification, both rounds plus the 2026-12-14 combined gate), and the full combined PostgreSQL suite on 2026-12-14: **4083 passed**, zero failures or skips; ruff and migration drift clean. Frozen W2 acceptance: 43 passed (15 native issuance, 21 approved sample, 7 delivery).
+- Limits: test-only, synthetic parties, `TEST` series, in-memory mail sink, no real sending, no production issuance, no deployment, no accountant answers, D4–D9 not started. Local automated suites satisfy no F1/F2/F3 or rollout gate.
+- Plan: `docs/w2-native-billing-delivery-plan.md`; open accountant questions: `docs/w2-accounting-alignment.md`.
+
 ### DocuSeal offline mode — code-only implementation, operational gates open
 
 - Explicit disabled provider fencing and verified archive-backed staff PDF reads are implemented without changing defaults. The additive `agreements/0011_attested_primary_unsigned` migration adds the independently attested primary classification. Capture and reconciliation evidence, tested restore, exact-candidate acceptance and separate approvals remain outstanding; tests alone satisfy no phase or exit gate. No activation, shutdown or re-enable is authorized. Configuration, scope and sequence: `docs/docuseal-offline-mode.md`.
@@ -127,6 +135,7 @@ Open items requiring attention:
 5. **P22 digest:** local PostgreSQL verification passed; GitHub CI rerun and LAN/email acceptance pending.
 6. **M6:** production env / second-host, scheduled off-host backups, integration config docs, final security checklist.
 7. **P23 medical permits:** DEV complete + LAN acceptance COMPLETE — signed off 2026-09-18. Automated gate: 2632 passed, ruff/mypy/makemigrations clean. P16-A integration gate resolved; audit migration `core/0012` cleanly depends on `core/0009`.
+8. **W2 native billing:** local D1–D3 partial progress through `3300849` (test-only issuance + synthetic delivery). The bounded read-only production inventory is authorized but unperformed; formal DEC-1–8 records and accountant validation, real delivery and D4–D9 remain open; no rollout approval.
 
 ---
 
@@ -1372,6 +1381,7 @@ Planned / blocked extension:
 
 ### M5 — Admin operations completion
 - P17 configurable member export (delivered 2026-08-26)
+- W2 native billing (local, test-only): D1–D3 partial progress merged through `3300849`; no production issuance or real delivery, accounting decisions open.
 - P18 unfinished-application lifecycle (planned)
 - P20 coaches linked to training groups (planned)
 - P22 daily submitted-registration digest (local Postgres green, CI rerun + LAN pending)
