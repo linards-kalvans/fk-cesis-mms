@@ -75,6 +75,9 @@ def native_panel(request, application, record: BillingRecord | None) -> dict:
     can_deliver = native_delivery.delivery_enabled() and (
         native_delivery.user_can_deliver(request.user)
     )
+    can_recover = native_delivery.delivery_enabled() and (
+        native_delivery.user_can_recover(request.user)
+    )
     documents = list(
         NativeInvoiceDocument.objects.filter(billing_record=record)
         .select_related("delivery_attempt")
@@ -99,6 +102,7 @@ def native_panel(request, application, record: BillingRecord | None) -> dict:
         "native_series_enabled": True,
         "native_series": series,
         "native_can_deliver": can_deliver,
+        "native_can_recover": can_recover,
         "native_preview_url": reverse(
             "admin_hub:native-preview", args=[application.pk, record.pk]
         ),

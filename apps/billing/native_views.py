@@ -37,6 +37,9 @@ from apps.billing.models import (
 from apps.core.audit import record_audit_event
 from apps.core.models import AuditEvent
 
+#: The only POST actions the delivery surface accepts. Absent means "deliver".
+DELIVERY_ACTIONS = ("deliver", "retry", "close")
+
 
 def _gate(request) -> HttpResponse | None:
     """Return a login redirect / 404 for unauthorized callers, else None."""
@@ -293,23 +296,55 @@ def delivery_response(
     own routes without a second implementation.
     """
     if request.method == "POST":
+        # The action is the only thing read from the body, and it can only ever
+        # select one of the three server-side operations below. The recipient,
+        # the link, the PDF and the attempt identity are all re-derived.
+        action = (request.POST.get("action") or "deliver").strip().lower()
+        if action not in DELIVERY_ACTIONS:
+            return HttpResponse("action", status=400, content_type="text/plain")
         try:
-            native_delivery.deliver(document, actor=request.user, request=request)
+            if action == "deliver":
+                native_delivery.deliver(document, actor=request.user, request=request)
+            elif action == "retry":
+                native_delivery.retry_attempt(
+                    document.pk,
+                    attempt_id=request.POST.get("attempt_id", ""),
+                    actor=request.user,
+                    request=request,
+                )
+            else:
+                native_delivery.close_attempt(
+                    document.pk,
+                    attempt_id=request.POST.get("attempt_id", ""),
+                    actor=request.user,
+                    request=request,
+                )
         except native_delivery.DeliveryRejected as exc:
             return HttpResponse(exc.code, status=exc.status, content_type="text/plain")
         return redirect(
             redirect_url or reverse("billing:native-delivery", args=[document.pk])
         )
 
-    attempt = NativeInvoiceDeliveryAttempt.objects.filter(document=document).first()
-    try:
-        recipient = native_delivery.recipient_for(document)
-    except native_delivery.DeliveryRejected:
-        recipient = ""
+    attempt = (
+        NativeInvoiceDeliveryAttempt.objects.filter(document=document)
+        .prefetch_related("events")
+        .first()
+    )
+    # The synthetic recipient is only shown to a viewer who may actually send
+    # (deliver). A recovery-only viewer (close/audit) sees it redacted.
+    can_see_recipient = native_delivery.user_can_deliver(request.user)
+    recipient = ""
+    if can_see_recipient:
+        try:
+            recipient = native_delivery.recipient_for(document)
+        except native_delivery.DeliveryRejected:
+            recipient = ""
     context = {
         "document": document,
         "attempt": attempt,
+        "attempt_events": list(attempt.events.all()) if attempt else [],
         "recipient": recipient,
+        "recipient_redacted": not can_see_recipient,
         "amount": native_issuance.format_money(
             document.amount, document.currency or "EUR"
         ),
@@ -320,6 +355,7 @@ def delivery_response(
             "admin:billing_billingrecord_change", args=[document.billing_record_id]
         ),
     }
+    context.update(native_delivery.recovery_actions(attempt, request.user))
     if extra_context:
         context.update(extra_context)
     return _no_store(render(request, template_name, context))
@@ -332,7 +368,7 @@ def native_invoice_delivery(request, document_id: int) -> HttpResponse:
         raise Http404("native invoice test delivery is disabled")
     if not request.user.is_authenticated:
         return redirect_to_login(request.get_full_path(), reverse("admin:login"))
-    if not native_delivery.user_can_deliver(request.user):
+    if not native_delivery.user_can_use_delivery_surface(request.user):
         raise Http404("native invoice test delivery")
 
     document = get_object_or_404(

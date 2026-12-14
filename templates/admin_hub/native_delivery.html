@@ -42,7 +42,7 @@
             </span>
           </div>
 
-          {% if not recipient %}
+          {% if not recipient and not recipient_redacted %}
             <div class="callout callout--warn" style="margin-bottom:14px">
               <span class="callout__icon">i</span>
               <span>
@@ -60,7 +60,7 @@
               <tr><th>Rēķina numurs</th><td>{{ document.number_display }}</td></tr>
               <tr><th>Pārklātais mēnesis</th><td>{{ document.covered_month }}</td></tr>
               <tr><th>Summa</th><td class="num">{{ amount }}</td></tr>
-              <tr><th>Adresāts (sintētisks)</th><td>{{ recipient|default:"—" }}</td></tr>
+              <tr><th>Adresāts (sintētisks)</th><td>{% if recipient_redacted %}—{% else %}{{ recipient|default:"—" }}{% endif %}</td></tr>
               {% if attempt %}
                 <tr>
                   <th>Piegādes statuss</th>
@@ -80,6 +80,21 @@
                 reālu piegādi un nemaina maksājuma statusu.
               </span>
             </div>
+          {% elif attempt.status == "rejected" %}
+            <div class="callout callout--warn" style="margin-top:14px">
+              <span class="callout__icon">i</span>
+              <span>
+                Sinks pierādīti noraidīja šo sūtījumu <strong>pirms</strong>
+                pieņemšanas, tāpēc nekas netika pieņemts.
+                {% if can_retry %}
+                  Varat vienreiz atkārtot to pašu mēģinājumu vai slēgt to bez
+                  sūtīšanas.
+                {% else %}
+                  Vienreizējā atkārtošana jau ir izmantota; mēģinājumu var tikai
+                  slēgt bez sūtīšanas.
+                {% endif %}
+              </span>
+            </div>
           {% elif attempt.status == "pending" %}
             <div class="callout callout--warn" style="margin-top:14px">
               <span class="callout__icon">i</span>
@@ -94,7 +109,9 @@
               <span class="callout__icon">i</span>
               <span>
                 Šis mēģinājums ir beidzies ar statusu „{{ attempt.status }}” un netiks
-                automātiski atkārtots. Pārbaudiet to manuāli.
+                automātiski atkārtots. Nezināmu iznākumu nevar uzskatīt par
+                nepiegādātu. Pārbaudiet to manuāli; vajadzības gadījumā slēdziet to
+                bez jauna sūtījuma.
               </span>
             </div>
           {% endif %}
@@ -102,11 +119,17 @@
         <div class="card__foot">
           {% if attempt %}
             <span class="hint">
-              Šim rēķinam jau ir viens piegādes mēģinājums. Automātiska atkārtošana
-              nav pieejama; mēģinājums paliek nemainīgs.
+              Šim rēķinam ir viens noturīgs piegādes mēģinājums. Automātiska
+              atkārtošana nav pieejama.
             </span>
             <span class="card__spacer"></span>
-            <button type="button" class="btn btn-secondary" disabled>Piegādāt testa rēķinu</button>
+            {% comment %} The CSRF token stays on the page for every attempt
+               state (only an explicit recovery action may ever submit), so the
+               page itself never depends on which action is currently allowed. {% endcomment %}
+            <form method="post">
+              {% csrf_token %}
+              <button type="button" class="btn btn-secondary" disabled>Piegādāt testa rēķinu</button>
+            </form>
           {% else %}
             <span class="hint">Solis 6 no 7 · viena sintētiskā piegāde</span>
             <span class="card__spacer"></span>
@@ -117,6 +140,78 @@
           {% endif %}
         </div>
       </section>
+
+      {% if attempt %}
+        <section class="card">
+          <div class="card__head">
+            <span class="card__step">6</span>
+            <h2 class="anton">Piegādes vēsture</h2>
+          </div>
+          <div class="card__body">
+            <div class="tablewrap">
+              <table class="grid">
+                <thead>
+                  <tr><th>Notikums</th><th>Iznākums</th><th>Laiks</th></tr>
+                </thead>
+                <tbody>
+                  {% for event in attempt_events %}
+                    <tr data-delivery-event="{{ event.kind }}">
+                      <td>{{ event.get_kind_display }}</td>
+                      <td><code>{{ event.token }}</code></td>
+                      <td>{{ event.created_at|date:"d.m.Y H:i" }}</td>
+                    </tr>
+                  {% empty %}
+                    <tr>
+                      <td colspan="3" class="hint">Ierakstīts statuss: {{ attempt.status }}</td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+            <p class="hint" style="margin-top:12px">
+              Vēsturē redzamie iznākumi ir tikai vietējā atmiņas sinka rezultāti.
+              Sintētiska pieņemšana nav reāla piegāde un nemaina maksājuma statusu.
+            </p>
+
+            {% if can_retry %}
+              <form method="post" style="margin-top:14px">
+                {% csrf_token %}
+                <input type="hidden" name="attempt_id" value="{{ attempt.pk }}">
+                <button type="submit" name="action" value="retry" class="btn btn-red">
+                  Atkārtot vienreiz (sintētiski)
+                </button>
+                <p class="hint" style="margin-top:8px">
+                  Atkārtošana ir iespējama tikai tad, kad sinks pierādīti noraidīja
+                  sūtījumu pirms pieņemšanas. Tā izmanto to pašu mēģinājumu, to pašu
+                  PDF un to pašu serverī noteikto adresātu, un notiek tikai pēc
+                  jūsu apstiprinājuma.
+                </p>
+              </form>
+            {% endif %}
+
+            {% if can_close %}
+              <form method="post" style="margin-top:14px">
+                {% csrf_token %}
+                <input type="hidden" name="attempt_id" value="{{ attempt.pk }}">
+                <button type="submit" name="action" value="close" class="btn btn-secondary">
+                  Slēgt bez jauna sūtījuma
+                </button>
+                <p class="hint" style="margin-top:8px">
+                  Slēgšana neko nesūta un neapstiprina pieņemšanu; tā tikai
+                  dokumentē, ka šis mēģinājums ir izskatīts. Vecākam piekļuve
+                  paliek liegta.
+                </p>
+              </form>
+            {% elif attempt.status == "pending" and not can_retry %}
+              <p class="hint" style="margin-top:14px">
+                Nepabeigtu mēģinājumu var slēgt tikai pēc tam, kad tas ir
+                novecojis (vismaz 30 dienas), jo jaunāks mēģinājums var vēl būt
+                ceļā.
+              </p>
+            {% endif %}
+          </div>
+        </section>
+      {% endif %}
     </div>
 
     <aside class="sidecar">

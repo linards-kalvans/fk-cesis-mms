@@ -1,226 +1,220 @@
-# W2 D2 — staff-confirmed native TEST batch issuance (implementation report)
+# W2 D3 — local native synthetic delivery recovery (implementation report)
 
-Local synthetic/TEST-only increment. No new scheduler, batch sending, legal
-numbering, real mail, payment reconciliation, Invoice Ninja change, provider
-migration, schema change or migration. `ACCEPTANCE.md` and
-`tests/acceptance/w2_batch/test_batch.py` are unchanged.
+Local synthetic / TEST-only increment; review and independent acceptance are pending.
+No real mail, provider, worker/scheduler change, batch sending, live approval, payment
+state, invoice numbering, production access, deployment or activation is included.
+`ACCEPTANCE.md` and `tests/acceptance/w2_recovery/test_recovery.py` are unchanged.
 
 ## What changed
 
 ### Product code
 
-1. **`apps/billing/native_batch.py` (new) — the batch service.**
-   - `build_preview(month, record_ids, series)` is read-only. For each selected
-     record it first looks up the existing document for that covered month and,
-     when one exists, describes the row from the **immutable evidence snapshot**
-     (`document_facts`: member/guardian names, season, amount, currency, issue
-     date, due date, number). Only rows without evidence are resolved through the
-     existing `native_issuance.build_state` (the same eligibility, covered-month
-     and amount rules the single writer validates). Totals are kept **per
-     currency** (`CurrencyTotal`), never summed across currencies.
-   - `sign_preview` / `load_preview` sign a versioned token carrying only record
-     ids, per-row state hashes, the month and the series — no names or personal
-     ids. `load_preview` revalidates structure, hash shape and id range.
-   - `confirm_batch` revalidates each row (evidence first, then the previewed
-     state hash) and delegates the write to
-     `native_issuance.issue_native_invoice`. Outcomes are `issued`,
-     `already_issued`, `stale`, `skipped`, `failed`. A row whose document exists
-     is reported from the document snapshot before any live state is derived; a
-     changed/now-ineligible live record therefore never rewrites issued evidence.
-     The writer stays the race authority: its duplicate path
-     (`created=False`) is also reported from the returned document snapshot.
-     Stale is only reported for **unissued** changed rows.
-   - Rows are isolated: one failure never aborts the batch or consumes a number
-     (the writer's transaction rolls back). Unexpected failures are logged as a
-     fixed classification with only the record id — no exception text and no
-     traceback (the renderer's input carries names/identity data).
-   - `parse_record_ids` accepts ASCII digits only and bounds the value to the
-     positive 64-bit range; malformed input raises `InvalidSelection` so the
-     view flags it instead of failing on a query/overflow.
-2. **`apps/admin_hub/native_views.py` — Hub batch routes.**
-   - `native_batch_preview` (GET): unparameterized → selection form; parameterized
-     → read-only preview + signed confirmation form; partial/invalid selection
-     and invalid month → the selection form with an error (400 for rejected
-     input). Selector rows are loaded **only** when the selection form renders,
-     so an explicit preview does not load every billing record.
-   - `native_batch_confirm` (POST): CSRF-protected, `staff_member_required`,
-     `_require_issue`, explicit TEST series required. Only the signed token
-     selects rows (posted `records`/`month` are ignored). A changed configured
-     series invalidates the batch (409). Renders one result row per selection row.
-   - Both responses are `Cache-Control: no-store`.
-3. **`apps/admin_hub/urls.py`** — `admin_hub:native-batch-preview` and
-   `admin_hub:native-batch-confirm` (`/hub/rekini/partija/...`).
-4. **`apps/admin_hub/views.py` + `templates/admin_hub/invoices.html`** — the Hub
-   invoice queue links to the preview when the staff user holds
-   `billing.issue_native_invoice` **and** a valid TEST series is configured.
-5. **`templates/admin_hub/native_batch_preview.html` (new)** — selection form
-   (month control + `records` checkboxes; draft rows disabled; **no CSRF field in
-   the GET form**) and preview table (per-row facts/status/reason, per-currency
-   totals, CSRF-protected POST confirmation with the signed token).
-6. **`templates/admin_hub/native_batch_result.html` (new)** — per-row result:
-   child, guardian, status (issued / already issued / stale / skipped / failed),
-   stored amount, due date, number + download, and explanation.
+1. **`apps/billing/models.py` — durable history and recovery state.**
+   - `NativeInvoiceDeliveryAttempt.Status` gains `rejected` (proven pre-acceptance
+     refusal) and `closed` (staff acknowledgement without another send); `failed`
+     and `unknown` remain the ambiguous outcomes.
+   - `NativeInvoiceDeliveryAttempt` gains `reserved_at` (when the *current*
+     reservation was committed; set on the initial intent and re-set on the one
+     permitted retry) and `retried_at` (set once, in the same committed
+     reservation as that retry, so the original rejection can never invoke a
+     second send even when the retry itself is rejected).
+   - New append-only `NativeInvoiceDeliveryEvent` (attempt FK, `kind`,
+     `outcome_code`, `actor`) records one row per transition. Its `token`
+     property exposes the English history tokens (`reserved`, `rejected`,
+     `synthetic accepted`, `failed`, `unknown`, `closed`).
+   - `NativeInvoiceDocument.Meta.permissions` adds
+     `recover_native_invoice_delivery`.
+   - Migration `apps/billing/migrations/0019_alter_nativeinvoicedocument_options_and_more.py`
+     is additive (choices/labels, two nullable intent fields, one history table,
+     one permission).
 
-### Developer unit tests
+2. **`apps/billing/native_delivery.py` — recovery service.**
+   - `RECOVERY_PERMISSION = "billing.recover_native_invoice_delivery"`;
+     `STRANDED_PENDING_DAYS = 30`; `VerifiedSinkRejection` (deterministic sink
+     seam, `outcome_code = "sink_verified_rejection"`);
+     `user_can_recover` / `user_can_use_delivery_surface`.
+   - `deliver()` keeps its single-send contract and now distinguishes, from the
+     sink seam, a *proven* pre-acceptance refusal (`rejected`) from any other
+     exception (`failed`) and an uncertain result (`unknown`). Only `rejected`
+     is retryable; a legacy `failed` row is never retryable.
+   - `reserve_intent()` now stamps `reserved_at` and records a `reserved`
+     history row in the same committed transaction as the audit.
+   - `retry_attempt()`: requires recovery *and* delivery capability, the
+     default-off gate and the TEST series; under
+     `select_for_update()` + `transaction.atomic(durable=True)` it re-reads the
+     attempt by `attempt_id` and document, refuses unless
+     `retry_allowed(attempt)` (`rejected` and `retried_at is None`), re-derives
+     every cleared input (`prepare()`: verified `.invalid` recipient, approved
+     `SITE_URL` link, hash-verified canonical PDF), sets `retried_at` and
+     `reserved_at`, records a history row and the redacted `retry_reserved`
+     audit, and only after that commit calls the sink once. The original
+     `requested_by` is never overwritten. A failed reservation audit rolls the
+     whole reservation back.
+   - `close_attempt()`: requires the recovery capability, gate and TEST series;
+     under the same row lock it refuses `accepted`, `closed` and a fresh
+     `pending`, and closes `failed` / `unknown` / `rejected` or a stranded
+     `pending`. Records `closed_without_send` and a `closed` history row plus the
+     redacted `closed` audit in one committed transaction. A legacy row without
+     history first records its prior classification (`failed`/`unknown`/
+     `reserved`/… with its original outcome code) so closing never erases it.
+   - `is_stranded()` / `reservation_moment()`: the 30-day threshold ages the
+     **current** reservation (`reserved_at`, falling back to `created_at` for
+     legacy rows), so a fresh retry of an old intent cannot be closed.
+   - `_settle()`: runs under the same attempt row lock in a transaction, commits
+     state and history together, never reopens a `closed` attempt or downgrades
+     an `accepted` one with a late ambiguous/rejected outcome, preserves a
+     genuine late acceptance (upgrading `closed` → `accepted` while keeping the
+     closure event), and never duplicates an acceptance event.
+   - `recovery_actions()` is the single capability/state-gated source for the
+     rendered actions. Logs stay redacted (no recipient, link, PII, free text or
+     raw exception).
 
-`tests/admin_hub/test_hub_native_batch.py` (new, 14 tests):
-selection form (month, enabled/disabled checkboxes, no CSRF in GET);
-preview facts/total and zero writes; confirmation issues once per row with
-issuance audits and no delivery attempt; replay reuses documents and reports
-`already`; immutable-evidence preview/replay after live changes and
-ineligibility; per-currency totals; stale-before-issue; render-failure isolation
-and safe retry; permission/CSRF/disabled-series gates; tampered token and
-invalid month; malformed (Arabic-Indic and out-of-range) ids rejected without a
-crash; posted selection ignored; redacted failure log; no provider/mail/queue
-boundary.
+3. **`apps/billing/native_views.py` — shared staff surface.**
+   - `delivery_response()` POST accepts only `action=deliver|retry|close` (absent
+     = `deliver`, preserving old callers) plus `attempt_id` for recovery; an
+     unknown action is 400, a mismatched/absent attempt is 409 from the service.
+     GET passes the history rows and action flags to the template.
+   - Only a viewer with the delivery capability receives the synthetic recipient
+     in context; a recovery-only viewer gets it redacted
+     (`recipient_redacted`).
+   - `native_invoice_delivery` (direct staff endpoint) accepts either the
+     delivery or the recovery capability; the service re-checks both.
 
-### Documentation
+4. **`apps/admin_hub/native_views.py`, `apps/admin_hub/native.py`,
+   `templates/admin_hub/billing.html`.** The Hub delivery route allows the
+   delivery-or-recovery surface; the Hub billing row always links to the
+   delivery page ("Piegādes vēsture") when the viewer has either capability, so
+   the issued invoice's durable history is reachable in every state.
 
-`docs/superpowers/plans/2026-12-14-w2-native-batch-issuance.md` (plan/scope) and
-this report.
+5. **`templates/admin_hub/native_delivery.html`, `templates/billing/native_delivery.html`.**
+   Show the attempt status, the durable history tokens, the single retry form
+   (`action=retry`, CSRF, `attempt_id`) when permitted and the explicit close
+   form (`action=close`, CSRF, `attempt_id`) when closable, the stranded-pending
+   explanation, and a redacted recipient for recovery-only viewers. A CSRF token
+   is always present for an existing attempt.
+
+### Tests and docs
+
+6. **`tests/billing/test_native_delivery_recovery.py` (new, 29 tests).**
+   Capability split; retryable/closable state matrix; 30-day stranded threshold;
+   verified rejection recorded and never auto-retried; retry reserves → audits →
+   sends the same canonical PDF to the verified synthetic recipient → replay
+   never resends; audit failure rolls reservation back; ambiguous `failed`/
+   `unknown` never retried; legacy `failed` never retryable; execution-time
+   revalidation (series, tampered PDF, `SITE_URL`, recipient); both capabilities
+   and the gate; ambient-transaction refusal; closure is explicit/no-send/no
+   acceptance and redacted; fresh vs stranded pending; late acknowledgement
+   preserved and never resends; close audit failure rollback; unknown action /
+   attempt refusal; Hub billing link in every state; regression tests for the
+   three review findings: at most one retry with original `requested_by`
+   preserved even when the retry rejects, reservation-aged stranded threshold
+   after a retry, atomic settlement with no reopen/downgrade and preserved late
+   acceptance, legacy prior classification on closure, and recovery-only
+   recipient redaction.
+
+7. **Docs.** `docs/w2-native-billing-delivery-plan.md` (D3 local recovery
+   behavior, threshold, evidence, limits, DEC-7 open) and `AGENTS.md` Current
+   Status entry updated; this `IMPLEMENTATION.md` rewritten (the previous D2
+   batch report remains in Git history).
 
 ## Files touched
 
-Product code:
-- `apps/billing/native_batch.py` (new)
+- `apps/billing/models.py`
+- `apps/billing/native_delivery.py`
+- `apps/billing/native_views.py`
+- `apps/billing/migrations/0019_alter_nativeinvoicedocument_options_and_more.py` (new)
+- `apps/admin_hub/native.py`
 - `apps/admin_hub/native_views.py`
-- `apps/admin_hub/urls.py`
-- `apps/admin_hub/views.py`
-- `templates/admin_hub/native_batch_preview.html` (new)
-- `templates/admin_hub/native_batch_result.html` (new)
-- `templates/admin_hub/invoices.html`
-
-Developer tests:
-- `tests/admin_hub/test_hub_native_batch.py` (new)
-
-Docs:
-- `docs/superpowers/plans/2026-12-14-w2-native-batch-issuance.md` (new)
+- `templates/admin_hub/native_delivery.html`
+- `templates/admin_hub/billing.html`
+- `templates/billing/native_delivery.html`
+- `tests/billing/test_native_delivery_recovery.py` (new)
+- `docs/w2-native-billing-delivery-plan.md`
+- `AGENTS.md`
 - `IMPLEMENTATION.md`
 
-Frozen artifacts (unchanged, committed as received):
-- `ACCEPTANCE.md`
-- `tests/acceptance/w2_batch/test_batch.py`
+Untouched: `ACCEPTANCE.md`, `tests/acceptance/**` (frozen), `VERDICT.md`,
+existing acceptance suites and expected assertions.
 
-## Exact commands and observed results
+## Local behavior summary
 
-Environment (`W2_STRICT_ACCEPTANCE=1`, disposable PostgreSQL 18.6, real headless
-Chromium, shared project venv):
+- Statuses: `pending`, `accepted`, `rejected`, `failed`, `unknown`, `closed`.
+- Retry is allowed only for `rejected` **and** `retried_at is None` (at most one
+  explicit retry of the original rejection). Retry needs
+  `billing.recover_native_invoice_delivery` **and** `billing.deliver_native_invoice`.
+- Close needs `billing.recover_native_invoice_delivery`; allowed for `failed`,
+  `unknown`, `rejected`, and `pending` only when older than **30 days** from the
+  current reservation (`reserved_at`). Refused for `accepted`, `closed` and a
+  fresh `pending`.
+- Settlement is atomic under the attempt row lock; late ambiguous/rejected
+  outcomes never reopen `closed` or downgrade `accepted`; a genuine late
+  acceptance is preserved. Closing a legacy row with no history records its
+  prior classification first.
+- Audit: existing `native_invoice_delivery` action with redacted outcomes
+  (`reserved`, `rejected`, `retry_reserved`, `accepted`, `failed`, `unknown`,
+  `closed`) and metadata keys `series`, `number`, `covered_month`, `outcome`.
+- Limits: local synthetic in-memory sink only; no real mail/provider/worker/
+  scheduler/batch/live approval/payment/numbering/deployment; DEC-7 live policy
+  remains open.
+
+## Exact commands to run tests
+
+All commands are run from the repository root with a disposable PostgreSQL 18
+database (never the primary `.env` / root DB). Example disposable database used
+in this session: `postgres://w2_recovery:w2recovery@127.0.0.1:32790/w2_recovery`
+(`psql "$DATABASE_URL" -Atc 'SHOW server_version'` → `18.6`).
 
 ```bash
-export DATABASE_URL='postgresql://w2_batch:w2_batch_disposable@127.0.0.1:32776/w2_batch'
+export UV_PROJECT_ENVIRONMENT=/data/applications/home/linards/projects/fk-cesis-mms/.venv
+export DATABASE_URL=postgres://<user>:<password>@127.0.0.1:<port>/<disposable_db>
 export W2_STRICT_ACCEPTANCE=1
-export UV_PROJECT_ENVIRONMENT=/data/applications/home/linards/projects/fk-cesis-mms/.venv
 export W2_CHROME_HEADLESS_SHELL=/home/linards/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell
+
+# Focused unit tests (new recovery tests + existing delivery and Hub native tests)
+uv run --no-sync pytest -q tests/billing/test_native_delivery_recovery.py
+uv run --no-sync pytest -q tests/billing/test_native_delivery.py
+uv run --no-sync pytest -q tests/admin_hub/test_hub_native.py
+
+# Frozen D3 recovery acceptance (criterion 9 combined)
+uv run --no-sync pytest -q tests/acceptance/w2_recovery
+
+# Criterion 8 regression acceptance suites
+uv run --no-sync pytest -q tests/acceptance/w2_native tests/acceptance/w2_delivery tests/acceptance/w2_hub tests/acceptance/w2_portal_polish tests/acceptance/w2_batch
+uv run --no-sync ruff check .
+uv run --no-sync python manage.py makemigrations --check --dry-run
 ```
 
-Focused developer unit tests:
+Individual frozen criterion commands are listed in `ACCEPTANCE.md` (e.g.
+`uv run --no-sync pytest -q tests/acceptance/w2_recovery/test_recovery.py::test_known_rejection_retry_owner_and_replay`).
 
-```bash
-uv run --no-sync pytest -q tests/admin_hub/test_hub_native_batch.py
-```
-Observed: `14 passed`.
+## Evidence from this implementation session (2026-12-14)
 
-Focused regression of the existing individual/delivery/issuance surfaces:
+Disposable PostgreSQL 18.6 at `127.0.0.1:32790/w2_recovery`; `W2_STRICT_ACCEPTANCE=1`;
+pinned `chromium_headless_shell-1254`. Zero failures and zero skips in every run below.
 
-```bash
-uv run --no-sync pytest -q tests/admin_hub/test_hub_native.py \
-  tests/admin_hub/test_hub_native_batch.py \
-  tests/billing/test_native_issuance.py tests/billing/test_native_delivery.py
-```
-Observed: `126 passed`.
+```text
+$ psql "$DATABASE_URL" -Atc 'SHOW server_version'   (via docker exec psql)
+18.6
 
-Frozen acceptance (whole module):
+$ uv run --no-sync pytest -q tests/billing/test_native_delivery.py tests/billing/test_native_delivery_recovery.py tests/admin_hub/test_hub_native.py tests/acceptance/w2_recovery
+99 passed, 82 warnings in 68.18s   (exit=0)
+  = 47 existing delivery unit tests + 29 recovery unit tests
+    + 16 Hub native unit tests + 7 frozen recovery acceptance tests
 
-```bash
-uv run --no-sync pytest -q tests/acceptance/w2_batch/test_batch.py
-```
-Observed: `7 passed`.
+$ uv run --no-sync pytest -q tests/acceptance/w2_native tests/acceptance/w2_delivery tests/acceptance/w2_hub tests/acceptance/w2_portal_polish tests/acceptance/w2_batch
+39 passed, 36 warnings in 54.41s   (exit=0)
 
-Frozen acceptance, per criterion:
+$ uv run --no-sync ruff check .
+All checks passed!   (exit=0)
 
-```bash
-uv run --no-sync pytest -q tests/acceptance/w2_batch/test_batch.py::test_preview_confirm_replay_browser_and_no_egress      # 1 passed
-uv run --no-sync pytest -q tests/acceptance/w2_batch/test_batch.py::test_permission_csrf_and_series                          # 1 passed
-uv run --no-sync pytest -q tests/acceptance/w2_batch/test_batch.py::test_stale_and_failure_recovery                         # 1 passed
-uv run --no-sync pytest -q tests/acceptance/w2_batch/test_batch.py::test_concurrent_individual_and_batch_postgresql          # 1 passed
-uv run --no-sync pytest -q tests/acceptance/w2_batch/test_batch.py::test_browser_submits_selection_and_confirmation           # 1 passed
-uv run --no-sync pytest -q tests/acceptance/w2_batch/test_batch.py::test_baseline_hub_entry_authenticated                    # 1 passed
-uv run --no-sync pytest -q tests/acceptance/w2_batch/test_batch.py::test_browser_baseline_authenticated_and_csrf             # 1 passed
-psql "$DATABASE_URL" -Atc 'SHOW server_version'                                                                             # 18.6
-```
-No skips in any run. The Chromium subprocesses ran with `check=True`.
+$ uv run --no-sync python manage.py makemigrations --check --dry-run
+No changes detected   (exit=0)
 
-Existing individual / synthetic delivery / Hub / portal acceptance:
-
-```bash
-uv run --no-sync pytest -q tests/acceptance/w2_native tests/acceptance/w2_delivery \
-  tests/acceptance/w2_hub tests/acceptance/w2_portal_polish
-```
-Observed: `32 passed`.
-
-Quality:
-
-```bash
-uv run --no-sync ruff check .                              # All checks passed!
-uv run --no-sync python manage.py makemigrations --check --dry-run   # No changes detected
+$ uv run --no-sync mypy .
+2 errors: pre-existing tests/admin_hub/test_hub_native.py:65 and :69 (reverse() return Any), identical to baseline commit 16abb2b; no new errors introduced.
 ```
 
-`uv run --no-sync mypy .` reports **two pre-existing** errors in the untouched
-`tests/admin_hub/test_hub_native.py` (`url()` helper returns `Any`); the new and
-changed files are clean. They predate this task and were left untouched.
-
-## Risks / limits
-
-- The batch is issuance only. Nothing is delivered, emailed, queued or pushed;
-  provider and payment state are untouched. Synthetic delivery stays the
-  separate individual staff action.
-- The result page is rendered directly on the confirmation POST (the accepted
-  "returns … a per-row result" contract). Replaying is idempotent, so a refresh
-  re-posts safely and reports `already issued`.
-- The signed token uses Django's signing key (`SECRET_KEY`) and the shared
-  24-hour preview age; an expired token is rejected with 400 and must be
-  re-previewed.
-- Selector rows list every billing record; selectability is the month-independent
-  capability (confirmed + installments) because the month is chosen in the same
-  form. Per-month exclusions are explained in the preview.
-- Disposable synthetic PostgreSQL 18.6 and Chromium were used only. No primary
-  database, production access, deployment, credentials, commit to another
-  branch, or frozen-test change.
-
-## Next action
-
-Independent acceptance/verdict on this worktree: run the frozen
-`tests/acceptance/w2_batch` module plus the existing W2 suites on disposable
-PostgreSQL 18 and record `VERDICT.md`. Then the lead decides local integration.
-
-## Follow-up: review finding (row that became unavailable after preview)
-
-Independent review approved `9496104` and noted one minor UX gap: a row that
-the signed preview listed as issuable (non-empty state hash) but that is
-ineligible or missing at confirmation was reported as skipped. It is now
-reported as **stale** with its reason (ineligibility code, or "Ieraksts nav
-atrasts" when the record disappeared). Rows the preview already excluded
-(empty hash) and that are still excluded remain **skipped**. Existing-document-
-first handling and the exact eligibility rules are unchanged. The same mapping
-covers the writer's post-revalidation `IneligibleInstallment` /
-`DoesNotExist` race results.
-
-Changed files: `apps/billing/native_batch.py`,
-`tests/admin_hub/test_hub_native_batch.py` (5 new focused tests: stale after
-becoming ineligible, stale after disappearing, excluded-stays-skipped
-contrast, writer ineligibility race + safe retry, and the result page PDF
-download link including replay), this report.
-
-Focused verification on disposable PostgreSQL 18.6 `w2_batch_lead`:
-
-```bash
-export DATABASE_URL='postgresql://w2_batch:w2_batch_disposable@127.0.0.1:32776/w2_batch_lead'
-export UV_PROJECT_ENVIRONMENT=/data/applications/home/linards/projects/fk-cesis-mms/.venv
-uv run --no-sync pytest -q tests/admin_hub/test_hub_native_batch.py   # 19 passed
-UNSET/changed: W2_STRICT_ACCEPTANCE=1 + W2_CHROME_HEADLESS_SHELL=...
-uv run --no-sync pytest -q tests/acceptance/w2_batch/test_batch.py    # 7 passed
-uv run --no-sync ruff check .                                         # All checks passed!
-uv run --no-sync python manage.py makemigrations --check --dry-run    # No changes detected
-```
-
-`TEST-REPORT.md` and the frozen acceptance artifacts were not touched.
+Not run in this implementation session: the full project suite (deliberately
+deferred to the independent testing round) and any real mail/provider/browser
+tunnel/deployment. Independent testing, code review, security review and final
+`VERDICT.md` remain the next step; no push was performed.

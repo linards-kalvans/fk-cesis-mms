@@ -23,6 +23,30 @@ Boundaries the acceptance contract depends on:
   ``failed``/``unknown`` outcome is never retried automatically.
 * :func:`parent_can_read` is the one access rule shared by the portal listing
   and the private parent download.
+
+Recovery (W2 D3 follow-up) is explicit, permissioned and never automatic:
+
+* :class:`VerifiedSinkRejection` is the deterministic test seam for a *proven*
+  pre-acceptance refusal. Only that outcome — never an exception, a missing
+  acknowledgement or a crash — makes an attempt retryable.
+* :func:`retry_attempt` re-reserves the one durable intent, its history row and
+  its redacted audit in a committed outermost transaction (row-locked, so two
+  concurrent requests cannot both reach the sink), revalidates the TEST series,
+  the server-derived ``.invalid`` recipient, the approved ``SITE_URL`` link and
+  the hash-verified canonical PDF, and only then calls the sink once. It stamps
+  ``retried_at`` in that same transaction, so the original rejection may be
+  retried **at most once** — a retry that is itself refused also consumes it,
+  and the original ``requested_by`` is never overwritten. It re-stamps
+  ``reserved_at``, so the stranded-pending threshold always ages the *current*
+  reservation.
+* :func:`close_attempt` closes an ambiguous attempt (or a stranded ``pending``
+  one older than :data:`STRANDED_PENDING_DAYS`) without any send. A closure is
+  a staff acknowledgement, never an acceptance: it grants no parent access. A
+  legacy row without history first records its prior classification.
+* :func:`_settle` commits the outcome and its history row atomically under the
+  same row lock as closure and retry. A late ambiguous or rejected outcome
+  never reopens a closed attempt and never downgrades an acceptance; a genuine
+  late acceptance is preserved (and keeps the earlier closure in the history).
 """
 
 from __future__ import annotations
@@ -30,6 +54,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import cast
 from urllib.parse import urlparse
 
@@ -42,7 +67,11 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import EmailVerificationCode, MagicLinkToken
-from apps.billing.models import NativeInvoiceDeliveryAttempt, NativeInvoiceDocument
+from apps.billing.models import (
+    NativeInvoiceDeliveryAttempt,
+    NativeInvoiceDeliveryEvent,
+    NativeInvoiceDocument,
+)
 from apps.billing.native_issuance import SERIES_PATTERN
 from apps.core.audit import record_audit_event
 from apps.core.models import AuditEvent
@@ -51,9 +80,18 @@ logger = logging.getLogger(__name__)
 
 # A distinct capability: ordinary view/change permission is not enough.
 DELIVERY_PERMISSION = "billing.deliver_native_invoice"
+# A separate capability for manual recovery. Closing an ambiguous attempt needs
+# only this one; a retry can send, so it additionally needs DELIVERY_PERMISSION.
+RECOVERY_PERMISSION = "billing.recover_native_invoice_delivery"
 
 # Only synthetic, never-deliverable addresses are accepted.
 SYNTHETIC_DOMAIN = ".invalid"
+
+# The conservative stranded-pending threshold: a ``pending`` attempt younger
+# than this may still be in flight (or its sink call may still be running), so
+# it can neither be retried nor closed. After it, staff may explicitly close it
+# without a send. Nothing here retries or closes automatically.
+STRANDED_PENDING_DAYS = 30
 
 SUBJECT_PREFIX = "FK Cēsis — vietējais testa rēķins"
 
@@ -84,6 +122,17 @@ class DeliveryRejected(Exception):
         self.status = status
 
 
+class VerifiedSinkRejection(Exception):
+    """A verified, pre-acceptance refusal raised by the deterministic sink seam.
+
+    Only this typed outcome proves that nothing was accepted. Any other
+    exception — and a missing or uncertain acknowledgement — is ambiguous and
+    stays unresolvable by retry.
+    """
+
+    outcome_code = "sink_verified_rejection"
+
+
 @dataclass(frozen=True)
 class PreparedDelivery:
     """Freshly validated, server-derived delivery inputs (no open transaction)."""
@@ -104,14 +153,29 @@ def delivery_enabled() -> bool:
     return bool(getattr(settings, "NATIVE_INVOICE_TEST_DELIVERY_ENABLED", False))
 
 
-def user_can_deliver(user) -> bool:
-    """True only for an authenticated, active staff user with the permission."""
+def _staff_capability(user, permission: str) -> bool:
+    """An authenticated, active staff account holding *permission*."""
     return bool(
         getattr(user, "is_authenticated", False)
         and getattr(user, "is_active", False)
         and getattr(user, "is_staff", False)
-        and user.has_perm(DELIVERY_PERMISSION)
+        and user.has_perm(permission)
     )
+
+
+def user_can_deliver(user) -> bool:
+    """True only for an authenticated, active staff user with the permission."""
+    return _staff_capability(user, DELIVERY_PERMISSION)
+
+
+def user_can_recover(user) -> bool:
+    """True only for staff allowed to recover/close an ambiguous attempt."""
+    return _staff_capability(user, RECOVERY_PERMISSION)
+
+
+def user_can_use_delivery_surface(user) -> bool:
+    """The page capability: either delivery or manual recovery."""
+    return user_can_deliver(user) or user_can_recover(user)
 
 
 def is_test_document(document) -> bool:
@@ -393,6 +457,10 @@ def reserve_intent(
                 document=document,
                 status=NativeInvoiceDeliveryAttempt.Status.PENDING,
                 requested_by=actor if getattr(actor, "pk", None) else None,
+                reserved_at=timezone.now(),
+            )
+            _record_event(
+                attempt, str(NativeInvoiceDeliveryEvent.Kind.RESERVED), actor=actor
             )
             if not _audit_delivery(document, actor, request, "reserved"):
                 # The reservation audit is part of reserving delivery: abort
@@ -407,14 +475,155 @@ def reserve_intent(
     return attempt, True, prepared
 
 
-def _settle(attempt, outcome: str, outcome_code: str) -> None:
-    """Record the external fact, independently of any secondary audit."""
-    NativeInvoiceDeliveryAttempt.objects.filter(pk=attempt.pk).update(
-        status=outcome,
+def _record_event(attempt, kind: str, *, outcome_code: str = "", actor=None):
+    """Append one redacted history row to the durable intent."""
+    return NativeInvoiceDeliveryEvent.objects.create(
+        attempt=attempt,
+        kind=kind,
         outcome_code=outcome_code,
-        finished_at=timezone.now(),
-        updated_at=timezone.now(),
+        actor=actor if getattr(actor, "pk", None) else None,
     )
+
+
+# Outcomes that are stored as history rows (and therefore rendered as tokens).
+_EVENT_KINDS = {
+    NativeInvoiceDeliveryAttempt.Status.REJECTED,
+    NativeInvoiceDeliveryAttempt.Status.ACCEPTED,
+    NativeInvoiceDeliveryAttempt.Status.FAILED,
+    NativeInvoiceDeliveryAttempt.Status.UNKNOWN,
+    NativeInvoiceDeliveryAttempt.Status.CLOSED,
+}
+
+# The history kind that names a status, used to preserve a legacy row's prior
+# classification when closing an attempt that has no history rows yet.
+_PRIOR_EVENT_KINDS = {
+    NativeInvoiceDeliveryAttempt.Status.PENDING: str(
+        NativeInvoiceDeliveryEvent.Kind.RESERVED
+    ),
+    NativeInvoiceDeliveryAttempt.Status.REJECTED: str(
+        NativeInvoiceDeliveryEvent.Kind.REJECTED
+    ),
+    NativeInvoiceDeliveryAttempt.Status.ACCEPTED: str(
+        NativeInvoiceDeliveryEvent.Kind.ACCEPTED
+    ),
+    NativeInvoiceDeliveryAttempt.Status.FAILED: str(
+        NativeInvoiceDeliveryEvent.Kind.FAILED
+    ),
+    NativeInvoiceDeliveryAttempt.Status.UNKNOWN: str(
+        NativeInvoiceDeliveryEvent.Kind.UNKNOWN
+    ),
+}
+
+
+def _settle(attempt, outcome: str, outcome_code: str, actor=None) -> None:
+    """Record the external fact atomically under the attempt's row lock.
+
+    The same row lock that serializes :func:`close_attempt` and
+    :func:`retry_attempt` also serializes settlement, so the state change and
+    its history row commit together and an overlapping update can never
+    interleave with a closure.
+
+    Terminal rules (the evidence already recorded is never erased):
+
+    * an acceptance is never downgraded by a late ambiguous or rejected result;
+    * an explicitly closed attempt is never reopened by a late ambiguous or
+      rejected result;
+    * a *genuine late acceptance* does upgrade a closed attempt — the sink's own
+      acknowledgement is the stronger evidence and the closure event stays in
+      the history — but it never triggers another send or another retry.
+    """
+    with transaction.atomic():
+        locked = (
+            NativeInvoiceDeliveryAttempt.objects.select_for_update()
+            .filter(pk=attempt.pk)
+            .first()
+        )
+        if locked is None:
+            return
+        current = locked.status
+        accepting = outcome == NativeInvoiceDeliveryAttempt.Status.ACCEPTED
+        if accepting:
+            if current == NativeInvoiceDeliveryAttempt.Status.ACCEPTED:
+                return
+        elif current in (
+            NativeInvoiceDeliveryAttempt.Status.ACCEPTED,
+            NativeInvoiceDeliveryAttempt.Status.CLOSED,
+        ):
+            return
+        NativeInvoiceDeliveryAttempt.objects.filter(pk=locked.pk).update(
+            status=outcome,
+            outcome_code=outcome_code,
+            finished_at=timezone.now(),
+            updated_at=timezone.now(),
+        )
+        if outcome in _EVENT_KINDS:
+            _record_event(
+                locked, str(outcome), outcome_code=outcome_code, actor=actor
+            )
+
+
+def _send_and_record(attempt, prepared: PreparedDelivery, *, actor, request) -> None:
+    """Touch the synthetic sink once, then persist the redacted outcome.
+
+    Callers must have committed the reservation (and its audit) first and must
+    not hold a transaction or a row lock here: the sink intentionally runs
+    outside both. A typed :class:`VerifiedSinkRejection` is the only outcome
+    that proves nothing was accepted; every other exception is ambiguous.
+    """
+    try:
+        outcome = send_test_message(
+            build_message(
+                prepared.document,
+                recipient=prepared.recipient,
+                link=prepared.link,
+                pdf=prepared.pdf,
+            )
+        )
+    except VerifiedSinkRejection:
+        # A *proven* pre-acceptance refusal: the only outcome an explicit staff
+        # retry may act on. Still no recipient, exception text or stack trace.
+        logger.warning("native invoice test delivery was refused before acceptance")
+        _settle(
+            attempt,
+            str(NativeInvoiceDeliveryAttempt.Status.REJECTED),
+            VerifiedSinkRejection.outcome_code,
+            actor,
+        )
+        _audit_delivery(
+            prepared.document,
+            actor,
+            request,
+            str(NativeInvoiceDeliveryAttempt.Status.REJECTED),
+        )
+    except Exception:  # noqa: BLE001 — the sink boundary must never crash a request
+        # Deliberately no recipient, no exception text and no stack trace: the
+        # durable outcome code is the reviewable, redacted record.
+        logger.warning("native invoice test delivery sink failed")
+        _settle(
+            attempt,
+            str(NativeInvoiceDeliveryAttempt.Status.FAILED),
+            "sink_exception",
+            actor,
+        )
+        _audit_delivery(
+            prepared.document,
+            actor,
+            request,
+            str(NativeInvoiceDeliveryAttempt.Status.FAILED),
+        )
+    else:
+        if outcome == 1:
+            _settle(attempt, str(NativeInvoiceDeliveryAttempt.Status.ACCEPTED), "", actor)
+            status = str(NativeInvoiceDeliveryAttempt.Status.ACCEPTED)
+        else:
+            _settle(
+                attempt,
+                str(NativeInvoiceDeliveryAttempt.Status.UNKNOWN),
+                "sink_uncertain",
+                actor,
+            )
+            status = str(NativeInvoiceDeliveryAttempt.Status.UNKNOWN)
+        _audit_delivery(prepared.document, actor, request, status)
 
 
 def deliver(document, *, actor=None, request=None):
@@ -440,37 +649,234 @@ def deliver(document, *, actor=None, request=None):
     if not created or prepared is None:
         return attempt, False
 
-    try:
-        outcome = send_test_message(
-            build_message(
-                prepared.document,
-                recipient=prepared.recipient,
-                link=prepared.link,
-                pdf=prepared.pdf,
-            )
-        )
-    except Exception:  # noqa: BLE001 — the sink boundary must never crash a request
-        # Deliberately no recipient, no exception text and no stack trace: the
-        # durable outcome code is the reviewable, redacted record.
-        logger.warning("native invoice test delivery sink failed")
-        _settle(attempt, NativeInvoiceDeliveryAttempt.Status.FAILED, "sink_exception")
-        _audit_delivery(
-            prepared.document, actor, request, NativeInvoiceDeliveryAttempt.Status.FAILED
-        )
-    else:
-        if outcome == 1:
-            _settle(
-                attempt, NativeInvoiceDeliveryAttempt.Status.ACCEPTED, ""
-            )
-            status = NativeInvoiceDeliveryAttempt.Status.ACCEPTED
-        else:
-            _settle(
-                attempt,
-                NativeInvoiceDeliveryAttempt.Status.UNKNOWN,
-                "sink_uncertain",
-            )
-            status = NativeInvoiceDeliveryAttempt.Status.UNKNOWN
-        _audit_delivery(prepared.document, actor, request, status)
-
+    _send_and_record(attempt, prepared, actor=actor, request=request)
     attempt.refresh_from_db()
     return attempt, True
+
+
+# ---------------------------------------------------------------------------
+# Recovery: an explicit retry of a proven rejection, an explicit closure
+# ---------------------------------------------------------------------------
+
+
+def reservation_moment(attempt):
+    """When the attempt's *current* reservation was committed.
+
+    The initial reservation sets ``reserved_at``; a retry re-sets it, so the
+    threshold ages the live reservation rather than the original intent — a
+    fresh retry of an old intent is never instantly "stranded". Rows created
+    before ``reserved_at`` existed fall back to ``created_at``.
+    """
+    return getattr(attempt, "reserved_at", None) or attempt.created_at
+
+
+def is_stranded(attempt) -> bool:
+    """True only for a ``pending`` attempt older than the conservative threshold.
+
+    A younger ``pending`` intent may still be in flight (or its sink call may
+    still be running), so it is never treated as abandoned. The age is measured
+    from the current reservation (:func:`reservation_moment`).
+    """
+    if attempt is None:
+        return False
+    if attempt.status != NativeInvoiceDeliveryAttempt.Status.PENDING:
+        return False
+    moment = reservation_moment(attempt)
+    return bool(
+        moment is not None
+        and moment <= timezone.now() - timedelta(days=STRANDED_PENDING_DAYS)
+    )
+
+
+def close_blocked_reason(attempt) -> str:
+    """The refusal code that blocks a closure, or ``""`` when it is allowed.
+
+    Only an ambiguous outcome (``failed``/``unknown``), a proven rejection or a
+    stranded ``pending`` may be closed. An acceptance was already settled, a
+    closed attempt stays closed, and a fresh ``pending`` is still in flight.
+    """
+    if attempt is None:
+        return "unknown_attempt"
+    status = attempt.status
+    if status == NativeInvoiceDeliveryAttempt.Status.ACCEPTED:
+        return "already_accepted"
+    if status == NativeInvoiceDeliveryAttempt.Status.CLOSED:
+        return "already_closed"
+    if status == NativeInvoiceDeliveryAttempt.Status.PENDING and not is_stranded(
+        attempt
+    ):
+        return "pending_not_stranded"
+    return ""
+
+
+def retry_allowed(attempt) -> bool:
+    """True only for one still-unused retry of a *proven* pre-acceptance refusal.
+
+    ``failed`` and ``unknown`` are ambiguous: a legacy row that merely says
+    ``failed`` is deliberately not retryable, and neither is ``pending``. The
+    original rejection may be retried at most once: ``retried_at`` is stamped
+    in the committed reservation, so a retry that is itself rejected still
+    consumes the one permitted retry and the same intent id can never invoke
+    another send.
+    """
+    return bool(
+        attempt is not None
+        and attempt.status == NativeInvoiceDeliveryAttempt.Status.REJECTED
+        and attempt.retried_at is None
+    )
+
+
+def recovery_actions(attempt, user) -> dict:
+    """The capability- and state-gated manual actions the viewer may take."""
+    recover = user_can_recover(user)
+    return {
+        "can_retry": recover and user_can_deliver(user) and retry_allowed(attempt),
+        "can_close": recover and close_blocked_reason(attempt) == "",
+    }
+
+
+def _locked_attempt(document, attempt_id) -> NativeInvoiceDeliveryAttempt:
+    """Re-read the one durable intent of *document* under a row lock.
+
+    Locking is what makes two concurrent retries call the sink at most once:
+    the second request blocks until the first has committed its reservation and
+    then sees a status that no longer allows a retry.
+    """
+    try:
+        pk = int(attempt_id)
+    except (TypeError, ValueError):
+        raise DeliveryRejected("unknown_attempt", 409) from None
+    attempt = (
+        NativeInvoiceDeliveryAttempt.objects.select_for_update()
+        .filter(pk=pk, document=document)
+        .first()
+    )
+    if attempt is None:
+        raise DeliveryRejected("unknown_attempt", 409)
+    return cast(NativeInvoiceDeliveryAttempt, attempt)
+
+
+def retry_attempt(
+    document_pk: int, *, attempt_id, actor=None, request=None
+) -> NativeInvoiceDeliveryAttempt:
+    """Explicitly retry a *proven* pre-acceptance rejection, at most once.
+
+    Capability (recovery *and* delivery), gate, TEST boundary, recipient, link
+    and canonical PDF are all re-validated server-side; nothing comes from the
+    request. The single durable intent is re-reserved together with its redacted
+    audit in a committed outermost transaction — after the row lock, and before
+    the sink is touched. ``retried_at`` is stamped in that same transaction, so
+    a repeat or a concurrent request (and any replay after the retry itself was
+    rejected) can never invoke another send; a failed reservation audit rolls
+    the whole reservation back. The original ``requested_by`` is preserved.
+    """
+    if not delivery_enabled():
+        raise DeliveryRejected("delivery_disabled", 404)
+    if not user_can_recover(actor):
+        raise DeliveryRejected("recovery_forbidden", 403)
+    if not user_can_deliver(actor):
+        raise DeliveryRejected("delivery_forbidden", 403)
+    if transaction.get_connection().in_atomic_block:
+        raise DeliveryRejected("ambient_transaction", 409)
+
+    with transaction.atomic(durable=True):
+        document = _fresh_document(document_pk)
+        if not is_test_document(document):
+            raise DeliveryRejected("not_test_series", 409)
+        attempt = _locked_attempt(document, attempt_id)
+        if not retry_allowed(attempt):
+            raise DeliveryRejected("retry_not_allowed", 409)
+        # Re-derive every cleared input from the canonical rows again: a now
+        # unverified address, a bad SITE_URL or a tampered PDF refuses here,
+        # before the intent is re-reserved and before the sink.
+        prepared = prepare(document)
+        now = timezone.now()
+        attempt.status = NativeInvoiceDeliveryAttempt.Status.PENDING
+        attempt.outcome_code = ""
+        attempt.finished_at = None
+        attempt.reserved_at = now
+        attempt.retried_at = now
+        attempt.save(
+            update_fields=[
+                "status",
+                "outcome_code",
+                "finished_at",
+                "reserved_at",
+                "retried_at",
+                "updated_at",
+            ]
+        )
+        _record_event(
+            attempt, str(NativeInvoiceDeliveryEvent.Kind.RESERVED), actor=actor
+        )
+        if not _audit_delivery(document, actor, request, "retry_reserved"):
+            # The reservation audit is part of re-reserving delivery: abort
+            # (rolling the reservation back) rather than send un-audited.
+            raise DeliveryRejected("delivery_audit_unavailable", 409)
+
+    _send_and_record(attempt, prepared, actor=actor, request=request)
+    attempt.refresh_from_db()
+    return attempt
+
+
+def close_attempt(
+    document_pk: int, *, attempt_id, actor=None, request=None
+) -> NativeInvoiceDeliveryAttempt:
+    """Close an ambiguous attempt explicitly, without any further send.
+
+    A closure is a staff acknowledgement of the persisted outcome; it never
+    fabricates an acceptance and therefore never grants parent access. The row
+    is closed, its history recorded and its audit written in one committed
+    transaction under the attempt row lock, and an accepted attempt is never
+    overwritten. When a legacy row has no history yet, its prior classification
+    is recorded first so closing never erases what it originally was.
+    """
+    if not delivery_enabled():
+        raise DeliveryRejected("delivery_disabled", 404)
+    if not user_can_recover(actor):
+        raise DeliveryRejected("recovery_forbidden", 403)
+    if transaction.get_connection().in_atomic_block:
+        raise DeliveryRejected("ambient_transaction", 409)
+
+    with transaction.atomic(durable=True):
+        document = _fresh_document(document_pk)
+        if not is_test_document(document):
+            raise DeliveryRejected("not_test_series", 409)
+        attempt = _locked_attempt(document, attempt_id)
+        reason = close_blocked_reason(attempt)
+        if reason:
+            raise DeliveryRejected(reason, 409)
+        if not attempt.events.exists():
+            # A legacy row may predate the history table. Preserve its prior
+            # classification as a history row before closing it, so closing
+            # never erases what the attempt originally was.
+            prior_kind = _PRIOR_EVENT_KINDS.get(attempt.status)
+            if prior_kind:
+                _record_event(
+                    attempt,
+                    prior_kind,
+                    outcome_code=attempt.outcome_code,
+                    actor=attempt.requested_by,
+                )
+        attempt.status = NativeInvoiceDeliveryAttempt.Status.CLOSED
+        attempt.outcome_code = "closed_without_send"
+        attempt.finished_at = timezone.now()
+        attempt.save(
+            update_fields=[
+                "status",
+                "outcome_code",
+                "finished_at",
+                "updated_at",
+            ]
+        )
+        _record_event(
+            attempt,
+            str(NativeInvoiceDeliveryEvent.Kind.CLOSED),
+            outcome_code="closed_without_send",
+            actor=actor,
+        )
+        if not _audit_delivery(document, actor, request, "closed"):
+            raise DeliveryRejected("delivery_audit_unavailable", 409)
+
+    attempt.refresh_from_db()
+    return attempt

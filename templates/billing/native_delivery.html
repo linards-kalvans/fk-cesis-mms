@@ -32,7 +32,7 @@ server, never from this form.
     nekad nenonāk pie īsta adresāta un neizmanto SMTP vai pakalpojumu sniedzēju.
   </div>
 
-  {% if not recipient %}
+  {% if not recipient and not recipient_redacted %}
   <div class="notice">
     Adresāts nav pieejams: aktīvā vecāka konts vai tā verificētā adrese
     neatbilst prasībām, tāpēc piegāde netiks veikta.
@@ -46,7 +46,7 @@ server, never from this form.
     <tr><th>Rēķina numurs</th><td>{{ document.number_display }}</td></tr>
     <tr><th>Pārklātais mēnesis</th><td>{{ document.covered_month }}</td></tr>
     <tr><th>Summa</th><td>{{ amount }}</td></tr>
-    <tr><th>Adresāts (sintētisks)</th><td>{{ recipient|default:"—" }}</td></tr>
+    <tr><th>Adresāts (sintētisks)</th><td>{% if recipient_redacted %}—{% else %}{{ recipient|default:"—" }}{% endif %}</td></tr>
     {% if attempt %}
     <tr><th>Piegādes statuss</th><td data-delivery-status="{{ attempt.status }}">{{ attempt.get_status_display }} ({{ attempt.status }})</td></tr>
     {% endif %}
@@ -57,6 +57,17 @@ server, never from this form.
     Sintētiskais sinks ir pieņēmis sūtījumu. Tas nav apstiprinājums par reālu
     piegādi un nemaina maksājuma statusu.
   </div>
+  {% elif attempt.status == "rejected" %}
+  <div class="notice">
+    Sinks pierādīti noraidīja šo sūtījumu <strong>pirms</strong> pieņemšanas,
+    tāpēc nekas netika pieņemts.
+    {% if can_retry %}
+    Varat vienreiz atkārtot to pašu mēģinājumu vai slēgt to bez sūtīšanas.
+    {% else %}
+    Vienreizējā atkārtošana jau ir izmantota; mēģinājumu var tikai slēgt bez
+    sūtīšanas.
+    {% endif %}
+  </div>
   {% elif attempt.status == "pending" %}
   <div class="notice">
     Šis mēģinājums nav pabeigts ({{ attempt.status }}): piegādes iznākums nav
@@ -66,8 +77,36 @@ server, never from this form.
   {% elif attempt %}
   <div class="notice">
     Šis mēģinājums ir beidzies ar statusu „{{ attempt.status }}” un netiks
-    automātiski atkārtots. Pārbaudiet to manuāli.
+    automātiski atkārtots. Nezināmu iznākumu nevar uzskatīt par nepiegādātu.
+    Pārbaudiet to manuāli; vajadzības gadījumā slēdziet to bez jauna sūtījuma.
   </div>
+  {% endif %}
+
+  {% if attempt_events %}
+  <h2 style="font-size:1.1rem">Piegādes vēsture</h2>
+  <ul>
+    {% for event in attempt_events %}
+    <li data-delivery-event="{{ event.kind }}">
+      {{ event.created_at|date:"d.m.Y H:i" }} · {{ event.get_kind_display }} ·
+      <code>{{ event.token }}</code>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+
+  {% if can_retry %}
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="attempt_id" value="{{ attempt.pk }}">
+    <button type="submit" name="action" value="retry">Atkārtot vienreiz (sintētiski)</button>
+  </form>
+  {% endif %}
+  {% if can_close %}
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="attempt_id" value="{{ attempt.pk }}">
+    <button type="submit" name="action" value="close">Slēgt bez jauna sūtījuma</button>
+  </form>
   {% endif %}
 
   <form method="post">

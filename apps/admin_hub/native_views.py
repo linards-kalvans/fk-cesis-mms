@@ -160,7 +160,7 @@ def native_delivery(request, application_pk: int, document_pk: int) -> HttpRespo
     """The synthetic test delivery, scoped to this application and gated."""
     if not delivery_service.delivery_enabled():
         raise Http404("native invoice test delivery is disabled")
-    if not delivery_service.user_can_deliver(request.user):
+    if not delivery_service.user_can_use_delivery_surface(request.user):
         raise Http404("native invoice test delivery")
     application, objects = _scope(application_pk)
     document = _scoped_document(application, objects, document_pk)

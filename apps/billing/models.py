@@ -403,6 +403,10 @@ class NativeInvoiceDocument(TimeStampedModel):
         permissions = [
             ("issue_native_invoice", "Can issue native invoices"),
             ("deliver_native_invoice", "Can deliver native invoices (test sink)"),
+            (
+                "recover_native_invoice_delivery",
+                "Can recover native invoice test delivery (test sink)",
+            ),
         ]
 
     @property
@@ -423,16 +427,26 @@ class NativeInvoiceDeliveryAttempt(TimeStampedModel):
 
     ``pending`` is the committed intent. ``accepted`` means the in-memory sink
     accepted the message — never delivery to a person; ``failed`` means the
-    sink raised; ``unknown`` means the sink returned an uncertain result. No
-    automatic retry exists, and only redacted outcome data is stored: never the
-    recipient address, the portal link or a raw exception message.
+    sink raised; ``unknown`` means the sink returned an uncertain result;
+    ``rejected`` means the sink *proved* a pre-acceptance refusal, so an
+    explicit retry of the same intent is allowed; ``closed`` means staff closed
+    the attempt without another send. No automatic retry exists, and only
+    redacted outcome data is stored: never the recipient address, the portal
+    link or a raw exception message.
+
+    ``failed`` and ``unknown`` are *ambiguous*: neither the exception around
+    the sink nor a missing acknowledgement can prove that a message was not
+    accepted, and a legacy ``failed`` row therefore never becomes retryable
+    merely because it says ``failed``.
     """
 
     class Status(models.TextChoices):
         PENDING = "pending", "Nav pabeigts — jāpārbauda manuāli"
         ACCEPTED = "accepted", "Pieņemts (sintētisks sinks)"
-        FAILED = "failed", "Neizdevās"
+        REJECTED = "rejected", "Noraidīts pirms pieņemšanas"
+        FAILED = "failed", "Neizdevās (nezināms iznākums)"
         UNKNOWN = "unknown", "Nezināms"
+        CLOSED = "closed", "Slēgts bez atkārtota sūtījuma"
 
     document = models.OneToOneField(
         NativeInvoiceDocument,
@@ -452,9 +466,78 @@ class NativeInvoiceDeliveryAttempt(TimeStampedModel):
         related_name="native_invoice_delivery_attempts",
     )
     finished_at = models.DateTimeField(null=True, blank=True)
+    # When the *current* reservation was committed: set on the initial intent
+    # and re-set on the one permitted retry, so the stranded-pending threshold
+    # ages the live reservation rather than the original intent. Legacy rows
+    # without a value fall back to ``created_at``.
+    reserved_at = models.DateTimeField(null=True, blank=True)
+    # Set once, when an explicit retry of the original rejection is reserved.
+    # A retry that is itself refused is still a consumed retry: the same
+    # original intent id can never invoke another send.
+    retried_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         verbose_name = "native invoice test delivery attempt"
 
     def __str__(self) -> str:
         return f"{self.document_id} — {self.status}"
+
+
+class NativeInvoiceDeliveryEvent(TimeStampedModel):
+    """Append-only history of one delivery intent.
+
+    The durable intent stays one row (:class:`NativeInvoiceDeliveryAttempt`);
+    every transition is appended here so the earlier attempt and its outcome
+    remain reviewable: the initial or recovery reservation, a proven
+    pre-acceptance rejection, the synthetic acceptance, an ambiguous failure or
+    uncertainty, an explicit staff closure and a genuine late acknowledgement.
+
+    Only redacted kinds and classification codes are stored — never the
+    recipient address, the portal link, the PDF or a raw exception message.
+    """
+
+    class Kind(models.TextChoices):
+        RESERVED = "reserved", "Rezervēts"
+        REJECTED = "rejected", "Noraidīts pirms pieņemšanas"
+        ACCEPTED = "accepted", "Pieņemts (sintētisks sinks)"
+        FAILED = "failed", "Neizdevās — nezināms iznākums"
+        UNKNOWN = "unknown", "Nezināms iznākums"
+        CLOSED = "closed", "Slēgts bez atkārtota sūtījuma"
+
+    #: The short English token the staff history shows for each kind. Deliberately
+    #: only ever the tokens that actually apply to this attempt.
+    TOKENS = {
+        "reserved": "reserved",
+        "rejected": "rejected",
+        "accepted": "synthetic accepted",
+        "failed": "failed",
+        "unknown": "unknown",
+        "closed": "closed",
+    }
+
+    attempt = models.ForeignKey(
+        NativeInvoiceDeliveryAttempt,
+        on_delete=models.CASCADE,
+        related_name="events",
+    )
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    # Redacted classification only ("sink_exception", "sink_verified_rejection").
+    outcome_code = models.CharField(max_length=64, blank=True, default="")
+    actor = models.ForeignKey(
+        "auth.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="native_invoice_delivery_events",
+    )
+
+    class Meta:
+        verbose_name = "native invoice test delivery event"
+        ordering = ("pk",)
+
+    @property
+    def token(self) -> str:
+        return str(self.TOKENS.get(self.kind, self.kind))
+
+    def __str__(self) -> str:
+        return f"{self.attempt_id} — {self.kind}"
