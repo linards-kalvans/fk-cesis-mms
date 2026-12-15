@@ -389,6 +389,7 @@ def test_omitted_dates_default_from_riga_as_of(d5):
     _, client, _, _ = d5
     # The wall clock and the as-of date deliberately lie in different months.
     with frozen("2026-06-15T12:00:00"):
+        client.force_login(actor())
         params = {"as_of": "2026-05-09T21:00:00Z"}
         page = client.get(url("native-register"), params)
         assert page.status_code == 200
