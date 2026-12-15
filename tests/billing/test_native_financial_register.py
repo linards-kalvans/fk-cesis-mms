@@ -906,3 +906,35 @@ def test_csv_bytes_are_rendered_before_the_audit(enabled, monkeypatch):
     response = access(exporter, "native-register-export")
     assert response.status_code == 200
     assert order == ["csv", "audit"]
+
+
+def test_derived_start_at_date_min_fails_closed_without_overflow():
+    # A non-first-day January year-1 as-of defaults its omitted start to the
+    # first day of that month, which is ``date.min``; its opening boundary
+    # would underflow, so it must be refused as 400 rather than raise.
+    with pytest.raises(register.RegisterRejected) as excinfo:
+        register.parse_bounds(as_of="0001-01-15T12:00:00Z")
+    assert excinfo.value.status == 400
+    assert excinfo.value.code == "invalid_start"
+
+    with pytest.raises(register.RegisterRejected) as first_day:
+        register.parse_bounds(as_of="0001-01-01T12:00:00Z")
+    assert first_day.value.status == 400
+
+    # The next day is representable and its opening boundary is date.min.
+    valid = register.parse_bounds("0001-01-02", "0001-01-31", "0001-01-15T12:00:00Z")
+    assert valid.start == date(1, 1, 2)
+    assert valid.opening_boundary == date.min
+
+
+@pytest.mark.django_db
+def test_derived_date_min_cutoff_is_refused_by_both_endpoints_without_audit(enabled):
+    _, viewer = make_staff("year1-viewer", VIEW)
+    _, exporter = make_staff("year1-exporter", EXPORT)
+    audits = AuditEvent.objects.filter(action="native_financial_register_exported")
+    params = {"as_of": "0001-01-15T12:00:00Z"}
+    assert access(viewer, "native-register", **params).status_code == 400
+    response = access(exporter, "native-register-export", **params)
+    assert response.status_code == 400
+    assert not response.get("Content-Type", "").startswith("text/csv")
+    assert audits.count() == 0

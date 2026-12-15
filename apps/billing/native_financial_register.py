@@ -266,6 +266,11 @@ def parse_bounds(start: Any = None, end: Any = None, as_of: Any = None) -> Bound
         start_date = as_of_date.replace(day=1)
     if end_date is None:
         end_date = as_of_date
+    if start_date == date.min:
+        # ``Bounds.opening_boundary`` subtracts one day; a start on
+        # ``date.min`` (explicit or derived from a January year-1 as-of) would
+        # raise OverflowError. Fail closed before any report bytes or audit.
+        raise RegisterRejected("invalid_start")
     if start_date > end_date:
         raise RegisterRejected("invalid_range")
     if start_date > as_of_date:
