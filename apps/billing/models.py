@@ -715,6 +715,14 @@ class NativePaymentReceipt(TimeStampedModel):
                 "record_native_payment_receipt",
                 "Can record native payment receipts (TEST only)",
             ),
+            (
+                "view_native_financial_register",
+                "Can view the native financial register (TEST only)",
+            ),
+            (
+                "export_native_financial_register",
+                "Can export the native financial register (TEST only)",
+            ),
         ]
 
     def __str__(self) -> str:

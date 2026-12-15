@@ -139,6 +139,10 @@ class AuditEvent(models.Model):
             "native_payment_allocation_reversed",
             "Native payment allocation reversed (TEST only)",
         )
+        NATIVE_FINANCIAL_REGISTER_EXPORTED = (
+            "native_financial_register_exported",
+            "Native financial register exported (TEST only)",
+        )
 
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,

@@ -1,6 +1,11 @@
 from django.urls import path
 
-from apps.admin_hub import native_views, reconciliation_views, views
+from apps.admin_hub import (
+    native_views,
+    reconciliation_views,
+    register_views,
+    views,
+)
 
 app_name = "admin_hub"
 
@@ -70,6 +75,17 @@ urlpatterns = [
         "rekini/samaksa/",
         reconciliation_views.native_reconciliation,
         name="native-reconciliation",
+    ),
+    # W2 D6 — read-only TEST financial register and its private CSV export.
+    path(
+        "registrs/",
+        register_views.native_register,
+        name="native-register",
+    ),
+    path(
+        "registrs/eksports/",
+        register_views.native_register_export,
+        name="native-register-export",
     ),
     path("rekini/", views.invoices_view, name="invoices"),
     path("eksporti/", views.exports_view, name="exports"),

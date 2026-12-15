@@ -1,0 +1,83 @@
+{% extends "admin_hub/base_hub.html" %}
+
+{% block hub_title %}FK Cēsis Admin — Finanšu reģistrs (TEST){% endblock %}
+
+{% block hub_content %}
+  <div class="page-head">
+    <div>
+      <h1 class="page-title">Finanšu reģistrs (TEST)</h1>
+      <p class="page-sub">
+        Sintētisks lokālais reģistrs. Periods {{ start }} – {{ end }} (Europe/Riga),
+        zināms uz {{ as_of }}; slēguma stāvoklis uz {{ closing_date }}.
+      </p>
+    </div>
+    <div class="row">
+      {% if export_url %}
+        <a class="btn btn-secondary" href="{{ export_url }}">Lejupielādēt CSV</a>
+      {% endif %}
+    </div>
+  </div>
+
+  <form method="get" class="tablecard" style="padding:16px">
+    <div class="row">
+      <label>Sākums <input type="date" name="start" value="{{ start }}"></label>
+      <label>Beigas <input type="date" name="end" value="{{ end }}"></label>
+      <label>Zināms uz <input type="text" name="as_of" value="{{ as_of }}" size="30"></label>
+      <button type="submit" class="btn btn-secondary">Rādīt</button>
+    </div>
+  </form>
+
+  <div class="tablecard">
+    <div class="tablewrap">
+      <table class="grid">
+        <thead>
+          <tr><th>Rādītājs</th><th class="num">Summa (EUR)</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Kvītis (ieņēmumi)</td>
+            <td class="num" data-d6-total="receipts" data-value="{{ totals.receipts }}">{{ totals.receipts }}</td>
+          </tr>
+          <tr>
+            <td>Neto sadalījumi</td>
+            <td class="num" data-d6-total="allocations" data-value="{{ totals.allocations }}">{{ totals.allocations }}</td>
+          </tr>
+          <tr>
+            <td>Nesadalīts atlikums</td>
+            <td class="num" data-d6-total="unallocated" data-value="{{ totals.unallocated }}">{{ totals.unallocated }}</td>
+          </tr>
+          <tr>
+            <td>Neapmaksāts (izrakstītie rēķini)</td>
+            <td class="num" data-d6-total="outstanding" data-value="{{ totals.outstanding }}">{{ totals.outstanding }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="tablecard">
+    <div class="tablewrap">
+      <h2 class="page-title" style="font-size:18px;padding:12px 16px 0">Karantīna (ārpus reģistra kopsummām)</h2>
+      <table class="grid">
+        <thead>
+          <tr><th>Rādītājs</th><th class="num">Vērtība</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Karantīnas summa (EUR)</td>
+            <td class="num" data-d6-total="quarantine" data-value="{{ quarantine }}">{{ quarantine }}</td>
+          </tr>
+          <tr>
+            <td>Karantīnas ieraksti</td>
+            <td class="num" data-d6-total="quarantine_count" data-value="{{ quarantine_count }}">{{ quarantine_count }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <p class="page-sub" style="padding:0 16px">
+    Kustību ieraksti: {{ movement_count }}. Eksportā ir viena rinda uz kustību un atsevišķas
+    sākuma/beigu bilances rindas; bankas un personas dati netiek iekļauti.
+  </p>
+{% endblock %}

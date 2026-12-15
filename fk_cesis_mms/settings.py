@@ -283,6 +283,16 @@ NATIVE_INVOICE_TEST_RECONCILIATION_ENABLED = (
 )
 NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES: dict[str, str] = {}
 
+# Local TEST financial register and private CSV export (W2 D6). Read-only and
+# off by default: enabling it exposes no writer, no bank statement import and
+# no provider call. Quarantine is process-owned synthetic evidence only and is
+# never writable by HTTP.
+NATIVE_INVOICE_TEST_REGISTER_ENABLED = (
+    os.environ.get("NATIVE_INVOICE_TEST_REGISTER_ENABLED", "false").lower()
+    in {"1", "true", "yes"}
+)
+NATIVE_INVOICE_TEST_REGISTER_QUARANTINE: list[dict[str, str]] = []
+
 # Localization / time zone. Datetimes are stored in UTC (USE_TZ); TIME_ZONE is
 # the project's local zone used for `timezone.localtime()` and admin rendering.
 # This also fixes the local hour interpreted by the nightly payment-sync schedule

@@ -1,380 +1,198 @@
-# W2 D5 — manual TEST reconciliation implementation
+# W2 D6 — local TEST financial register and exports (implementation)
+
+Status: implemented against the frozen `ACCEPTANCE.md` contract. Owner-approved
+four local TEST reporting decisions only. No live reporting, bank data,
+statement import, provider call, production action or deployment is enabled or
+implied. Live DEC-6 accountant sign-off remains open.
+
+Baseline: `ae668e0` (owner-accepted D5 LAN build). D5/D4 evidence, audit rows
+and PDF bytes are untouched; the register is a read-only projection.
 
 ## What changed
 
-Implemented the local TEST-only Admin Hub reconciliation workflow required by
-`BRIEF.md` and `ACCEPTANCE.md`:
+New product modules
 
-- **Durable ledger** (`apps/billing/models.py`, migration
-  `apps/billing/migrations/0022_nativepaymentallocation_and_more.py`):
-  - `NativePaymentReceipt(source, reference, amount, currency, value_date, actor)`
-    with unique `(source, reference)` identity and append-only semantics.
-  - `NativePaymentAllocation(receipt, document, amount, actor)`.
-  - `NativePaymentAllocationReversal(allocation, actor, reason)` (one-to-one
-    with the original allocation, which is retained).
-  - Added the distinct permissions `billing.record_native_payment_receipt`,
-    `billing.allocate_native_payment_receipt`,
-    `billing.reverse_native_payment_allocation`.
-- **Service boundary** (`apps/billing/native_reconciliation.py`):
-  - Default-off `NATIVE_INVOICE_TEST_RECONCILIATION_ENABLED` gate, configured
-    TEST series check and explicit synthetic source map check
-    (`NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES`).
-  - Receipt recording with canonical decimal replay (`120`, `120.0`, `120.00`),
-    conflict (`409`) for changed amount/currency/value date under the same
-    identity, and validation for `fixture:` references, EUR currency, positive
-    exact ≤2-decimal amounts and real ISO value dates.
-  - Signed previews for split allocation and reversal binding actor, operation
-    id, scope, canonical document-sorted selection, reason, configured scope and
-    a complete financial-state fingerprint. Confirmation rechecks boundary,
-    permissions, actor, operation identity, posted payload, state and caps under
-    locks. Replays are refused as stale (`409`) with no additional effects.
-  - Shared D4/D5 lock order in one transaction: affected `BillingRecord` rows
-    ascending, then issued `NativeInvoiceDocument` rows ascending, then receipt
-    rows ascending, then dependent correction/allocation/reversal rows ascending.
-  - Atomic ledger + redacted audit writes via
-    `append_reconciliation_audit(...)` (`native_payment_receipt_recorded`,
-    `native_payment_allocated`, `native_payment_allocation_reversed`); audit
-    metadata omits raw references, free-text reasons, personal data and PDFs.
-  - Allocations obey both invoice outstanding (using the D4 calculation) and
-    receipt remaining limits; reversals release funds without deleting the
-    allocation or fabricating verified-zero evidence.
-- **D4 integration** (`apps/billing/native_corrections.py`):
-  - Replaced the zero-allocation hook with a durable net allocation read
-    (`NativePaymentAllocation` rows with no linked reversal), so D4 credits and
-    voids share the same outstanding calculation and are blocked by active
-    allocations.
-- **Audit actions** (`apps/core/models.py`, migration
-  `apps/core/migrations/0017_alter_auditevent_action.py`): added the three D5
-  audit action choices.
-- **Hub surface** (`apps/admin_hub/reconciliation_views.py`,
-  `apps/admin_hub/urls.py`, `templates/admin_hub/native_reconciliation.html`,
-  `templates/admin_hub/base_hub.html`):
-  - Dedicated staff-only page named `admin_hub:native-reconciliation`, linked
-    from the Hub navigation/queue.
-  - Active staff can read; record/allocate/reverse writes require their own
-    distinct permissions; all writes use CSRF-protected POST forms.
-  - Implements the frozen `data-d5-*` selectors, real Hub forms for record,
-    allocate preview/confirm, reverse preview/confirm, receipt history with
-    actor/reason and reloadable receipt GET detail.
-- **Settings** (`fk_cesis_mms/settings.py`): added the default-off D5 gate and
-  empty default synthetic source mapping.
-- **Developer tests** (`tests/billing/test_native_reconciliation.py`): focused
-  service and view tests for identity replay/conflict, validation, split
-  allocation/reversal/audit rollback, D4 blocking, permissions and gate.
+- `apps/billing/native_financial_register.py` — the whole D6 domain boundary:
+  - gate/capability checks (`NATIVE_INVOICE_TEST_REGISTER_ENABLED`,
+    `billing.view_native_financial_register`,
+    `billing.export_native_financial_register`) for active staff only;
+  - strict bounds parsing (`start`, `end` inclusive Riga dates; `as_of` an
+    exact offset-aware inclusive instant) with controlled 400 refusals;
+    malformed, out-of-range and unrepresentable values (e.g. `0001-01-01`
+    opening underflow, `2026-02-30`, extreme offsets, `9999-12-31T23:59:59-14:00`)
+    are refused as 400 rather than surfacing a 500;
+  - a synthetic-only read scope: receipts must belong to a currently configured
+    `NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES` key and be EUR; documents must
+    carry a canonical `TEST-*` series (`native_corrections.is_test_document`)
+    and be EUR; corrections, allocations and reversals are only included when
+    their linked document/receipt is itself in scope, so no linked row can
+    leak or tilt a balance for excluded evidence;
+  - process-owned quarantine parsing (malformed fixture entries are dropped,
+    never guessed). Identifiers must match `[A-Za-z0-9][A-Za-z0-9._:-]{0,254}`
+    and currencies must be EUR, so a quarantine id can never inject a CSV/
+    spreadsheet formula or carry free text;
+  - `build_snapshot()` — reads every measure from one consistent database
+    snapshot (PostgreSQL `REPEATABLE READ`, snapshot fixed before
+    `after_register_snapshot()`), then projects immutable rows;
+  - `compute_snapshot()` — pure projection (movements, opening/closing
+    balances, totals) used by the page and the CSV;
+  - `csv_bytes()` and `append_register_export_audit()`. The audit write is
+    deliberately *not* the fail-safe `record_audit_event` helper: a failed
+    audit raises, so no CSV is released.
+- `apps/admin_hub/register_views.py` — two staff GET surfaces:
+  `native-register` (private HTML report, no-store, totals only) and
+  `native-register-export` (private CSV attachment, no-store, `nosniff`,
+  exactly one durable redacted audit per served download). The page's export
+  link always carries the *resolved* `start`, `end` and `as_of`, so a
+  defaulted as-of cannot drift between the page and a later export click.
 
-No provider, mail, queue, payment-status, PDF, parent-portal or document
-mutation paths were added or changed.
+Touched product files
 
-## Files touched
+- `apps/admin_hub/urls.py` — new `admin_hub:native-register` and
+  `admin_hub:native-register-export` routes under `/hub/registrs/`.
+- `templates/admin_hub/native_register.html` — new read-only report page with
+  the frozen `data-d6-total` / `data-value` total attributes.
+- `templates/admin_hub/base_hub.html` + `apps/admin_hub/templatetags/hub_tags.py`
+  — discoverable "Reģistrs" link shown only when the gate is open and the user
+  holds the view capability.
+- `apps/billing/models.py` + `apps/billing/migrations/0023_...` — the two new
+  `NativePaymentReceipt` Meta permissions.
+- `apps/core/models.py` + `apps/core/migrations/0018_...` — the
+  `native_financial_register_exported` audit action choice.
+- `fk_cesis_mms/settings.py`, `.env.example` — the register gate (default
+  false) and the empty process-owned quarantine list.
 
-- `apps/billing/models.py`
-- `apps/billing/native_reconciliation.py` (new)
-- `apps/billing/native_corrections.py`
-- `apps/billing/migrations/0022_nativepaymentallocation_and_more.py` (new)
-- `apps/core/models.py`
-- `apps/core/migrations/0017_alter_auditevent_action.py` (new)
-- `apps/admin_hub/reconciliation_views.py` (new)
-- `apps/admin_hub/urls.py`
-- `templates/admin_hub/native_reconciliation.html` (new)
-- `templates/admin_hub/base_hub.html`
-- `fk_cesis_mms/settings.py`
-- `tests/billing/test_native_reconciliation.py` (new)
-- `tests/acceptance/w2_reconciliation/test_races.py` (acceptance-designer
-  cookie-copy correction present in the worktree; included in this commit)
-- `IMPLEMENTATION.md` (new)
+New unit tests
 
-Product code did not modify `tests/acceptance/`. The uncommitted
-acceptance-designer correction in `test_races.py` replaces
-`other.cookies.update(cookies)` with per-cookie assignment so the frozen race
-helper works under Python 3.14, and is committed as present in the worktree.
+- `tests/billing/test_native_financial_register.py` (41 tests): bounds parsing
+  and overflow/malformed refusal, receipt value-date/known-from-recording
+  semantics, Riga event boundaries, linked reversal history, credit/void
+  outstanding, cancel exclusion, opening/closing balances, quarantine
+  separation/parsing/identifier-formula refusal/EUR-only, TEST/synthetic/EUR
+  read-scope exclusion of linked rows, CSV columns and signed amounts, gate
+  default-off, capability independence, private headers, one audit per
+  download, invalid-range fail-closed, audit-failure blocking, the single
+  `after_register_snapshot` call and a shared default as-of between the page
+  form, its report and the export link.
 
-## Commands to run unit tests
+No files under `tests/acceptance/` and no `ACCEPTANCE.md` were modified. The
+frozen acceptance file was already present but uncommitted and is committed
+unchanged with this slice.
 
-```bash
-uv run --python 3.14 pytest -q tests/billing/test_native_reconciliation.py tests/billing/test_native_corrections.py
+## Semantics (DEC-6 proposal, explicitly local TEST only)
+
+Inclusive report window is `start … min(end, as_of in Europe/Riga)`. The window
+end is also the movement-membership end so that CSV row sums always reconcile
+with the `opening_balance`/`closing_balance` rows.
+
+| Evidence | Effective date (period membership) | Known from (as-of gate) |
+| --- | --- | --- |
+| `NativePaymentReceipt` | bank `value_date` | `created_at` |
+| `NativeInvoiceDocument` (invoice) | `created_at` date in Europe/Riga | `created_at` |
+| `NativeInvoiceCorrection` credit/void | `created_at` date in Europe/Riga | `created_at` |
+| `NativePaymentAllocation` | `created_at` date in Europe/Riga | `created_at` |
+| `NativePaymentAllocationReversal` | `created_at` date in Europe/Riga | `created_at` |
+| quarantine fixture | `recorded_at` date in Europe/Riga | `recorded_at` |
+
+`cancel` corrections are excluded: they cancel an unissued scheduled
+installment, so they are not a movement of the accepted ledger (no issued
+document changes). Assumption to confirm with the accountant at live DEC-6.
+
+Measures (EUR, two decimals, `ROUND_HALF_UP`):
+
+- `receipts` = Σ receipt amounts (value date ≤ boundary).
+- `allocations` = Σ allocations − Σ linked reversals (effective date ≤ boundary).
+- `unallocated` = receipts − allocations.
+- `outstanding` = Σ issued document amounts − credits − net allocations for that
+  document; a voided document contributes zero. The issued document, its PDF
+  and its hash are never rewritten.
+- `quarantine` / `quarantine_count` = process-owned fixtures only, reported
+  separately and never included in any ledger measure.
+
+Opening = state through `start − 1 day`. Closing = state through the earlier of
+`end` and the as-of Riga date. Page totals are closing values.
+
+Minimum export format (CSV, UTF-8, comma separated, one row per movement):
+
+`type,evidence_id,linked_id,effective_date,recorded_at,currency,amount`
+
+Signed amounts: receipt/invoice/allocation positive; credit, void and
+allocation reversal negative. `linked_id` is the original receipt (allocation),
+the original allocation (reversal) or the original document (credit/void);
+empty for receipt/invoice/quarantine. `evidence_id` is the durable row primary
+key, scoped by `type`; balance rows use a measure name in `evidence_id` and
+type `opening_balance`/`closing_balance`. No names, personal identifiers, bank
+references, account numbers or free text are ever produced.
+
+Capability assignment proposal: `billing.view_native_financial_register` for
+staff who reconcile; `billing.export_native_financial_register` for staff who
+extract data for the accountant. Export does not imply view and vice versa.
+
+## Verification (actually run)
+
+Static gates:
+
+```
+uv run ruff check .                     # All checks passed!
+uv run ruff check tests/acceptance/w2_register  # All checks passed!
+uv run mypy .                           # only 2 pre-existing errors in tests/admin_hub/test_hub_native.py (file unchanged since ae668e0)
+DATABASE_URL=... uv run python manage.py makemigrations --check --dry-run  # No changes detected
+DATABASE_URL=... uv run python manage.py check                            # no issues
 ```
 
-Broader affected unit suites run:
+Unit tests (project default SQLite):
 
-```bash
-uv run --python 3.14 pytest -q tests/billing tests/admin_hub
+```
+uv run pytest -q tests/billing/test_native_financial_register.py   # 41 passed
+uv run pytest -q tests/admin_hub tests/billing tests/core          # 1130 passed
+uv run pytest -q tests/test_settings_env.py tests/deployment       # 72 passed
 ```
 
-Results:
-- New + D4 focused unit tests: **24 passed**.
-- `tests/billing tests/admin_hub`: **1027 passed**.
-- `uv run --python 3.14 ruff check .`: **All checks passed!**
-- `uv run --python 3.14 python manage.py makemigrations --check --dry-run`: **No changes detected**.
+Acceptance (isolated disposable PostgreSQL 18.6 container on 127.0.0.1, never a
+deployed database):
 
-## Commands to run acceptance tests
-
-From the repository root with Python 3.14 via `uv` and an isolated disposable
-PostgreSQL 18 `DATABASE_URL`:
-
-```bash
-export DATABASE_URL='postgres://postgres:postgres@<local-pg-host>:<port>/postgres'
+```
+export DATABASE_URL="postgres://d6_fixture:d6_fixture@127.0.0.1:32782/d6_fixture"
 export W2_STRICT_ACCEPTANCE=1
 export W2_CHROME_HEADLESS_SHELL=/home/linards/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell
 
-uv run --python 3.14 pytest --collect-only -q tests/acceptance/w2_reconciliation
-uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation
-uv run --python 3.14 pytest -q tests/acceptance
-```
-
-## Race-helper cookie-copy correction
-
-The original frozen `tests/acceptance/w2_reconciliation/test_races.py` used
-`other.cookies.update(cookies)` with `dict[str, str]` values on an
-`http.cookies.SimpleCookie`; under Python 3.14 that stores plain strings instead
-of `Morsel` objects and fails before reaching Django. The acceptance-designer
-correction (present uncommitted in this worktree) assigns each cookie
-individually:
-
-```python
-for key, value in cookies.items():
-    other.cookies[key] = value
-```
-
-With that correction all **50** D5 acceptance tests pass, including all **5**
-race tests, and the full `tests/acceptance` suite passes **177 passed, 0
-skipped** (using isolated disposable PostgreSQL 18.6 and headless Chromium). No
-product-side workaround is used.
-
-## Security read-scope fix (follow-up to `1eefe8e`)
-
-Addressed both blocking findings from independent security review:
-
-- **Read authorization:** `apps.billing.native_reconciliation` now accepts
-  `billing.view_nativepaymentreceipt` (the built-in view permission) or any one
-  of the three D5 write permissions for active staff reads. Inactive staff,
-  nonstaff users, and staff with only unrelated or issuance permissions are
-  refused with a no-data 404. `apps/admin_hub/templatetags/hub_tags.py` and
-  `templates/admin_hub/base_hub.html` gate the Hub navigation link with the same
-  capability plus an open valid TEST boundary, evaluated per request.
-- **Gate and scope on GET:** list and direct detail refuse access (no-store
-  404) unless the D5 gate, valid configured TEST series and valid configured
-  source map are all active. Receipt list/detail are filtered to currently
-  configured sources on each GET; a removed source disappears from the list and
-  is not readable by direct `?receipt=` URL.
-- **TEST/provider document visibility:** invoice rows and history are filtered
-  through the same eligibility scope (TEST series, configured series, currency,
-  confirmed record, no provider/legacy marker or ambiguous provider state, no
-  terminal void) before any `native_corrections.outstanding(...)` balance read
-  or template exposure. Allocations/reversals linked to out-of-scope documents
-  are removed from receipt history.
-- Read-only view permission renders no `data-d5-form` write forms; distinct
-  write permissions and all existing write/audit/lock/D4 semantics are
-  preserved. No frozen input or Python shim was added.
-
-### Follow-up files touched
-
-- `apps/billing/native_reconciliation.py`
-- `apps/admin_hub/reconciliation_views.py`
-- `apps/admin_hub/templatetags/hub_tags.py`
-- `templates/admin_hub/base_hub.html`
-- `tests/billing/test_native_reconciliation.py`
-- `IMPLEMENTATION.md`
-
-### Exact follow-up verification results
-
-Run with Python 3.14 via `uv`, an isolated disposable PostgreSQL 18.6
-`DATABASE_URL`, `W2_STRICT_ACCEPTANCE=1` and the headless Chromium shell:
-
-```bash
-uv run --python 3.14 pytest -q tests/billing/test_native_reconciliation.py tests/billing/test_native_corrections.py
-# 25 passed
-
-uv run --python 3.14 pytest --collect-only -q tests/acceptance/w2_reconciliation
-# 65 tests collected
-
-uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_read_scope.py
-# 15 passed
-
-uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_entry.py \
-  -k 'default_off or distinct_permissions or missing_csrf or boundary_rechecked'
-# 9 passed
-
-uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_ledger.py -k revoking
-# 2 passed
-
-uv run --python 3.14 pytest -q tests/acceptance
-# 192 passed, 0 skipped
-
-uv run --python 3.14 ruff check .
-# All checks passed!
-
-uv run --python 3.14 python manage.py makemigrations --check --dry-run
-# No changes detected
-```
-
-## Minor review fixes (bounded primary keys and hidden active allocations)
-
-Addressed the two approved minor review findings without changing frozen
-acceptance inputs or ledger accounting:
-
-- **Bounded primary-key parsing on view paths:**
-  - Exposed `apps.billing.native_reconciliation.parse_primary_key(...)` from the
-    existing bounded ASCII-digit parser (`1..2**63-1`).
-  - GET `?receipt=` now uses it and returns a controlled `400`/`404` response
-    for non-ASCII digits, non-positive values, malformed values and oversized
-    integers instead of calling unbounded `int(...)`/`.isdigit()`.
-  - POST preview/confirmation receipt selection is checked with the same parser,
-    and the `confirm_allocate` response fallback no longer performs an unbounded
-    `int(request.POST["receipt"])` conversion.
-- **Hidden active allocation refusal:**
-  - `apps/admin_hub/reconciliation_views.py` checks whether any active
-    (non-reversed) allocation on a receipt references a document outside the
-    current authorized TEST read scope (configured series, TEST series, currency,
-    confirmed record, no provider/legacy/ambiguous marker or terminal void).
-  - Receipt detail and POST preview/confirmation response paths return a
-    controlled no-store `404` before rendering remainder/history or computing
-    visible balances when such a hidden active allocation exists.
-  - Reversed hidden allocations are ignored for this refusal, so receipts with
-    only reversed hidden allocations retain their useful visible detail.
-  - `receipt_remaining(...)`, write validation under the shared locks, and the
-    durable ledger are untouched: hidden amounts are never subtracted or
-    filtered from accounting sums.
-- Added focused product-side unit regressions for non-ASCII/oversized receipt
-  IDs, hidden active allocation refusal across GET/POST preview/confirmation
-  paths, unchanged ledger sums, and reversed hidden allocation detail.
-
-### Exact verification for minor review fixes
-
-Unique disposable PostgreSQL 18.6 instance (`DATABASE_URL` on `127.0.0.1:32794`)
-and headless Chromium shell:
-
-```bash
-uv run --python 3.14 pytest -q tests/billing/test_native_reconciliation.py tests/billing/test_native_corrections.py
-# 34 passed
-
-uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_read_scope.py
-# 15 passed
+uv run --python 3.14 pytest -q tests/acceptance/w2_register
+# 15 passed, 0 failed/errors/skips.
+# Observed warnings: WeasyPrint deprecation, missing local staticfiles dir, and
+# a pytest-django teardown warning on the snapshot test (the acceptance test's
+# writer thread leaves one idle session);
+# acceptance allows varying warnings and requires no warnings to fail.
 
 uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation
-# 65 passed
-
-uv run --python 3.14 pytest -q tests/acceptance
-# 192 passed, 0 skipped
-
-uv run --python 3.14 ruff check .
-# All checks passed!
-
-uv run --python 3.14 python manage.py makemigrations --check --dry-run
-# No changes detected
+# D5 regression: 86 passed, 0 failed/errors/skips.
 ```
 
-## Criterion 12 POST scope gate
+The isolated database used for the run was:
 
-Addressed the supplemental POST-scope finding without changing frozen inputs,
-ledger accounting or in-scope business refusals:
-
-- **One generic refusal:** `apps.billing.native_reconciliation` now exposes
-  `GENERIC_NOT_FOUND_CODE = "not_found"`, and POST scope failures return the
-  same no-store `404` body `not_found`.
-- **View-level scope precheck:** `apps/admin_hub/reconciliation_views.py`
-  resolves the posted receipt, every allocation target document and the
-  reversal allocation before calling the service. Missing receipts, documents
-  or allocations, removed-source receipts, missing/different-series/non-TEST/
-  provider-marked/ambiguous documents and foreign allocations all return the
-  identical generic response. The precheck runs only after active-staff read
-  access, the open gate and the intent's distinct write permission, so
-  permission/gate/CSRF behavior is preserved.
-- **Split ordering:** all selected document targets are scoped before amount
-  validation, so a hidden line in a split produces the generic 404 instead of an
-  in-scope amount-limit error.
-- **Service preview/confirm scope:** allocation and reversal previews now map
-  missing/hidden receipts, documents and allocations to the same generic
-  refusal before token/payload/prior-reversal or amount errors. Confirmations
-  revalidate every target under the existing shared locks before state checks,
-  ledger insertions or audit writes; out-of-scope changes produce no evidence
-  and no audit.
-- **Preserved behavior:** in-scope overage returns `409 insufficient_outstanding`,
-  repeated in-scope reversal returns `409 allocation_already_reversed`,
-  successful allocation/reversal, distinct permissions, CSRF, actor binding,
-  idempotency, ledger balances and D4 boundaries are unchanged.
-- Added a focused unit regression asserting byte-identical generic 404s and no
-  ledger/audit effects across missing receipt/document/allocation cases.
-
-### Exact verification for Criterion 12
-
-Unique disposable PostgreSQL 18.6 instance (`DATABASE_URL` on
-`127.0.0.1:32796`) and real headless Chromium:
-
-```bash
-uv run --python 3.14 pytest -q tests/billing/test_native_reconciliation.py tests/billing/test_native_corrections.py
-# 35 passed
-
-uv run --python 3.14 pytest --collect-only -q tests/acceptance/w2_reconciliation
-# 79 tests collected
-
-uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_post_scope.py
-# 14 passed
-
-uv run --python 3.14 pytest -q tests/acceptance
-# 206 passed, 0 skipped
-
-uv run --python 3.14 ruff check .
-# All checks passed!
-
-uv run --python 3.14 python manage.py makemigrations --check --dry-run
-# No changes detected
+```
+docker run -d --name mms-w2-d6-register-pg \
+  -e POSTGRES_PASSWORD=d6_fixture -e POSTGRES_USER=d6_fixture -e POSTGRES_DB=d6_fixture \
+  -p 127.0.0.1:32782:5432 postgres:18-alpine
 ```
 
-## Criterion 13 receipt-wide scope under confirmation locks
+## Risks and open items
 
-Addressed the receipt-wide locked-scope finding on the confirmations:
-
-- **Pre-lock discovery:** both `confirm_allocation` and `confirm_reversal` now
-  discover all active `NativePaymentAllocation` document and `BillingRecord`
-  parents for the receipt, plus the requested allocation/reversal targets,
-  before acquiring any row lock.
-- **Established lock hierarchy:** confirmations acquire affected
-  `BillingRecord` rows ascending, then `NativeInvoiceDocument` rows ascending,
-  then linked materialized `BillingInvoice` rows ascending (to protect provider
-  eligibility reads that provider jobs update directly), then the receipt row,
-  then dependent correction/allocation/reversal rows ascending.
-- **Fresh active set under lock:** after locking the receipt, both
-  confirmations re-lock dependent rows and derive the active receipt allocation
-  set again from fresh locked evidence. If that set contains a parent outside
-  the already locked record/document set, the transaction refuses with the
-  documented stale `409 stale_receipt_scope` response and no side effects
-  (no evidence or audit).
-- **Locked scope revalidation:** every current active invoice document and
-  every selected target is rechecked for configured TEST series, source,
-  provider/legacy/ambiguity state and eligibility using the held locked
-  records/documents before fingerprints, balances or writes. Scope failures
-  return the same generic `404 not_found`; original receipts, allocations,
-  reversals and audit rows are preserved.
-- D4, D5 race/POST/read scope behavior, permissions, CSRF, actor binding,
-  replay/idempotency and ledger sums remain unchanged.
-
-### Exact verification for Criterion 13
-
-Clean disposable PostgreSQL 18.6 instance (`DATABASE_URL` on
-`127.0.0.1:32798`, removed after the run) and real headless Chromium:
-
-```bash
-uv run --python 3.14 pytest -q tests/billing/test_native_reconciliation.py tests/billing/test_native_corrections.py
-# 35 passed
-
-uv run --python 3.14 pytest --collect-only -q tests/acceptance/w2_reconciliation
-# 86 tests collected
-
-uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_locked_scope.py
-# 7 passed
-
-uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_races.py
-# 5 passed
-
-uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_post_scope.py
-# 14 passed
-
-uv run --python 3.14 pytest -q tests/acceptance
-# 213 passed, 0 skipped
-
-uv run --python 3.14 ruff check .
-# All checks passed!
-
-uv run --python 3.14 python manage.py makemigrations --check --dry-run
-# No changes detected
-```
+- Live DEC-6 (accountant approval of format, columns, periods and capability
+  assignments) remains open; nothing here is accounting policy.
+- Quarantine has no HTTP writer and no statement parser (D7 is a later slice).
+  The local demonstration is the process-owned settings fixture only.
+- `cancel` corrections are out of the ledger projection by assumption (see
+  above) and should be re-reviewed with the accountant.
+- The register reports only evidence that is provably synthetic *now*: a
+  receipt whose source was removed from `NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES`
+  (or a document outside a `TEST-*` series, or any non-EUR row) stays stored but
+  is not reported. Re-adding the source restores it; no evidence is mutated.
+- The nightly D5/D6 sweeps still lack batch caps (pre-existing follow-up).
+- The `REPEATABLE READ` snapshot guarantee applies on PostgreSQL only; when the
+  code runs inside an already-open transaction (unit-test wrapping) it degrades
+  to the caller's isolation. Request handling in production opens a fresh
+  transaction, so the acceptance concurrency case holds.
+- The snapshot loads every evidence row known at `as_of` in order to keep
+  opening/closing exact. That is fine at local TEST volume; live reporting
+  should add bounded aggregation/indexes before accountant use.
+- No provider, mail, queue, deployment or production action was performed.
