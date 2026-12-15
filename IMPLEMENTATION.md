@@ -319,3 +319,62 @@ uv run --python 3.14 ruff check .
 uv run --python 3.14 python manage.py makemigrations --check --dry-run
 # No changes detected
 ```
+
+## Criterion 13 receipt-wide scope under confirmation locks
+
+Addressed the receipt-wide locked-scope finding on the confirmations:
+
+- **Pre-lock discovery:** both `confirm_allocation` and `confirm_reversal` now
+  discover all active `NativePaymentAllocation` document and `BillingRecord`
+  parents for the receipt, plus the requested allocation/reversal targets,
+  before acquiring any row lock.
+- **Established lock hierarchy:** confirmations acquire affected
+  `BillingRecord` rows ascending, then `NativeInvoiceDocument` rows ascending,
+  then linked materialized `BillingInvoice` rows ascending (to protect provider
+  eligibility reads that provider jobs update directly), then the receipt row,
+  then dependent correction/allocation/reversal rows ascending.
+- **Fresh active set under lock:** after locking the receipt, both
+  confirmations re-lock dependent rows and derive the active receipt allocation
+  set again from fresh locked evidence. If that set contains a parent outside
+  the already locked record/document set, the transaction refuses with the
+  documented stale `409 stale_receipt_scope` response and no side effects
+  (no evidence or audit).
+- **Locked scope revalidation:** every current active invoice document and
+  every selected target is rechecked for configured TEST series, source,
+  provider/legacy/ambiguity state and eligibility using the held locked
+  records/documents before fingerprints, balances or writes. Scope failures
+  return the same generic `404 not_found`; original receipts, allocations,
+  reversals and audit rows are preserved.
+- D4, D5 race/POST/read scope behavior, permissions, CSRF, actor binding,
+  replay/idempotency and ledger sums remain unchanged.
+
+### Exact verification for Criterion 13
+
+Clean disposable PostgreSQL 18.6 instance (`DATABASE_URL` on
+`127.0.0.1:32798`, removed after the run) and real headless Chromium:
+
+```bash
+uv run --python 3.14 pytest -q tests/billing/test_native_reconciliation.py tests/billing/test_native_corrections.py
+# 35 passed
+
+uv run --python 3.14 pytest --collect-only -q tests/acceptance/w2_reconciliation
+# 86 tests collected
+
+uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_locked_scope.py
+# 7 passed
+
+uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_races.py
+# 5 passed
+
+uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_post_scope.py
+# 14 passed
+
+uv run --python 3.14 pytest -q tests/acceptance
+# 213 passed, 0 skipped
+
+uv run --python 3.14 ruff check .
+# All checks passed!
+
+uv run --python 3.14 python manage.py makemigrations --check --dry-run
+# No changes detected
+```

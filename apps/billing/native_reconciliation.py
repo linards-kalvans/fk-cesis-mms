@@ -35,6 +35,7 @@ from django.db.models import Q
 
 from apps.billing import native_corrections, native_issuance
 from apps.billing.models import (
+    BillingInvoice,
     BillingRecord,
     NativeInvoiceCorrection,
     NativeInvoiceDocument,
@@ -51,6 +52,7 @@ ALLOCATE_PERMISSION = "billing.allocate_native_payment_receipt"
 REVERSE_PERMISSION = "billing.reverse_native_payment_allocation"
 
 GENERIC_NOT_FOUND_CODE = "not_found"
+STALE_RECEIPT_SCOPE_CODE = "stale_receipt_scope"
 
 ALLOCATION_PREVIEW_SALT = "billing.native-reconciliation.allocation-preview"
 REVERSAL_PREVIEW_SALT = "billing.native-reconciliation.reversal-preview"
@@ -375,6 +377,10 @@ def _eligibility_error(
 
 def _scope_not_found() -> ReconciliationRejected:
     return ReconciliationRejected(GENERIC_NOT_FOUND_CODE, 404)
+
+
+def _stale_receipt_scope() -> ReconciliationRejected:
+    return ReconciliationRejected(STALE_RECEIPT_SCOPE_CODE, 409)
 
 
 def _require_eligible(
@@ -893,6 +899,23 @@ def _lock_affected_documents(
     return result
 
 
+def _lock_materialized_invoices(record_ids: list[int]) -> list[BillingInvoice]:
+    """Lock materialized installment rows whose provider marks scope checks read.
+
+    Provider sync jobs update these rows directly, so the BillingRecord parent
+    lock alone is not sufficient to keep the eligibility read stable. They are
+    locked in ascending primary key after the parent records and documents and
+    before the receipt row.
+    """
+    if not record_ids:
+        return []
+    return list(
+        BillingInvoice.objects.select_for_update(of=("self",))
+        .filter(billing_record_id__in=record_ids)
+        .order_by("pk")
+    )
+
+
 def _lock_receipt(receipt_id: int) -> NativePaymentReceipt:
     receipt = (
         NativePaymentReceipt.objects.select_for_update(of=("self",))
@@ -902,6 +925,22 @@ def _lock_receipt(receipt_id: int) -> NativePaymentReceipt:
     if receipt is None:
         raise _scope_not_found()
     return cast(NativePaymentReceipt, receipt)
+
+
+def _active_receipt_document_ids(
+    allocations: list[NativePaymentAllocation],
+    reversals: list[NativePaymentAllocationReversal],
+    receipt_id: int,
+) -> list[int]:
+    reversed_allocation_ids = {row.allocation_id for row in reversals}
+    return sorted(
+        {
+            allocation.document_id
+            for allocation in allocations
+            if allocation.receipt_id == receipt_id
+            and allocation.pk not in reversed_allocation_ids
+        }
+    )
 
 
 def _lock_dependent_rows(
@@ -963,28 +1002,57 @@ def confirm_allocation(
 
     _receipt_in_current_scope(posted_receipt)
     doc_ids = [document_id for document_id, _amount in posted_selection]
+    # Discover every active receipt-allocation parent plus the requested
+    # targets before acquiring any lock, so the ascending record/document
+    # order below covers the whole current receipt scope.
+    active_links = list(
+        NativePaymentAllocation.objects.filter(
+            receipt_id=posted_receipt, reversal__isnull=True
+        ).values_list("document_id", "document__billing_record_id")
+    )
+    all_doc_ids = sorted(
+        set(doc_ids) | {doc_id for doc_id, _record_id in active_links}
+    )
     pointers = list(
-        NativeInvoiceDocument.objects.filter(pk__in=doc_ids)
+        NativeInvoiceDocument.objects.filter(pk__in=all_doc_ids)
         .values_list("pk", "billing_record_id")
         .order_by("pk")
     )
-    if len(pointers) != len(doc_ids):
+    if len(pointers) != len(all_doc_ids):
         raise _scope_not_found()
-    record_ids = sorted({record_id for _pk, record_id in pointers})
+    pointer_map = {pk: record_id for pk, record_id in pointers}
+    record_ids = sorted(
+        {pointer_map[doc_id] for doc_id in all_doc_ids}
+        | {record_id for _doc_id, record_id in active_links}
+    )
 
     with transaction.atomic():
         _require_boundary()
         _require_permission(actor, ALLOCATE_PERMISSION, "reconciliation_forbidden")
         records = _lock_affected_records(record_ids)
-        doc_map = _lock_affected_documents(doc_ids, records)
+        doc_map = _lock_affected_documents(all_doc_ids, records)
+        _lock_materialized_invoices(record_ids)
         receipt = _lock_receipt(posted_receipt)
-        _lock_dependent_rows(receipt_id=receipt.pk, doc_ids=doc_ids)
+        allocations, reversals = _lock_dependent_rows(
+            receipt_id=receipt.pk, doc_ids=all_doc_ids
+        )
         _require_receipt_source(receipt)
-        for document_id, _amount in posted_selection:
-            document = doc_map[document_id]
-            _require_eligible(
-                document, records[document.billing_record_id], receipt
-            )
+        active_doc_ids = _active_receipt_document_ids(
+            allocations, reversals, receipt.pk
+        )
+        for active_doc_id in active_doc_ids:
+            if active_doc_id not in doc_map:
+                raise _stale_receipt_scope()
+            if doc_map[active_doc_id].billing_record_id not in records:
+                raise _stale_receipt_scope()
+        for check_doc_id in sorted(set(active_doc_ids) | set(doc_ids)):
+            document = doc_map.get(check_doc_id)
+            if document is None:
+                raise _scope_not_found()
+            record = records.get(document.billing_record_id)
+            if record is None:
+                raise _scope_not_found()
+            _require_eligible(document, record, receipt)
         state = _allocation_state(
             actor=actor,
             operation_id=operation_id,
@@ -1145,15 +1213,39 @@ def confirm_reversal(
     _pk, pointer_receipt_id, document_id, record_id = pointer
     if pointer_receipt_id != posted_receipt:
         raise _scope_not_found()
+    active_links = list(
+        NativePaymentAllocation.objects.filter(
+            receipt_id=posted_receipt, reversal__isnull=True
+        ).values_list("document_id", "document__billing_record_id")
+    )
+    all_doc_ids = sorted(
+        {document_id} | {doc_id for doc_id, _record_id in active_links}
+    )
+    pointers = list(
+        NativeInvoiceDocument.objects.filter(pk__in=all_doc_ids)
+        .values_list("pk", "billing_record_id")
+        .order_by("pk")
+    )
+    if len(pointers) != len(all_doc_ids) or document_id not in {
+        pk for pk, _record_id in pointers
+    }:
+        raise _scope_not_found()
+    pointer_map = {pk: target_record_id for pk, target_record_id in pointers}
+    record_ids = sorted(
+        {record_id}
+        | {pointer_map[doc_id] for doc_id in all_doc_ids}
+        | {target_record_id for _doc_id, target_record_id in active_links}
+    )
 
     with transaction.atomic():
         _require_boundary()
         _require_permission(actor, REVERSE_PERMISSION, "reconciliation_forbidden")
-        records = _lock_affected_records([record_id])
-        doc_map = _lock_affected_documents([document_id], records)
+        records = _lock_affected_records(record_ids)
+        doc_map = _lock_affected_documents(all_doc_ids, records)
+        _lock_materialized_invoices(record_ids)
         receipt = _lock_receipt(posted_receipt)
-        allocations, _reversals = _lock_dependent_rows(
-            receipt_id=receipt.pk, doc_ids=[document_id]
+        allocations, reversals = _lock_dependent_rows(
+            receipt_id=receipt.pk, doc_ids=all_doc_ids
         )
         _require_receipt_source(receipt)
         allocation = next(
@@ -1166,9 +1258,24 @@ def confirm_reversal(
             or allocation.document_id != document_id
         ):
             raise _scope_not_found()
+        active_doc_ids = _active_receipt_document_ids(
+            allocations, reversals, receipt.pk
+        )
+        for active_doc_id in active_doc_ids:
+            if active_doc_id not in doc_map:
+                raise _stale_receipt_scope()
+            if doc_map[active_doc_id].billing_record_id not in records:
+                raise _stale_receipt_scope()
+        for check_doc_id in sorted(set(active_doc_ids) | {document_id}):
+            document = doc_map.get(check_doc_id)
+            if document is None:
+                raise _scope_not_found()
+            record = records.get(document.billing_record_id)
+            if record is None:
+                raise _scope_not_found()
+            _require_eligible(document, record, receipt)
         document = doc_map[document_id]
         record = records[document.billing_record_id]
-        _require_eligible(document, record, receipt)
         state = _reversal_state(
             actor=actor,
             operation_id=operation_id,
