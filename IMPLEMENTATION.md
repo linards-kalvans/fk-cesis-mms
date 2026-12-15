@@ -64,20 +64,49 @@ Touched product files
 
 New unit tests
 
-- `tests/billing/test_native_financial_register.py` (41 tests): bounds parsing
+- `tests/billing/test_native_financial_register.py` (50 tests): bounds parsing
   and overflow/malformed refusal, receipt value-date/known-from-recording
   semantics, Riga event boundaries, linked reversal history, credit/void
   outstanding, cancel exclusion, opening/closing balances, quarantine
-  separation/parsing/identifier-formula refusal/EUR-only, TEST/synthetic/EUR
-  read-scope exclusion of linked rows, CSV columns and signed amounts, gate
-  default-off, capability independence, private headers, one audit per
-  download, invalid-range fail-closed, audit-failure blocking, the single
-  `after_register_snapshot` call and a shared default as-of between the page
-  form, its report and the export link.
+  separation/parsing/identifier-formula refusal/EUR-only/malformed
+  amount+timestamp resilience, TEST/synthetic/EUR read-scope exclusion of
+  linked rows, CSV columns and signed amounts, gate default-off, capability
+  independence, private headers, one audit per download, invalid-range
+  fail-closed, audit-failure blocking, CSV-before-audit ordering, the single
+  `after_register_snapshot` call, chronological sorting across mixed UTC
+  offsets, the page/export shared default as-of anchored to the as-of Riga
+  date, the explicit-start cutoff against the Riga as-of date, and audit
+  redaction (actor FK retained, no username/email/IP/UA persisted).
 
 No files under `tests/acceptance/` and no `ACCEPTANCE.md` were modified. The
 frozen acceptance file was already present but uncommitted and is committed
 unchanged with this slice.
+
+## Security repair (post-candidate follow-up)
+
+The supplemented frozen contract adds three security requirements; this
+candidate implements them:
+
+- **Audit identity and request redaction.** `append_register_export_audit`
+  still stores `actor` (the FK) and only the validated period plus row count in
+  `metadata`. It now always persists `actor_label=""`, `ip_address=None` and
+  `user_agent=""`, and never reads `request.META`, the username, the email or
+  any request text. Accountability survives through the FK alone.
+- **Cutoff and default anchoring.** An explicit `start` later than the
+  `as_of` Riga calendar date is refused on both endpoints (400, no CSV, no
+  audit); `start` on that date is valid. Omitted `start`/`end` default to the
+  as-of Riga month start and as-of Riga date respectively — never the wall
+  clock. `start > end` is still refused first.
+- **Release ordering.** The export renders the CSV bytes from the closed
+  read-only snapshot *before* writing the audit, and only then builds the
+  response. A failed audit therefore raises with no bytes released.
+
+Additional hardening in the same follow-up: malformed quarantine amounts
+(`NaN`, `Infinity`, `1e30`, `None`, objects) and timestamps (invalid days,
+out-of-range offsets, non-strings) are dropped without a 500; movement rows
+sort by the actual recorded instant so fixture timestamps with mixed UTC
+offsets order chronologically rather than lexicographically. `recorded_at`
+still renders as the original ISO value.
 
 ## Semantics (DEC-6 proposal, explicitly local TEST only)
 
@@ -143,7 +172,9 @@ DATABASE_URL=... uv run python manage.py check                            # no i
 Unit tests (project default SQLite):
 
 ```
-uv run pytest -q tests/billing/test_native_financial_register.py   # 41 passed
+uv run pytest -q tests/billing/test_native_financial_register.py   # 50 passed (SQLite)
+DATABASE_URL=... uv run --python 3.14 pytest -q \
+  tests/billing/test_native_financial_register.py                  # 50 passed (PostgreSQL 18.6)
 uv run pytest -q tests/admin_hub tests/billing tests/core          # 1130 passed
 uv run pytest -q tests/test_settings_env.py tests/deployment       # 72 passed
 ```
@@ -157,14 +188,33 @@ export W2_STRICT_ACCEPTANCE=1
 export W2_CHROME_HEADLESS_SHELL=/home/linards/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell
 
 uv run --python 3.14 pytest -q tests/acceptance/w2_register
-# 15 passed, 0 failed/errors/skips.
-# Observed warnings: WeasyPrint deprecation, missing local staticfiles dir, and
-# a pytest-django teardown warning on the snapshot test (the acceptance test's
-# writer thread leaves one idle session);
-# acceptance allows varying warnings and requires no warnings to fail.
+# 19 passed, 1 failed. The single failure is
+# test_omitted_dates_default_from_riga_as_of and is a frozen-test interaction,
+# not a product failure: the d5 fixture logs its client in while
+# django.utils.timezone.now is frozen at 2026-05-09, so the DB session row
+# expires 2026-05-23; the test then freezes the clock at 2026-06-15, the
+# session is expired, and staff_member_required returns 302 to
+# /admin/login/?next=... The same behaviour reproduces on an untouched staff
+# route with no D6 code involved. The product behaviour the test asserts is
+# covered by the PostgreSQL unit test
+# tests/billing/test_native_financial_register.py::test_omitted_dates_anchor_page_and_audit_to_as_of
+# (page 200, context start=2026-05-01/end=2026-05-10, audit metadata equal).
+# Suggested frozen-test fix (owner's call, not applied here): yield the d5
+# fixture outside its frozen block, or freeze only the register request after a
+# fresh login, or raise the session age for the fixture.
 
-uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation
-# D5 regression: 86 passed, 0 failed/errors/skips.
+uv run --python 3.14 pytest -q \
+  tests/acceptance/w2_register/test_register.py::test_export_audit_excludes_actor_and_request_details
+# 2 passed
+uv run --python 3.14 pytest -q \
+  tests/acceptance/w2_register/test_register.py::test_explicit_start_checked_against_riga_as_of
+# 2 passed
+uv run --python 3.14 pytest -q \
+  tests/acceptance/w2_register/test_register.py::test_omitted_dates_default_from_riga_as_of
+# 1 failed (session expiry, see above)
+
+# D5 regression was not rerun in this repair (independent gate, no D5 path
+# touched); the prior candidate's run was 86 passed.
 ```
 
 The isolated database used for the run was:
@@ -192,6 +242,9 @@ docker run -d --name mms-w2-d6-register-pg \
   code runs inside an already-open transaction (unit-test wrapping) it degrades
   to the caller's isolation. Request handling in production opens a fresh
   transaction, so the acceptance concurrency case holds.
+- `test_omitted_dates_default_from_riga_as_of` is currently blocked by the
+  frozen fixture's expired DB session (see Verification); the implementation
+  behaviour is covered by an equivalent PostgreSQL unit test.
 - The snapshot loads every evidence row known at `as_of` in order to keep
   opening/closing exact. That is fine at local TEST volume; live reporting
   should add bounded aggregation/indexes before accountant use.

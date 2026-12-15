@@ -331,11 +331,23 @@ def test_quarantine_is_outside_every_ledger_measure(settings):
 def test_quarantine_rows_ignore_malformed_settings_entries(settings):
     settings.NATIVE_INVOICE_TEST_REGISTER_QUARANTINE = {"not": "a list"}
     assert register.quarantine_rows() == []
+    stamp = "2026-05-09T10:00:00Z"
     settings.NATIVE_INVOICE_TEST_REGISTER_QUARANTINE = [
-        {"id": "", "amount": "1.00", "currency": "EUR", "recorded_at": "2026-05-09T10:00:00Z"},
-        {"id": "fixture:negative", "amount": "-1.00", "currency": "EUR", "recorded_at": "2026-05-09T10:00:00Z"},
+        {"id": "", "amount": "1.00", "currency": "EUR", "recorded_at": stamp},
+        {"id": "fixture:negative", "amount": "-1.00", "currency": "EUR", "recorded_at": stamp},
+        {"id": "fixture:nan", "amount": "NaN", "currency": "EUR", "recorded_at": stamp},
+        {"id": "fixture:inf", "amount": "Infinity", "currency": "EUR", "recorded_at": stamp},
+        {"id": "fixture:huge", "amount": "1e30", "currency": "EUR", "recorded_at": stamp},
+        {"id": "fixture:none", "amount": None, "currency": "EUR", "recorded_at": stamp},
+        {"id": "fixture:object", "amount": {"a": 1}, "currency": "EUR", "recorded_at": stamp},
+        {"id": "fixture:bad-day", "amount": "1.00", "currency": "EUR", "recorded_at": "2026-02-30T00:00:00Z"},
+        {"id": "fixture:offset", "amount": "1.00", "currency": "EUR", "recorded_at": "9999-12-31T23:59:59-14:00"},
+        {"id": "fixture:numeric-stamp", "amount": "1.00", "currency": "EUR", "recorded_at": 1234},
+        {"id": "fixture:valid", "amount": "2.50", "currency": "EUR", "recorded_at": stamp},
     ]
-    assert register.quarantine_rows() == []
+    rows = register.quarantine_rows()
+    assert [row.id for row in rows] == ["fixture:valid"]
+    assert rows[0].amount == Decimal("2.50")
 
 
 def test_csv_has_fixed_columns_and_signed_amounts():
@@ -744,3 +756,153 @@ def test_default_page_and_export_link_share_the_same_resolved_as_of(enabled):
     assert query["start"] == [start.group(1)]
     assert query["end"] == [end.group(1)]
     assert query["as_of"] == [as_of.group(1)]
+
+
+# ---------------------------------------------------------------------------
+# D6 security regressions: audit redaction, cutoffs, defaults, ordering
+# ---------------------------------------------------------------------------
+
+
+def test_omitted_dates_use_the_as_of_riga_date_not_the_wall_clock():
+    from unittest.mock import patch
+    from zoneinfo import ZoneInfo
+
+    with patch(
+        "django.utils.timezone.now",
+        return_value=datetime(2026, 6, 15, 12, 0, tzinfo=ZoneInfo("Europe/Riga")),
+    ):
+        late_as_of = register.parse_bounds(as_of="2026-05-09T21:00:00Z")
+        early_as_of = register.parse_bounds(as_of="2026-05-09T20:59:59Z")
+    assert (late_as_of.start, late_as_of.end) == (date(2026, 5, 1), date(2026, 5, 10))
+    assert (early_as_of.start, early_as_of.end) == (date(2026, 5, 1), date(2026, 5, 9))
+
+
+def test_explicit_start_is_checked_against_the_as_of_riga_date():
+    with pytest.raises(register.RegisterRejected) as excinfo:
+        register.parse_bounds("2026-05-10", "2026-05-31", "2026-05-09T20:59:59Z")
+    assert excinfo.value.status == 400
+    # The same start is valid once the as-of instant reaches Riga midnight.
+    valid = register.parse_bounds("2026-05-10", "2026-05-31", "2026-05-09T21:00:00Z")
+    assert valid.start == date(2026, 5, 10)
+
+
+def test_movements_sort_chronologically_across_mixed_utc_offsets():
+    later_clock = receipt(1, "10.00", "2026-05-08", "2026-05-09T10:00:00+03:00")
+    earlier_clock = receipt(2, "20.00", "2026-05-08", "2026-05-09T08:00:00+00:00")
+    result = snapshot(receipts=[later_clock, earlier_clock])
+    # 07:00Z precedes 08:00Z even though the local clock strings sort the other way.
+    assert [row.evidence_id for row in result.movements] == ["1", "2"]
+
+
+@pytest.mark.django_db
+def test_malformed_quarantine_never_breaks_page_or_export(settings):
+    settings.NATIVE_INVOICE_TEST_REGISTER_ENABLED = True
+    settings.NATIVE_INVOICE_TEST_REGISTER_QUARANTINE = [
+        {"id": "fixture:nan", "amount": "NaN", "currency": "EUR", "recorded_at": "2026-05-09T10:00:00Z"},
+        {"id": "fixture:bad-day", "amount": "1.00", "currency": "EUR", "recorded_at": "2026-02-30T00:00:00Z"},
+        {"id": "fixture:offset", "amount": "1.00", "currency": "EUR", "recorded_at": "9999-12-31T23:59:59-14:00"},
+        {"id": "fixture:valid", "amount": "2.50", "currency": "EUR", "recorded_at": "2026-05-09T10:00:00Z"},
+    ]
+    get_user_model().objects.create_superuser("malformed-quarantine", password="synthetic")
+    client = Client()
+    client.force_login(get_user_model().objects.get(username="malformed-quarantine"))
+    page = access(client, "native-register")
+    assert page.status_code == 200
+    assert Decimal(_total_values(page.content.decode())["quarantine"]) == Decimal("2.50")
+    export = access(client, "native-register-export")
+    assert export.status_code == 200
+
+
+@pytest.mark.django_db
+def test_export_refuses_start_after_as_of_without_audit(enabled):
+    _, viewer = make_staff("cutoff-viewer", VIEW)
+    _, exporter = make_staff("cutoff-exporter", EXPORT)
+    params = {"start": "2026-05-10", "end": "2026-05-31", "as_of": "2026-05-09T20:59:59Z"}
+    audits = AuditEvent.objects.filter(action="native_financial_register_exported")
+    assert access(viewer, "native-register", **params).status_code == 400
+    assert access(exporter, "native-register-export", **params).status_code == 400
+    assert audits.count() == 0
+
+    valid = {"start": "2026-05-10", "end": "2026-05-31", "as_of": "2026-05-09T21:00:00Z"}
+    assert access(viewer, "native-register", **valid).status_code == 200
+    assert access(exporter, "native-register-export", **valid).status_code == 200
+    assert audits.count() == 1
+
+
+@pytest.mark.django_db
+def test_omitted_dates_anchor_page_and_audit_to_as_of(enabled):
+    from unittest.mock import patch
+    from zoneinfo import ZoneInfo
+
+    get_user_model().objects.create_superuser("default-as-of", password="synthetic")
+    client = Client()
+    client.force_login(get_user_model().objects.get(username="default-as-of"))
+    with patch(
+        "django.utils.timezone.now",
+        return_value=datetime(2026, 6, 15, 12, 0, tzinfo=ZoneInfo("Europe/Riga")),
+    ):
+        page = client.get(url("native-register"), {"as_of": "2026-05-09T21:00:00Z"})
+        assert page.status_code == 200
+        assert (page.context["start"], page.context["end"]) == ("2026-05-01", "2026-05-10")
+        export = client.get(url("native-register-export"), {"as_of": "2026-05-09T21:00:00Z"})
+        assert export.status_code == 200
+    event = AuditEvent.objects.filter(action="native_financial_register_exported").latest("pk")
+    assert (event.metadata["start"], event.metadata["end"]) == ("2026-05-01", "2026-05-10")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("email_present", [True, False])
+def test_export_audit_keeps_actor_fk_but_no_identity_or_request_text(
+    enabled, email_present
+):
+    username = "unit-audit-username-secret"
+    email = "unit-audit-email-secret@example.invalid"
+    remote_ip = "198.51.100.91"
+    forwarded_ip = "203.0.113.72"
+    user_agent = "unit-audit-user-agent-secret"
+    user, exporter = make_staff(username, EXPORT)
+    user.email = email if email_present else ""
+    user.save(update_fields=["email"])
+
+    response = exporter.get(
+        url("native-register-export"),
+        {
+            "start": "2026-05-01",
+            "end": "2026-05-31",
+            "as_of": "2026-05-31T23:59:59Z",
+        },
+        REMOTE_ADDR=remote_ip,
+        HTTP_X_FORWARDED_FOR=forwarded_ip,
+        HTTP_USER_AGENT=user_agent,
+    )
+    assert response.status_code == 200
+    event = AuditEvent.objects.get(
+        action="native_financial_register_exported", actor_id=user.pk
+    )
+    assert event.actor_id == user.pk
+    assert event.actor_label == ""
+    assert event.ip_address is None
+    assert event.user_agent == ""
+    persisted = repr(AuditEvent.objects.filter(pk=event.pk).values().get())
+    for secret in (username, email, remote_ip, forwarded_ip, user_agent):
+        assert secret not in persisted
+
+
+@pytest.mark.django_db
+def test_csv_bytes_are_rendered_before_the_audit(enabled, monkeypatch):
+    _, exporter = make_staff("order-exporter", EXPORT)
+    order: list[str] = []
+    original_csv = register.csv_bytes
+
+    def spy_csv(snapshot):
+        order.append("csv")
+        return original_csv(snapshot)
+
+    def spy_audit(**kwargs):
+        order.append("audit")
+
+    monkeypatch.setattr(register, "csv_bytes", spy_csv)
+    monkeypatch.setattr(register, "append_register_export_audit", spy_audit)
+    response = access(exporter, "native-register-export")
+    assert response.status_code == 200
+    assert order == ["csv", "audit"]

@@ -49,7 +49,7 @@ import io
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
@@ -127,6 +127,34 @@ def _money(value: Any) -> Decimal:
 def money_text(value: Any) -> str:
     """Signed two-decimal EUR text, always dot separated."""
     return f"{_money(value):.2f}"
+
+
+def _optional_money(value: Any) -> Decimal | None:
+    """Two-decimal money for process-owned fixture input, or None if unusable.
+
+    Never raises: a malformed fixture amount must not turn a report into a 500.
+    """
+    try:
+        amount = value if isinstance(value, Decimal) else Decimal(str(value))
+        if not amount.is_finite() or amount < 0:
+            return None
+        return _money(amount)
+    except (ArithmeticError, TypeError, ValueError):
+        return None
+
+
+def _optional_instant(value: Any) -> datetime | None:
+    """An offset-aware instant for process-owned fixture input, or None."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = dateparse.parse_datetime(value.strip())
+        if parsed is None or parsed.tzinfo is None or parsed.utcoffset() is None:
+            return None
+        parsed.astimezone(RIGA)
+    except (ArithmeticError, OSError, TypeError, ValueError):
+        return None
+    return cast(datetime, parsed)
 
 
 def _iso(value: datetime) -> str:
@@ -223,18 +251,27 @@ def _parse_instant(raw: Any) -> datetime:
 
 
 def parse_bounds(start: Any = None, end: Any = None, as_of: Any = None) -> Bounds:
-    """Parse and validate the inclusive period and exact as-of instant."""
+    """Parse and validate the inclusive period and exact as-of instant.
+
+    Omitted bounds are anchored to the *as-of* Riga date, never the wall clock:
+    a report rendered for a historical as-of must default to that as-of's month
+    and date even when the request is made later.
+    """
     start_date = _parse_date(start, "invalid_start") if start else None
     end_date = _parse_date(end, "invalid_end") if end else None
     instant = _parse_instant(as_of) if as_of else timezone.now()
+    as_of_date = _riga_date(instant)
 
-    today = _riga_date(timezone.now())
     if start_date is None:
-        start_date = today.replace(day=1)
+        start_date = as_of_date.replace(day=1)
     if end_date is None:
-        end_date = today
+        end_date = as_of_date
     if start_date > end_date:
         raise RegisterRejected("invalid_range")
+    if start_date > as_of_date:
+        # An explicit start after the as-of Riga date could never produce a
+        # coherent snapshot; refuse it before any report bytes or audit exist.
+        raise RegisterRejected("start_after_as_of")
     return Bounds(start=start_date, end=end_date, as_of=instant)
 
 
@@ -271,11 +308,8 @@ def quarantine_rows() -> list[QuarantineRow]:
             continue
         if not _QUARANTINE_ID_PATTERN.match(identifier):
             continue
-        try:
-            amount = Decimal(str(item.get("amount")))
-        except (InvalidOperation, TypeError, ValueError):
-            continue
-        if not amount.is_finite() or amount < 0:
+        amount = _optional_money(item.get("amount"))
+        if amount is None:
             continue
         currency = item.get("currency")
         if not isinstance(currency, str) or currency.strip().upper() != CURRENCY:
@@ -283,13 +317,13 @@ def quarantine_rows() -> list[QuarantineRow]:
         raw_recorded = item.get("recorded_at")
         if not isinstance(raw_recorded, str):
             continue
-        recorded_at = dateparse.parse_datetime(raw_recorded.strip())
-        if recorded_at is None or recorded_at.tzinfo is None:
+        recorded_at = _optional_instant(raw_recorded)
+        if recorded_at is None:
             continue
         rows.append(
             QuarantineRow(
                 id=identifier,
-                amount=_money(amount),
+                amount=amount,
                 currency=CURRENCY,
                 recorded_at=recorded_at,
             )
@@ -357,6 +391,11 @@ class Movement:
     recorded_at: str
     currency: str
     amount: Decimal
+
+    @property
+    def recorded_instant(self) -> datetime:
+        """The actual instant, so mixed UTC offsets still sort chronologically."""
+        return datetime.fromisoformat(self.recorded_at)
 
     def csv_row(self) -> list[str]:
         return [
@@ -573,13 +612,17 @@ def compute_snapshot(
     movements.sort(
         key=lambda row: (
             row.effective_date,
-            row.recorded_at,
+            row.recorded_instant,
             TYPE_ORDER.get(row.type, 99),
             row.evidence_id,
         )
     )
     quarantine_movements.sort(
-        key=lambda row: (row.effective_date, row.recorded_at, row.evidence_id)
+        key=lambda row: (
+            row.effective_date,
+            row.recorded_instant,
+            row.evidence_id,
+        )
     )
     return RegisterSnapshot(
         bounds=bounds,
@@ -885,35 +928,31 @@ def append_register_export_audit(
 
     Deliberately not routed through the fail-safe ``record_audit_event``
     helper: D6 requires that a failed audit write prevents the download, so
-    the caller lets any exception here abort the response. Only the period and
-    the row count are stored — never amounts, names, references or identifiers.
+    the caller lets any exception here abort the response.
+
+    The audit keeps the actor foreign key for accountability but persists no
+    identifying or request-derived text at all: no email, username,
+    ``actor_label``, IP address, User-Agent or arbitrary request text. Only the
+    validated period and the row count are stored. ``request`` remains in the
+    signature as the frozen seam's calling contract; it is intentionally never
+    read.
     """
-    actor_label = ""
-    if actor is not None:
-        actor_label = getattr(actor, "email", "") or getattr(
-            actor, "get_username", lambda: ""
-        )()
-    ip_address = None
-    user_agent = ""
-    if request is not None:
-        forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
-        ip_address = (forwarded.split(",")[0].strip() if forwarded else None) or (
-            request.META.get("REMOTE_ADDR") or None
-        )
-        user_agent = str(request.META.get("HTTP_USER_AGENT", ""))[:400]
-    return cast(AuditEvent, AuditEvent.objects.create(
-        action=EXPORTED_ACTION,
-        actor=actor if getattr(actor, "pk", None) else None,
-        actor_label=str(actor_label)[:255],
-        target_type=TARGET_TYPE,
-        target_id=f"{bounds.start.isoformat()}/{bounds.end.isoformat()}",
-        target_repr="native financial register export",
-        metadata={
-            "start": bounds.start.isoformat(),
-            "end": bounds.end.isoformat(),
-            "as_of": bounds.as_of.isoformat(),
-            "rows": int(movement_count),
-        },
-        ip_address=ip_address,
-        user_agent=user_agent,
-    ))
+    return cast(
+        AuditEvent,
+        AuditEvent.objects.create(
+            action=EXPORTED_ACTION,
+            actor=actor if getattr(actor, "pk", None) else None,
+            actor_label="",
+            target_type=TARGET_TYPE,
+            target_id=f"{bounds.start.isoformat()}/{bounds.end.isoformat()}",
+            target_repr="native financial register export",
+            metadata={
+                "start": bounds.start.isoformat(),
+                "end": bounds.end.isoformat(),
+                "as_of": bounds.as_of.isoformat(),
+                "rows": int(movement_count),
+            },
+            ip_address=None,
+            user_agent="",
+        ),
+    )

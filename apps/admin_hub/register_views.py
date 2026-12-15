@@ -96,9 +96,9 @@ def native_register(request: HttpRequest) -> HttpResponse:
 def native_register_export(request: HttpRequest) -> HttpResponse:
     """Private CSV attachment with exactly one durable redacted audit row.
 
-    The audit write happens after the read-only snapshot closes and before any
-    response bytes exist, so an audit failure raises and never releases a
-    download.
+    The CSV bytes are rendered from the closed read-only snapshot first, then
+    the audit is written, and only a successful audit produces a response. An
+    audit failure therefore raises before anything is released.
     """
     if not register.register_enabled() or not register.user_can_export(
         request.user
@@ -110,16 +110,14 @@ def native_register_export(request: HttpRequest) -> HttpResponse:
         return _rejected(exc)
 
     snapshot = register.build_snapshot(bounds)
+    payload = register.csv_bytes(snapshot)
     register.append_register_export_audit(
         actor=request.user,
         request=request,
         bounds=bounds,
         movement_count=len(snapshot.movements),
     )
-    response = HttpResponse(
-        register.csv_bytes(snapshot),
-        content_type="text/csv; charset=utf-8",
-    )
+    response = HttpResponse(payload, content_type="text/csv; charset=utf-8")
     response["Content-Disposition"] = (
         f'attachment; filename="{register.export_filename(bounds)}"'
     )
