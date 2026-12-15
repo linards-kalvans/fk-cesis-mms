@@ -617,3 +617,68 @@ def test_reversed_hidden_allocation_keeps_useful_detail(configured, scenario):
     assert hidden.number_display not in content
     assert f'data-d5-document="{hidden.pk}"' not in content
     assert native_reconciliation.receipt_remaining(receipt) == Decimal("120.00")
+
+
+def test_post_scope_missing_and_hidden_targets_share_generic_404(
+    configured, scenario
+):
+    _records, documents, staff = scenario
+    allowed, hidden = documents
+    url = reverse("admin_hub:native-reconciliation")
+    receipt = native_reconciliation.record_receipt(
+        actor=staff,
+        source=SOURCE,
+        reference=REFERENCE,
+        amount="120.00",
+        currency="EUR",
+        value_date="2026-05-08",
+    )
+    NativeInvoiceDocument.objects.filter(pk=hidden.pk).update(
+        series="LIVE-POST-HIDDEN-SENTINEL"
+    )
+    admin = Client()
+    admin.force_login(staff)
+    missing = 1_000_000_000
+    before_allocations = NativePaymentAllocation.objects.count()
+    before_audits = AuditEvent.objects.count()
+    requests = {
+        "missing receipt": {
+            "intent": "preview_allocate",
+            "receipt": str(missing),
+            "document": [str(allowed.pk)],
+            "amount": ["10.00"],
+        },
+        "missing document": {
+            "intent": "preview_allocate",
+            "receipt": str(receipt.pk),
+            "document": [str(missing)],
+            "amount": ["10.00"],
+        },
+        "hidden document": {
+            "intent": "preview_allocate",
+            "receipt": str(receipt.pk),
+            "document": [str(hidden.pk)],
+            "amount": ["10.00"],
+        },
+        "missing allocation": {
+            "intent": "preview_reverse",
+            "receipt": str(receipt.pk),
+            "allocation": str(missing),
+            "reason": REASON,
+        },
+    }
+    responses = {
+        label: admin.post(url, data) for label, data in requests.items()
+    }
+    assert {response.status_code for response in responses.values()} == {404}
+    bodies = {response.content for response in responses.values()}
+    assert len(bodies) == 1
+    assert bodies == {reconciliation_scope_body()}
+    assert NativePaymentAllocation.objects.count() == before_allocations
+    assert AuditEvent.objects.count() == before_audits
+
+
+def reconciliation_scope_body() -> bytes:
+    from apps.billing import native_reconciliation as service
+
+    return service.GENERIC_NOT_FOUND_CODE.encode()

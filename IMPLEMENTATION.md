@@ -262,3 +262,60 @@ uv run --python 3.14 ruff check .
 uv run --python 3.14 python manage.py makemigrations --check --dry-run
 # No changes detected
 ```
+
+## Criterion 12 POST scope gate
+
+Addressed the supplemental POST-scope finding without changing frozen inputs,
+ledger accounting or in-scope business refusals:
+
+- **One generic refusal:** `apps.billing.native_reconciliation` now exposes
+  `GENERIC_NOT_FOUND_CODE = "not_found"`, and POST scope failures return the
+  same no-store `404` body `not_found`.
+- **View-level scope precheck:** `apps/admin_hub/reconciliation_views.py`
+  resolves the posted receipt, every allocation target document and the
+  reversal allocation before calling the service. Missing receipts, documents
+  or allocations, removed-source receipts, missing/different-series/non-TEST/
+  provider-marked/ambiguous documents and foreign allocations all return the
+  identical generic response. The precheck runs only after active-staff read
+  access, the open gate and the intent's distinct write permission, so
+  permission/gate/CSRF behavior is preserved.
+- **Split ordering:** all selected document targets are scoped before amount
+  validation, so a hidden line in a split produces the generic 404 instead of an
+  in-scope amount-limit error.
+- **Service preview/confirm scope:** allocation and reversal previews now map
+  missing/hidden receipts, documents and allocations to the same generic
+  refusal before token/payload/prior-reversal or amount errors. Confirmations
+  revalidate every target under the existing shared locks before state checks,
+  ledger insertions or audit writes; out-of-scope changes produce no evidence
+  and no audit.
+- **Preserved behavior:** in-scope overage returns `409 insufficient_outstanding`,
+  repeated in-scope reversal returns `409 allocation_already_reversed`,
+  successful allocation/reversal, distinct permissions, CSRF, actor binding,
+  idempotency, ledger balances and D4 boundaries are unchanged.
+- Added a focused unit regression asserting byte-identical generic 404s and no
+  ledger/audit effects across missing receipt/document/allocation cases.
+
+### Exact verification for Criterion 12
+
+Unique disposable PostgreSQL 18.6 instance (`DATABASE_URL` on
+`127.0.0.1:32796`) and real headless Chromium:
+
+```bash
+uv run --python 3.14 pytest -q tests/billing/test_native_reconciliation.py tests/billing/test_native_corrections.py
+# 35 passed
+
+uv run --python 3.14 pytest --collect-only -q tests/acceptance/w2_reconciliation
+# 79 tests collected
+
+uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_post_scope.py
+# 14 passed
+
+uv run --python 3.14 pytest -q tests/acceptance
+# 206 passed, 0 skipped
+
+uv run --python 3.14 ruff check .
+# All checks passed!
+
+uv run --python 3.14 python manage.py makemigrations --check --dry-run
+# No changes detected
+```

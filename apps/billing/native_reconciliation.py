@@ -50,6 +50,8 @@ RECORD_PERMISSION = "billing.record_native_payment_receipt"
 ALLOCATE_PERMISSION = "billing.allocate_native_payment_receipt"
 REVERSE_PERMISSION = "billing.reverse_native_payment_allocation"
 
+GENERIC_NOT_FOUND_CODE = "not_found"
+
 ALLOCATION_PREVIEW_SALT = "billing.native-reconciliation.allocation-preview"
 REVERSAL_PREVIEW_SALT = "billing.native-reconciliation.reversal-preview"
 PREVIEW_MAX_AGE_SECONDS = 24 * 60 * 60
@@ -371,14 +373,17 @@ def _eligibility_error(
     return ""
 
 
+def _scope_not_found() -> ReconciliationRejected:
+    return ReconciliationRejected(GENERIC_NOT_FOUND_CODE, 404)
+
+
 def _require_eligible(
     document: NativeInvoiceDocument,
     record: BillingRecord,
     receipt: NativePaymentReceipt,
 ) -> None:
-    error = _eligibility_error(document, record, receipt)
-    if error:
-        raise ReconciliationRejected(error, 409)
+    if _eligibility_error(document, record, receipt):
+        raise _scope_not_found()
 
 
 def document_eligible_for_receipt(
@@ -657,9 +662,35 @@ def _parse_selection(
     return sorted(pairs.items(), key=lambda pair: pair[0])
 
 
+def _receipt_in_current_scope(receipt_id: Any) -> NativePaymentReceipt:
+    receipt_pk = _parse_pk(receipt_id, code="receipt_invalid")
+    receipt = NativePaymentReceipt.objects.filter(
+        pk=receipt_pk, source__in=sorted(configured_sources())
+    ).first()
+    if receipt is None:
+        raise _scope_not_found()
+    return cast(NativePaymentReceipt, receipt)
+
+
 def _require_receipt_source(receipt: NativePaymentReceipt) -> None:
     if receipt.source not in configured_sources():
-        raise ReconciliationRejected("source_not_configured", 403)
+        raise _scope_not_found()
+
+
+def _scope_documents(
+    document_ids: list[int], receipt: NativePaymentReceipt
+) -> dict[int, NativeInvoiceDocument]:
+    unique_ids = sorted(set(document_ids))
+    documents = list(
+        NativeInvoiceDocument.objects.select_related("billing_record")
+        .filter(pk__in=unique_ids)
+        .order_by("pk")
+    )
+    if len(documents) != len(unique_ids):
+        raise _scope_not_found()
+    for document in documents:
+        _require_eligible(document, document.billing_record, receipt)
+    return {document.pk: document for document in documents}
 
 
 # ---------------------------------------------------------------------------
@@ -760,21 +791,13 @@ def preview_allocation(
 ) -> AllocationPreview:
     _require_boundary()
     _require_permission(actor, ALLOCATE_PERMISSION, "reconciliation_forbidden")
-    rid = _parse_pk(receipt_id, code="receipt_invalid")
+    receipt = _receipt_in_current_scope(receipt_id)
+    raw_document_ids = [
+        _parse_pk(raw, code="selection_invalid") for raw in list(documents or [])
+    ]
+    doc_map = _scope_documents(raw_document_ids, receipt)
     selections = _parse_selection(documents, amounts)
-    receipt = NativePaymentReceipt.objects.filter(pk=rid).first()
-    if receipt is None:
-        raise ReconciliationRejected("receipt_missing", 404)
-    _require_receipt_source(receipt)
-    doc_ids = [document_id for document_id, _amount in selections]
-    docs = list(
-        NativeInvoiceDocument.objects.select_related("billing_record")
-        .filter(pk__in=doc_ids)
-        .order_by("pk")
-    )
-    if len(docs) != len(doc_ids):
-        raise ReconciliationRejected("document_missing", 404)
-    doc_map = {document.pk: document for document in docs}
+    docs = [doc_map[document_id] for document_id, _amount in selections]
     records = {
         document.billing_record_id: document.billing_record for document in docs
     }
@@ -845,7 +868,7 @@ def _lock_affected_records(record_ids: list[int]) -> dict[int, BillingRecord]:
         .order_by("pk")
     )
     if len(rows) != len(record_ids):
-        raise ReconciliationRejected("record_missing", 409)
+        raise _scope_not_found()
     return {row.pk: row for row in rows}
 
 
@@ -858,11 +881,11 @@ def _lock_affected_documents(
         .order_by("pk")
     )
     if len(rows) != len(doc_ids):
-        raise ReconciliationRejected("document_missing", 409)
+        raise _scope_not_found()
     result: dict[int, NativeInvoiceDocument] = {}
     for document in rows:
         if document.billing_record_id not in records:
-            raise ReconciliationRejected("stale_preview", 409)
+            raise _scope_not_found()
         # Keep the locked parent instance as the cached relation target; this
         # does not save or mutate the immutable document.
         document.billing_record = records[document.billing_record_id]
@@ -877,7 +900,7 @@ def _lock_receipt(receipt_id: int) -> NativePaymentReceipt:
         .first()
     )
     if receipt is None:
-        raise ReconciliationRejected("receipt_missing", 404)
+        raise _scope_not_found()
     return cast(NativePaymentReceipt, receipt)
 
 
@@ -938,6 +961,7 @@ def confirm_allocation(
     if not isinstance(state_hash, str) or not state_hash:
         raise ReconciliationRejected("preview_token", 400)
 
+    _receipt_in_current_scope(posted_receipt)
     doc_ids = [document_id for document_id, _amount in posted_selection]
     pointers = list(
         NativeInvoiceDocument.objects.filter(pk__in=doc_ids)
@@ -945,7 +969,7 @@ def confirm_allocation(
         .order_by("pk")
     )
     if len(pointers) != len(doc_ids):
-        raise ReconciliationRejected("document_missing", 409)
+        raise _scope_not_found()
     record_ids = sorted({record_id for _pk, record_id in pointers})
 
     with transaction.atomic():
@@ -956,6 +980,11 @@ def confirm_allocation(
         receipt = _lock_receipt(posted_receipt)
         _lock_dependent_rows(receipt_id=receipt.pk, doc_ids=doc_ids)
         _require_receipt_source(receipt)
+        for document_id, _amount in posted_selection:
+            document = doc_map[document_id]
+            _require_eligible(
+                document, records[document.billing_record_id], receipt
+            )
         state = _allocation_state(
             actor=actor,
             operation_id=operation_id,
@@ -970,8 +999,6 @@ def confirm_allocation(
         total = Decimal("0.00")
         for document_id, amount in posted_selection:
             document = doc_map[document_id]
-            record = records[document.billing_record_id]
-            _require_eligible(document, record, receipt)
             outstanding_value = _safe_outstanding(document)
             if outstanding_value <= Decimal("0.00") or amount > outstanding_value:
                 raise ReconciliationRejected("insufficient_outstanding", 409)
@@ -1022,25 +1049,22 @@ def preview_reversal(
     _require_permission(actor, REVERSE_PERMISSION, "reconciliation_forbidden")
     rid = _parse_pk(receipt_id, code="receipt_invalid")
     aid = _parse_pk(allocation_id, code="allocation_invalid")
-    reason_text = _normalize_reason(reason)
-    receipt = NativePaymentReceipt.objects.filter(pk=rid).first()
-    if receipt is None:
-        raise ReconciliationRejected("receipt_missing", 404)
-    _require_receipt_source(receipt)
+    receipt = _receipt_in_current_scope(rid)
     allocation = (
         NativePaymentAllocation.objects.select_related("document__billing_record")
         .filter(pk=aid)
         .first()
     )
     if allocation is None:
-        raise ReconciliationRejected("allocation_missing", 404)
+        raise _scope_not_found()
     if allocation.receipt_id != receipt.pk:
-        raise ReconciliationRejected("scope_mismatch", 409)
-    if NativePaymentAllocationReversal.objects.filter(allocation_id=allocation.pk).exists():
-        raise ReconciliationRejected("allocation_already_reversed", 409)
+        raise _scope_not_found()
     document = allocation.document
     record = document.billing_record
     _require_eligible(document, record, receipt)
+    reason_text = _normalize_reason(reason)
+    if NativePaymentAllocationReversal.objects.filter(allocation_id=allocation.pk).exists():
+        raise ReconciliationRejected("allocation_already_reversed", 409)
     operation_id = _operation_id()
     state = _reversal_state(
         actor=actor,
@@ -1100,6 +1124,7 @@ def confirm_reversal(
         or payload.get("allocation") != posted_allocation
     ):
         raise ReconciliationRejected("preview_scope_mismatch", 409)
+    _receipt_in_current_scope(posted_receipt)
     reason_text = _normalize_reason(reason)
     token_reason = payload.get("reason")
     if not isinstance(token_reason, str) or token_reason != reason_text:
@@ -1116,10 +1141,10 @@ def confirm_reversal(
         .first()
     )
     if pointer is None:
-        raise ReconciliationRejected("allocation_missing", 404)
+        raise _scope_not_found()
     _pk, pointer_receipt_id, document_id, record_id = pointer
     if pointer_receipt_id != posted_receipt:
-        raise ReconciliationRejected("scope_mismatch", 409)
+        raise _scope_not_found()
 
     with transaction.atomic():
         _require_boundary()
@@ -1135,14 +1160,15 @@ def confirm_reversal(
             (row for row in allocations if row.pk == posted_allocation), None
         )
         if allocation is None:
-            raise ReconciliationRejected("allocation_missing", 409)
+            raise _scope_not_found()
         if (
             allocation.receipt_id != receipt.pk
             or allocation.document_id != document_id
         ):
-            raise ReconciliationRejected("scope_mismatch", 409)
+            raise _scope_not_found()
         document = doc_map[document_id]
         record = records[document.billing_record_id]
+        _require_eligible(document, record, receipt)
         state = _reversal_state(
             actor=actor,
             operation_id=operation_id,
@@ -1154,7 +1180,6 @@ def confirm_reversal(
         )
         if _fingerprint(state) != state_hash:
             raise ReconciliationRejected("stale_preview", 409)
-        _require_eligible(document, record, receipt)
         if NativePaymentAllocationReversal.objects.filter(
             allocation_id=allocation.pk
         ).exists():

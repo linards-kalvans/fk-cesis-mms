@@ -99,28 +99,106 @@ def _receipt_has_hidden_active_allocation(receipt: NativePaymentReceipt) -> bool
     return False
 
 
-def _posted_receipt_scope_refused(raw_receipt: Any) -> HttpResponse | None:
-    """Controlled refusal for POST preview/confirm paths when scope is hidden."""
+def _scope_not_found_response() -> HttpResponse:
+    return _no_store(
+        HttpResponse(
+            reconciliation.GENERIC_NOT_FOUND_CODE,
+            status=404,
+            content_type="text/plain",
+        )
+    )
+
+
+_ALLOCATION_INTENTS = {"preview_allocate", "confirm_allocate"}
+_REVERSAL_INTENTS = {"preview_reverse", "confirm_reverse"}
+
+
+def _post_scope_refused(request, intent: str) -> HttpResponse | None:
+    """One generic refusal for missing/hidden POST targets.
+
+    Permission and the open gate keep their existing detailed responses: this
+    helper only runs after both when the actor may perform the intent. It
+    resolves the receipt, every allocation document target and the reversal
+    allocation before the service reaches any amount, token, prior-reversal or
+    other record-specific error.
+    """
     if not reconciliation.reconciliation_boundary_open():
         return None
+    if intent in _ALLOCATION_INTENTS:
+        if not reconciliation.user_can_allocate(request.user):
+            return None
+    elif intent in _REVERSAL_INTENTS:
+        if not reconciliation.user_can_reverse(request.user):
+            return None
+    else:
+        return None
+
     try:
         receipt_pk = reconciliation.parse_primary_key(
-            raw_receipt, code="receipt_invalid"
+            request.POST.get("receipt", ""), code="receipt_invalid"
         )
-    except reconciliation.ReconciliationRejected as exc:
-        return _no_store(
-            HttpResponse(exc.code, status=exc.status, content_type="text/plain")
-        )
+    except reconciliation.ReconciliationRejected:
+        # Malformed ids keep their controlled detailed 400 from the service.
+        return None
     sources = reconciliation.configured_sources()
     receipt = NativePaymentReceipt.objects.filter(
         pk=receipt_pk, source__in=sorted(sources)
     ).first()
-    if receipt is not None and _receipt_has_hidden_active_allocation(receipt):
-        return _no_store(
-            HttpResponse(
-                "receipt_scope_conflict", status=404, content_type="text/plain"
+    if receipt is None:
+        return _scope_not_found_response()
+
+    if intent in _ALLOCATION_INTENTS:
+        raw_documents = request.POST.getlist("document")
+        document_ids: list[int] = []
+        for raw_document in raw_documents:
+            try:
+                document_ids.append(
+                    reconciliation.parse_primary_key(
+                        raw_document, code="selection_invalid"
+                    )
+                )
+            except reconciliation.ReconciliationRejected:
+                return None
+        if document_ids:
+            unique_ids = sorted(set(document_ids))
+            documents = list(
+                NativeInvoiceDocument.objects.select_related("billing_record")
+                .filter(pk__in=unique_ids)
+                .order_by("pk")
             )
+            if len(documents) != len(unique_ids):
+                return _scope_not_found_response()
+            for document in documents:
+                record: BillingRecord = document.billing_record
+                if not reconciliation.document_eligible_for_receipt(
+                    document, record, receipt
+                ):
+                    return _scope_not_found_response()
+    else:
+        try:
+            allocation_pk = reconciliation.parse_primary_key(
+                request.POST.get("allocation", ""), code="allocation_invalid"
+            )
+        except reconciliation.ReconciliationRejected:
+            return None
+        allocation = (
+            NativePaymentAllocation.objects.select_related(
+                "document__billing_record"
+            )
+            .filter(pk=allocation_pk)
+            .first()
         )
+        if allocation is None or allocation.receipt_id != receipt.pk:
+            return _scope_not_found_response()
+        document = allocation.document
+        record = document.billing_record
+        if not reconciliation.document_eligible_for_receipt(
+            document, record, receipt
+        ):
+            return _scope_not_found_response()
+
+    if _receipt_has_hidden_active_allocation(receipt):
+        return _scope_not_found_response()
     return None
 
 
@@ -274,13 +352,7 @@ def native_reconciliation(request) -> HttpResponse:
             if receipt is None:
                 return _no_store(HttpResponse(status=404))
             if _receipt_has_hidden_active_allocation(receipt):
-                return _no_store(
-                    HttpResponse(
-                        "receipt_scope_conflict",
-                        status=404,
-                        content_type="text/plain",
-                    )
-                )
+                return _scope_not_found_response()
         context = _receipt_context(request, receipt=receipt)
         return _no_store(
             render(request, "admin_hub/native_reconciliation.html", context)
@@ -293,7 +365,7 @@ def native_reconciliation(request) -> HttpResponse:
         "preview_reverse",
         "confirm_reverse",
     }:
-        refused = _posted_receipt_scope_refused(request.POST.get("receipt", ""))
+        refused = _post_scope_refused(request, intent)
         if refused is not None:
             return refused
     try:
@@ -317,13 +389,7 @@ def native_reconciliation(request) -> HttpResponse:
                 request=request,
             )
             if _receipt_has_hidden_active_allocation(preview.receipt):
-                return _no_store(
-                    HttpResponse(
-                        "receipt_scope_conflict",
-                        status=404,
-                        content_type="text/plain",
-                    )
-                )
+                return _scope_not_found_response()
             context = _receipt_context(
                 request, receipt=preview.receipt, preview_allocate=preview
             )
@@ -367,13 +433,7 @@ def native_reconciliation(request) -> HttpResponse:
                 request=request,
             )
             if _receipt_has_hidden_active_allocation(reverse_preview.receipt):
-                return _no_store(
-                    HttpResponse(
-                        "receipt_scope_conflict",
-                        status=404,
-                        content_type="text/plain",
-                    )
-                )
+                return _scope_not_found_response()
             context = _receipt_context(
                 request,
                 receipt=reverse_preview.receipt,
