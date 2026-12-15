@@ -1,139 +1,131 @@
-# W2 D5 manual TEST reconciliation — final acceptance verdict
+# W2 D6 independent final acceptance verdict
 
-Candidate: `aab45a3bc3b4b6b69f8478a639cec1e715a44cc1` (HEAD verified before the run). Frozen acceptance inputs had no changes relative to HEAD.
+Candidate: `7e8cf09b6dc639cde80b6632b85907f311749c06` (verified HEAD). This D6 verdict supersedes the D5 root verdict preserved at `ae668e0:VERDICT.md`; `TEST-REPORT.md` is unchanged from `ae668e0`. The existing `D6-TEST-REPORT.md` records an earlier agent’s shell denial, not this run.
 
-Commands were run independently from this worktree using Python 3.14 via `uv`, a new disposable PostgreSQL 18.6 container with a synthetic role and database, and real Chromium `Google Chrome for Testing 158.0.8127.18`. The environment exported `DATABASE_URL=postgresql://d5_final_fixture:d5_final_fixture@127.0.0.1:32786/d5_final_fixture`, `W2_STRICT_ACCEPTANCE=1`, and `W2_CHROME_HEADLESS_SHELL=/home/linards/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell`. No deployed database, provider credentials or browser shims were used. The disposable container is removed after verification.
+Executed from the repository root using the supplied disposable loopback PostgreSQL 18.6 environment file, `W2_STRICT_ACCEPTANCE=1`, and `W2_CHROME_HEADLESS_SHELL=/home/linards/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell`. Criterion 1 independently passed the PostgreSQL environment check. Each command below exited 0; none had failures, errors or skips. Deselections in the targeted `-k` checks are expected. Exact captured output, including warning details, is in `/tmp/d6-accept-output.txt`. Warnings include the missing local `staticfiles/` directory and WeasyPrint HarfBuzz-Subset deprecation.
 
-The separately maintained `TEST-REPORT.md` recorded independent 213-pass acceptance and static checks at the time of this verdict; its full repository run was still being appended and is not asserted here. The lead must check that completed report before integration. Security re-review PASS was reported in harness `logs/security-followup-20261215-140844.log`; this verdict does not independently rerun that review.
+## 1. PostgreSQL 18 environment — PASS
 
-## 1. Environment — PASS
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env --python 3.14 pytest -q tests/acceptance/w2_register/test_register.py::test_environment`
 
-```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_entry.py::test_postgresql_18_required
-1 passed in 3.79s
-EXIT: 0
-```
+`EXIT 0`; `1 passed, 1 warning in 4.69s`.
 
-## 2. Authenticated Hub journey — PASS
+## 2. FIN-10 independent reconciliation and read-only evidence — PASS
 
-```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_browser.py
-1 passed, 3 warnings in 10.58s
-EXIT: 0
-```
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env --python 3.14 pytest -q tests/acceptance/w2_register/test_register.py::test_baseline_reconciles_export_and_read_only`
 
-## 3. Receipt identity and validation — PASS
+`EXIT 0`; `1 passed, 2 warnings in 3.18s`.
 
-```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_entry.py -k 'receipt_identity or invalid_receipt'
-12 passed, 10 deselected, 13 warnings in 28.61s
-EXIT: 0
-```
+## 3. Historical linked reversal — PASS
 
-## 4. Staff access and write boundaries — PASS
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env --python 3.14 pytest -q tests/acceptance/w2_register/test_register.py::test_historical_reversal_and_period`
 
-```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_entry.py -k 'default_off or distinct_permissions or missing_csrf or boundary_rechecked'
-9 passed, 13 deselected, 9 warnings in 24.66s
-EXIT: 0
-```
+`EXIT 0`; `1 passed, 2 warnings in 3.33s`.
 
-```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_ledger.py -k revoking
-2 passed, 20 deselected, 3 warnings in 8.72s
-EXIT: 0
-```
+## 4. Credit and void preserve original evidence — PASS
 
-## 5. Financial limits, scope and atomicity — PASS
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env --python 3.14 pytest -q tests/acceptance/w2_register/test_register.py -k 'credit_affects or void_is_linked'`
 
-```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_ledger.py -k 'multiple_receipts or split_preview or scope_rechecked'
-13 passed, 9 deselected, 14 warnings in 32.81s
-EXIT: 0
-```
+`EXIT 0`; `2 passed, 18 deselected, 3 warnings in 5.31s`.
 
-## 6. Signed confirmation and reversal — PASS
+## 5. Riga boundaries and exact as-of — PASS
 
-```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_ledger.py -k 'signed_replay or stale_actor'
-2 passed, 20 deselected, 3 warnings in 9.43s
-EXIT: 0
-```
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env --python 3.14 pytest -q tests/acceptance/w2_register/test_register.py -k 'late_receipt or riga_event'`
 
-## 7. Private audit and rollback — PASS
+`EXIT 0`; `2 passed, 18 deselected, 3 warnings in 5.11s`.
 
-```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_ledger.py -k 'audit_failure or redacted_audit'
-4 passed, 18 deselected, 5 warnings in 14.06s
-EXIT: 0
-```
+## 6. Synthetic quarantine separation — PASS
 
-## 8. D4, provider and parent semantics — PASS
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env --python 3.14 pytest -q tests/acceptance/w2_register/test_register.py::test_quarantine_is_separate_synthetic_evidence`
 
-```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_ledger.py -k 'd4_hook or effective_credit'
-2 passed, 20 deselected, 3 warnings in 10.00s
-EXIT: 0
-```
+`EXIT 0`; `1 passed, 2 warnings in 3.10s`.
 
-## 9. Shared PostgreSQL concurrency — PASS
+## 7. Authorization and private export — PASS
 
-```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_races.py
-5 passed, 6 warnings in 16.23s
-EXIT: 0
-```
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env --python 3.14 pytest -q tests/acceptance/w2_register/test_register.py::test_authorization_and_private_download`
 
-## 10. Regression and repository gates — PASS
+`EXIT 0`; `1 passed, 2 warnings in 3.11s`.
 
-```text
-$ uv run --python 3.14 pytest --collect-only -q tests/acceptance/w2_reconciliation
-86 tests collected in 0.54s
-EXIT: 0
-```
+## 8. Feature gate and report cache — PASS
 
-```text
-$ uv run --python 3.14 pytest -q tests/acceptance
-213 passed, 183 warnings in 355.00s (0:05:55)
-EXIT: 0
-```
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env --python 3.14 pytest -q tests/acceptance/w2_register/test_register.py::test_feature_gate_and_report_cache`
 
-```text
-$ uv run ruff check .
-All checks passed!
-EXIT: 0
-```
+`EXIT 0`; `1 passed, 2 warnings in 2.92s`.
 
-```text
-$ uv run --python 3.14 python manage.py makemigrations --check --dry-run
-No changes detected
-EXIT: 0
-```
+## 9. Audit failure prevents export — PASS
 
-## 11. Read authorization and TEST visibility — PASS
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env --python 3.14 pytest -q tests/acceptance/w2_register/test_register.py::test_audit_failure_never_releases_export`
 
-```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_read_scope.py
-15 passed, 16 warnings in 41.35s
-EXIT: 0
-```
+`EXIT 0`; `1 passed, 2 warnings in 3.04s`.
 
-## 12. Supplemental POST scope gate — PASS
+## 10. Opening and closing reconciliation — PASS
 
-```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_post_scope.py
-14 passed, 15 warnings in 41.15s
-EXIT: 0
-```
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env --python 3.14 pytest -q tests/acceptance/w2_register/test_register.py::test_opening_and_closing_reconcile_from_export`
 
-## 13. Receipt scope under confirmation locks — PASS
+`EXIT 0`; `1 passed, 2 warnings in 3.32s`.
 
-```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_locked_scope.py
-7 passed, 7 warnings in 21.84s
-EXIT: 0
-```
+## 11. Consistent concurrent snapshot — PASS
 
-All pytest runs above completed with zero failures, errors or skips. Warning counts are shown in the trimmed output; pytest reported Django staticfiles-directory warnings among them.
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env --python 3.14 pytest -q tests/acceptance/w2_register/test_register.py::test_snapshot_remains_consistent_when_receipt_commits_mid_report`
+
+`EXIT 0`; `1 passed, 2 warnings in 2.91s`.
+
+## 12. Invalid bounds fail closed — PASS
+
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env --python 3.14 pytest -q tests/acceptance/w2_register/test_register.py::test_invalid_ranges_fail_closed`
+
+`EXIT 0`; `1 passed, 2 warnings in 3.09s`.
+
+## 13. Authenticated real headless Chromium — PASS
+
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env --python 3.14 pytest -q tests/acceptance/w2_register/test_register.py::test_browser_displays_actual_register`
+
+`EXIT 0`; `1 passed, 3 warnings in 3.66s`.
+
+## 14. D5 regression and preserved evidence — PASS
+
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env --python 3.14 pytest -q tests/acceptance/w2_reconciliation`
+
+`EXIT 0`; `86 passed, 85 warnings in 208.34s (0:03:28)`.
+
+## 15a. Whole D6 acceptance suite — PASS
+
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env --python 3.14 pytest -q tests/acceptance/w2_register`
+
+`EXIT 0`; `20 passed, 20 warnings in 43.54s`.
+
+## 15b. D6 acceptance Ruff — PASS
+
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env ruff check tests/acceptance/w2_register`
+
+`EXIT 0`; `All checks passed!`.
+
+## 16. Audit identity and request redaction — PASS
+
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env --python 3.14 pytest -q tests/acceptance/w2_register/test_register.py::test_export_audit_excludes_actor_and_request_details`
+
+`EXIT 0`; `2 passed, 3 warnings in 4.96s`.
+
+## 17. Explicit start versus Riga as-of — PASS
+
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env --python 3.14 pytest -q tests/acceptance/w2_register/test_register.py::test_explicit_start_checked_against_riga_as_of`
+
+`EXIT 0`; `2 passed, 3 warnings in 4.99s`.
+
+## 18. Omitted date defaults — PASS
+
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env --python 3.14 pytest -q tests/acceptance/w2_register/test_register.py::test_omitted_dates_default_from_riga_as_of`
+
+`EXIT 0`; `1 passed, 2 warnings in 3.02s`.
+
+## year1. Additional gate: omitted start year-1 underflow — PASS
+
+`uv run --env-file /tmp/mms-w2-d6-accept-_f1e35d1.env --python 3.14 pytest -q tests/billing/test_native_financial_register.py::test_derived_start_at_date_min_fails_closed_without_overflow tests/billing/test_native_financial_register.py::test_derived_date_min_cutoff_is_refused_by_both_endpoints_without_audit`
+
+`EXIT 0`; `2 passed, 2 warnings in 0.94s`.
+
+The year-1 regression verifies that a derived `date.min` start fails closed without overflow on both endpoints and without an export audit, while a representable opening boundary remains valid.
+
+This verdict covers the frozen local synthetic TEST acceptance and the additional regression only. Live DEC-6 accountant sign-off remains open. The separately run full repository suite is not claimed here.
 
 OVERALL: PASS
