@@ -206,3 +206,59 @@ uv run --python 3.14 ruff check .
 uv run --python 3.14 python manage.py makemigrations --check --dry-run
 # No changes detected
 ```
+
+## Minor review fixes (bounded primary keys and hidden active allocations)
+
+Addressed the two approved minor review findings without changing frozen
+acceptance inputs or ledger accounting:
+
+- **Bounded primary-key parsing on view paths:**
+  - Exposed `apps.billing.native_reconciliation.parse_primary_key(...)` from the
+    existing bounded ASCII-digit parser (`1..2**63-1`).
+  - GET `?receipt=` now uses it and returns a controlled `400`/`404` response
+    for non-ASCII digits, non-positive values, malformed values and oversized
+    integers instead of calling unbounded `int(...)`/`.isdigit()`.
+  - POST preview/confirmation receipt selection is checked with the same parser,
+    and the `confirm_allocate` response fallback no longer performs an unbounded
+    `int(request.POST["receipt"])` conversion.
+- **Hidden active allocation refusal:**
+  - `apps/admin_hub/reconciliation_views.py` checks whether any active
+    (non-reversed) allocation on a receipt references a document outside the
+    current authorized TEST read scope (configured series, TEST series, currency,
+    confirmed record, no provider/legacy/ambiguous marker or terminal void).
+  - Receipt detail and POST preview/confirmation response paths return a
+    controlled no-store `404` before rendering remainder/history or computing
+    visible balances when such a hidden active allocation exists.
+  - Reversed hidden allocations are ignored for this refusal, so receipts with
+    only reversed hidden allocations retain their useful visible detail.
+  - `receipt_remaining(...)`, write validation under the shared locks, and the
+    durable ledger are untouched: hidden amounts are never subtracted or
+    filtered from accounting sums.
+- Added focused product-side unit regressions for non-ASCII/oversized receipt
+  IDs, hidden active allocation refusal across GET/POST preview/confirmation
+  paths, unchanged ledger sums, and reversed hidden allocation detail.
+
+### Exact verification for minor review fixes
+
+Unique disposable PostgreSQL 18.6 instance (`DATABASE_URL` on `127.0.0.1:32794`)
+and headless Chromium shell:
+
+```bash
+uv run --python 3.14 pytest -q tests/billing/test_native_reconciliation.py tests/billing/test_native_corrections.py
+# 34 passed
+
+uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_read_scope.py
+# 15 passed
+
+uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation
+# 65 passed
+
+uv run --python 3.14 pytest -q tests/acceptance
+# 192 passed, 0 skipped
+
+uv run --python 3.14 ruff check .
+# All checks passed!
+
+uv run --python 3.14 python manage.py makemigrations --check --dry-run
+# No changes detected
+```

@@ -76,6 +76,54 @@ def _visible_documents(
     return visible
 
 
+def _receipt_has_hidden_active_allocation(receipt: NativePaymentReceipt) -> bool:
+    """True when an active allocation points at an out-of-read-scope invoice.
+
+    Reversed allocations never count: their funds were released, so a receipt
+    with only reversed hidden allocations still renders useful visible detail.
+    """
+    active = (
+        NativePaymentAllocation.objects.filter(
+            receipt=receipt, reversal__isnull=True
+        )
+        .select_related("document__billing_record")
+        .order_by("pk")
+    )
+    for allocation in active:
+        document = allocation.document
+        record: BillingRecord = document.billing_record
+        if not reconciliation.document_eligible_for_receipt(
+            document, record, receipt
+        ):
+            return True
+    return False
+
+
+def _posted_receipt_scope_refused(raw_receipt: Any) -> HttpResponse | None:
+    """Controlled refusal for POST preview/confirm paths when scope is hidden."""
+    if not reconciliation.reconciliation_boundary_open():
+        return None
+    try:
+        receipt_pk = reconciliation.parse_primary_key(
+            raw_receipt, code="receipt_invalid"
+        )
+    except reconciliation.ReconciliationRejected as exc:
+        return _no_store(
+            HttpResponse(exc.code, status=exc.status, content_type="text/plain")
+        )
+    sources = reconciliation.configured_sources()
+    receipt = NativePaymentReceipt.objects.filter(
+        pk=receipt_pk, source__in=sorted(sources)
+    ).first()
+    if receipt is not None and _receipt_has_hidden_active_allocation(receipt):
+        return _no_store(
+            HttpResponse(
+                "receipt_scope_conflict", status=404, content_type="text/plain"
+            )
+        )
+    return None
+
+
 def _invoice_rows(
     receipt: NativePaymentReceipt | None,
     *,
@@ -210,19 +258,44 @@ def native_reconciliation(request) -> HttpResponse:
         receipt = None
         receipt_raw = (request.GET.get("receipt") or "").strip()
         if receipt_raw:
-            if not receipt_raw.isdigit():
-                return _no_store(HttpResponse(status=404))
+            try:
+                receipt_pk = reconciliation.parse_primary_key(
+                    receipt_raw, code="receipt_invalid"
+                )
+            except reconciliation.ReconciliationRejected as exc:
+                return _no_store(
+                    HttpResponse(
+                        exc.code, status=exc.status, content_type="text/plain"
+                    )
+                )
             receipt = NativePaymentReceipt.objects.filter(
-                pk=int(receipt_raw), source__in=sorted(sources)
+                pk=receipt_pk, source__in=sorted(sources)
             ).first()
             if receipt is None:
                 return _no_store(HttpResponse(status=404))
+            if _receipt_has_hidden_active_allocation(receipt):
+                return _no_store(
+                    HttpResponse(
+                        "receipt_scope_conflict",
+                        status=404,
+                        content_type="text/plain",
+                    )
+                )
         context = _receipt_context(request, receipt=receipt)
         return _no_store(
             render(request, "admin_hub/native_reconciliation.html", context)
         )
 
     intent = (request.POST.get("intent") or "").strip().lower()
+    if intent in {
+        "preview_allocate",
+        "confirm_allocate",
+        "preview_reverse",
+        "confirm_reverse",
+    }:
+        refused = _posted_receipt_scope_refused(request.POST.get("receipt", ""))
+        if refused is not None:
+            return refused
     try:
         if intent == "record":
             receipt = reconciliation.record_receipt(
@@ -243,6 +316,14 @@ def native_reconciliation(request) -> HttpResponse:
                 amounts=request.POST.getlist("amount"),
                 request=request,
             )
+            if _receipt_has_hidden_active_allocation(preview.receipt):
+                return _no_store(
+                    HttpResponse(
+                        "receipt_scope_conflict",
+                        status=404,
+                        content_type="text/plain",
+                    )
+                )
             context = _receipt_context(
                 request, receipt=preview.receipt, preview_allocate=preview
             )
@@ -261,8 +342,21 @@ def native_reconciliation(request) -> HttpResponse:
             )
             receipt_id = created[0].receipt_id if created else None
             if receipt_id is None:
-                receipt_id = int(request.POST.get("receipt", "0") or 0)
-            receipt = get_object_or_404(NativePaymentReceipt, pk=receipt_id)
+                try:
+                    receipt_pk = reconciliation.parse_primary_key(
+                        request.POST.get("receipt", ""), code="receipt_invalid"
+                    )
+                except reconciliation.ReconciliationRejected as exc:
+                    return _no_store(
+                        HttpResponse(
+                            exc.code, status=exc.status, content_type="text/plain"
+                        )
+                    )
+                receipt = NativePaymentReceipt.objects.filter(pk=receipt_pk).first()
+                if receipt is None:
+                    return _no_store(HttpResponse(status=404))
+            else:
+                receipt = get_object_or_404(NativePaymentReceipt, pk=receipt_id)
             return _no_store(HttpResponseRedirect(_receipt_url(receipt)))
         if intent == "preview_reverse":
             reverse_preview = reconciliation.preview_reversal(
@@ -272,6 +366,14 @@ def native_reconciliation(request) -> HttpResponse:
                 reason=request.POST.get("reason", ""),
                 request=request,
             )
+            if _receipt_has_hidden_active_allocation(reverse_preview.receipt):
+                return _no_store(
+                    HttpResponse(
+                        "receipt_scope_conflict",
+                        status=404,
+                        content_type="text/plain",
+                    )
+                )
             context = _receipt_context(
                 request,
                 receipt=reverse_preview.receipt,

@@ -382,13 +382,27 @@ def test_read_scope_filters_removed_sources_and_ineligible_documents(
         documents=[excluded.pk],
         amounts=["10.00"],
     )
-    native_reconciliation.confirm_allocation(
+    allocation = native_reconciliation.confirm_allocation(
         actor=staff,
         token=preview.token,
         receipt_id=str(receipt.pk),
         documents=[str(excluded.pk)],
         amounts=["10.00"],
         operation_id=preview.operation_id,
+    )[0]
+    reverse_preview = native_reconciliation.preview_reversal(
+        actor=staff,
+        receipt_id=receipt.pk,
+        allocation_id=allocation.pk,
+        reason=REASON,
+    )
+    native_reconciliation.confirm_reversal(
+        actor=staff,
+        token=reverse_preview.token,
+        receipt_id=str(receipt.pk),
+        allocation_id=str(allocation.pk),
+        reason=REASON,
+        operation_id=reverse_preview.operation_id,
     )
     NativeInvoiceDocument.objects.filter(pk=excluded.pk).update(
         series="LIVE-READ-SENTINEL"
@@ -412,3 +426,194 @@ def test_read_scope_filters_removed_sources_and_ineligible_documents(
     configured.NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES = {}
     assert reader_client.get(url).status_code == 404
     assert reader_client.get(url, {"receipt": receipt.pk}).status_code == 404
+
+
+def _view_reader_client(username: str = "d5viewer") -> Client:
+    reader = get_user_model().objects.create_user(username, is_staff=True)
+    reader.user_permissions.add(
+        Permission.objects.get(
+            content_type__app_label="billing",
+            codename="view_nativepaymentreceipt",
+        )
+    )
+    client = Client()
+    client.force_login(reader)
+    return client
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["²", "١٢", "9" * 20, "9223372036854775808", "0", "-1", "abc"],
+)
+def test_receipt_selection_rejects_non_ascii_or_unbounded_ids(
+    configured, scenario, raw
+):
+    _records, _documents, staff = scenario
+    url = reverse("admin_hub:native-reconciliation")
+    reader = _view_reader_client("d5bad-id-reader")
+    assert reader.get(url, {"receipt": raw}).status_code in (400, 403, 404)
+    admin = Client()
+    admin.force_login(staff)
+    for intent in (
+        "preview_allocate",
+        "confirm_allocate",
+        "preview_reverse",
+        "confirm_reverse",
+    ):
+        response = admin.post(
+            url,
+            {
+                "intent": intent,
+                "receipt": raw,
+                "allocation": "1",
+                "reason": "test",
+                "document": [],
+                "amount": [],
+            },
+        )
+        assert response.status_code in (400, 403, 404, 422)
+
+
+def test_hidden_active_allocation_refuses_detail_and_post_responses(
+    configured, scenario
+):
+    _records, documents, staff = scenario
+    hidden, visible = documents
+    url = reverse("admin_hub:native-reconciliation")
+    receipt = native_reconciliation.record_receipt(
+        actor=staff,
+        source=SOURCE,
+        reference=REFERENCE,
+        amount="120.00",
+        currency="EUR",
+        value_date="2026-05-08",
+    )
+    first_preview = native_reconciliation.preview_allocation(
+        actor=staff,
+        receipt_id=receipt.pk,
+        documents=[hidden.pk],
+        amounts=["10.00"],
+    )
+    native_reconciliation.confirm_allocation(
+        actor=staff,
+        token=first_preview.token,
+        receipt_id=str(receipt.pk),
+        documents=[str(hidden.pk)],
+        amounts=["10.00"],
+        operation_id=first_preview.operation_id,
+    )
+    second_preview = native_reconciliation.preview_allocation(
+        actor=staff,
+        receipt_id=receipt.pk,
+        documents=[visible.pk],
+        amounts=["5.00"],
+    )
+    NativeInvoiceDocument.objects.filter(pk=hidden.pk).update(
+        series="LIVE-HIDDEN-ACTIVE"
+    )
+    reader = _view_reader_client("d5hidden-reader")
+    with (
+        patch.object(
+            native_corrections, "outstanding", wraps=native_corrections.outstanding
+        ) as balance,
+        patch.object(
+            native_reconciliation,
+            "receipt_remaining",
+            wraps=native_reconciliation.receipt_remaining,
+        ) as remaining,
+    ):
+        detail = reader.get(url, {"receipt": receipt.pk})
+    assert detail.status_code in (403, 404)
+    assert REFERENCE not in detail.content.decode()
+    assert balance.call_count == 0 and remaining.call_count == 0
+    # The accounting ledger is untouched and still includes the hidden active
+    # allocation; only the rendered read surface is refused.
+    assert native_reconciliation.receipt_remaining(receipt) == Decimal("110.00")
+    admin = Client()
+    admin.force_login(staff)
+    before_allocations = NativePaymentAllocation.objects.count()
+    before_audits = AuditEvent.objects.filter(
+        action="native_payment_allocated"
+    ).count()
+    preview_response = admin.post(
+        url,
+        {
+            "intent": "preview_allocate",
+            "receipt": str(receipt.pk),
+            "document": [str(visible.pk)],
+            "amount": ["5.00"],
+        },
+    )
+    assert preview_response.status_code in (403, 404)
+    assert REFERENCE not in preview_response.content.decode()
+    confirm_response = admin.post(
+        url,
+        {
+            "intent": "confirm_allocate",
+            "receipt": str(receipt.pk),
+            "document": [str(visible.pk)],
+            "amount": ["5.00"],
+            "preview_token": second_preview.token,
+            "operation_id": second_preview.operation_id,
+        },
+    )
+    assert confirm_response.status_code in (403, 404)
+    assert NativePaymentAllocation.objects.count() == before_allocations
+    assert (
+        AuditEvent.objects.filter(action="native_payment_allocated").count()
+        == before_audits
+    )
+    assert native_reconciliation.receipt_remaining(receipt) == Decimal("110.00")
+
+
+def test_reversed_hidden_allocation_keeps_useful_detail(configured, scenario):
+    _records, documents, staff = scenario
+    hidden, _visible = documents
+    url = reverse("admin_hub:native-reconciliation")
+    receipt = native_reconciliation.record_receipt(
+        actor=staff,
+        source=SOURCE,
+        reference=REFERENCE,
+        amount="120.00",
+        currency="EUR",
+        value_date="2026-05-08",
+    )
+    preview = native_reconciliation.preview_allocation(
+        actor=staff,
+        receipt_id=receipt.pk,
+        documents=[hidden.pk],
+        amounts=["10.00"],
+    )
+    allocation = native_reconciliation.confirm_allocation(
+        actor=staff,
+        token=preview.token,
+        receipt_id=str(receipt.pk),
+        documents=[str(hidden.pk)],
+        amounts=["10.00"],
+        operation_id=preview.operation_id,
+    )[0]
+    reverse_preview = native_reconciliation.preview_reversal(
+        actor=staff,
+        receipt_id=receipt.pk,
+        allocation_id=allocation.pk,
+        reason=REASON,
+    )
+    native_reconciliation.confirm_reversal(
+        actor=staff,
+        token=reverse_preview.token,
+        receipt_id=str(receipt.pk),
+        allocation_id=str(allocation.pk),
+        reason=REASON,
+        operation_id=reverse_preview.operation_id,
+    )
+    NativeInvoiceDocument.objects.filter(pk=hidden.pk).update(
+        series="LIVE-HIDDEN-REVERSED"
+    )
+    reader = _view_reader_client("d5hidden-reversed-reader")
+    detail = reader.get(url, {"receipt": receipt.pk})
+    assert detail.status_code == 200
+    content = detail.content.decode()
+    assert REFERENCE in content and "120.00" in content
+    assert hidden.number_display not in content
+    assert f'data-d5-document="{hidden.pk}"' not in content
+    assert native_reconciliation.receipt_remaining(receipt) == Decimal("120.00")

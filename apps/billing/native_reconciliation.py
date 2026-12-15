@@ -250,6 +250,11 @@ def _parse_money(value: Any) -> Decimal:
     return value_out
 
 
+def parse_primary_key(value: Any, *, code: str = "selection_invalid") -> int:
+    """Bounded primary-key parsing shared by GET/POST view paths and services."""
+    return _parse_pk(value, code=code)
+
+
 def _parse_pk(value: Any, *, code: str = "selection_invalid") -> int:
     if isinstance(value, bool):
         raise ReconciliationRejected(code, 400)
