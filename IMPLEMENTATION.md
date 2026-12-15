@@ -80,3 +80,11 @@ uv run python manage.py makemigrations --check --dry-run
 - `uv run --python 3.14 pytest -q tests/acceptance/w2_corrections/test_lifecycle_race.py`: **2 passed, 0 skipped**.
 - Focused lifecycle regressions (`tests/agreements/test_agreement_services.py`, `test_lifecycle_services.py`, `test_document_backend.py`, `test_local_lifecycle.py`, `tests/billing/test_discontinuation_adjustments.py`, `tests/billing/test_native_corrections.py`, `tests/admin_hub/test_hub_native.py`, `tests/admin_hub/test_hub_billing.py`): **170 passed, 0 failed/errors/skips** (20 in `test_native_corrections.py`).
 - Strict combined W2 acceptance (criterion 12 command, includes all 60 `w2_corrections` tests including lifecycle race/boundary/security): **106 passed, 0 failed/errors/skips**.
+
+
+## Legacy discontinuation native-target UX/error refinement (post-976ebf8)
+
+- `discontinuation_candidates` now bulk-fetches matching `NativeInvoiceDocument` rows using the shared `invoice_month` covered-month matching and annotates `native_issued`, `selectable`/`selectable_reason` and `proposed_action`. Native-issued installment rows are visibly unselectable with a Latvian reason pointing to the TEST invoice correction workflow; reused by registration admin, Admin Hub and member family hub choosers.
+- `create_discontinuation_adjustments` now raises `NativeInvoiceIssuedSelected(DiscontinuationInvoiceError)` instead of plain `ValueError`; registration admin and member family-hub POST routes catch the typed exception and show the native-specific Latvian staff message (no HTTP 500), while preserving existing locks and ordinary legacy behavior.
+- Added `tests/registrations/test_native_issued_discontinuation.py` proving chooser disablement/reason and crafted/stale POST refusal on both routes with no billing, agreement or audit side effects.
+- Focused verification: `tests/registrations/test_native_issued_discontinuation.py`, `test_admin_agreement_lifecycle.py`, `tests/admin_hub/test_hub_agreement.py`, `test_family_hub_billing.py`, `test_family_hub_actions.py`, `tests/billing/test_discontinuation_adjustments.py`, `test_native_corrections.py`: **144 passed, 0 failed/skipped**; plus frozen `test_legacy_discontinuation_refuses_issued_native_target` and lifecycle race tests pass; Ruff/migration checks clean.

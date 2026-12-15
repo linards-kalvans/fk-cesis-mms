@@ -328,6 +328,14 @@ class PaidInvoiceSelected(DiscontinuationInvoiceError):
     """Raised when staff selects a paid invoice for discontinuation."""
 
 
+class NativeInvoiceIssuedSelected(DiscontinuationInvoiceError):
+    """Raised when a selected BillingInvoice month has an issued native document."""
+
+    staff_message = (
+        "Šim rēķinam ir izsniegts TEST rēķins — izmantojiet TEST rēķinu korekciju."
+    )
+
+
 def is_invoice_due_to_send(invoice, today: datetime.date) -> bool:
     """True when a Draft installment invoice should be issued + emailed: it
     exists in Invoice Ninja, is still Draft, today is on/after the first
@@ -414,7 +422,7 @@ def create_discontinuation_adjustments(member, event, invoice_ids, reason: str):
                 billing_record_id=invoice.billing_record_id,
                 covered_month=month,
             ).exists():
-                raise ValueError(
+                raise NativeInvoiceIssuedSelected(
                     "selected invoice has an issued native document; use the native correction workflow"
                 )
             if invoice.payment_status in (PaymentStatus.PAID, PaymentStatus.PARTIAL):

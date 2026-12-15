@@ -18,6 +18,7 @@ from apps.billing.models import (
     BillingInvoice,
     BillingRecord,
     MembershipPlan,
+    NativeInvoiceDocument,
     PaymentStatus,
 )
 from apps.members.models import Member
@@ -316,7 +317,15 @@ def build_review_context(
     }
 
 
-def proposed_action_for_invoice(invoice: BillingInvoice) -> str:
+_NATIVE_ISSUED_REASON = (
+    "Nevar atlasīt: šim mēnesim ir izsniegts TEST rēķins — "
+    "izmantojiet TEST rēķinu korekciju"
+)
+
+
+def proposed_action_for_invoice(
+    invoice: BillingInvoice, *, native_issued: bool = False
+) -> str:
     """Human-readable outcome of selecting this invoice for discontinuation.
 
     Presentation only: the authoritative selection rules remain in
@@ -324,6 +333,8 @@ def proposed_action_for_invoice(invoice: BillingInvoice) -> str:
     """
     if invoice.cancelled_at is not None:
         return "Jau atcelts"
+    if native_issued:
+        return "Bloķē — ir izsniegts TEST rēķins"
     if invoice.payment_status in (PaymentStatus.PAID, PaymentStatus.PARTIAL):
         return "Bloķē — jāapstrādā manuāli Invoice Ninja"
     if not invoice.external_invoice_id and invoice.sent_at is None:
@@ -362,7 +373,9 @@ def _cancellation_outcome(invoice: BillingInvoice) -> str:
     return "Statuss nav norādīts"
 
 
-def _invoice_selectability(invoice: BillingInvoice) -> tuple[bool, str]:
+def _invoice_selectability(
+    invoice: BillingInvoice, *, native_issued: bool = False
+) -> tuple[bool, str]:
     """Whether staff may tick this row, plus the Latvian reason when not.
 
     Mirrors the checks the billing service performs; it does not replace
@@ -370,6 +383,8 @@ def _invoice_selectability(invoice: BillingInvoice) -> tuple[bool, str]:
     """
     if invoice.cancelled_at is not None:
         return False, "Jau atcelts"
+    if native_issued:
+        return False, _NATIVE_ISSUED_REASON
     if invoice.payment_status in (PaymentStatus.PAID, PaymentStatus.PARTIAL):
         return False, "Jāapstrādā manuāli Invoice Ninja"
     if not invoice.external_invoice_id and invoice.sent_at is not None:
@@ -380,6 +395,45 @@ def _invoice_selectability(invoice: BillingInvoice) -> tuple[bool, str]:
     ):
         return False, "Nezināms Invoice Ninja statuss"
     return True, ""
+
+
+def native_issued_keys_for_invoices(invoices) -> set[tuple[int, str]]:
+    """Bulk-compute ``(billing_record_id, covered_month)`` keys with an issued
+    native document, reusing the shared covered-month matching rules."""
+    from apps.billing.native_corrections import invoice_month
+
+    keys = {
+        (invoice.billing_record_id, invoice_month(invoice))
+        for invoice in invoices
+    }
+    if not keys:
+        return set()
+    record_ids = {record_id for record_id, _month in keys}
+    months = {month for _record_id, month in keys}
+    documents = NativeInvoiceDocument.objects.filter(
+        billing_record_id__in=record_ids,
+        covered_month__in=months,
+    ).values_list("billing_record_id", "covered_month")
+    return keys & set(documents)
+
+
+def annotate_discontinuation_candidates(invoices) -> None:
+    from apps.billing.native_corrections import invoice_month
+
+    invoice_list = list(invoices)
+    native_keys = native_issued_keys_for_invoices(invoice_list)
+    for invoice in invoice_list:
+        native_issued = (
+            invoice.billing_record_id,
+            invoice_month(invoice),
+        ) in native_keys
+        invoice.native_issued = native_issued
+        invoice.proposed_action = proposed_action_for_invoice(
+            invoice, native_issued=native_issued
+        )
+        invoice.selectable, invoice.selectable_reason = _invoice_selectability(
+            invoice, native_issued=native_issued
+        )
 
 
 def discontinuation_candidates(member) -> list[BillingInvoice]:
@@ -396,11 +450,8 @@ def discontinuation_candidates(member) -> list[BillingInvoice]:
         .select_related("billing_record", "billing_record__plan")
         .order_by("due_date")
     )
+    annotate_discontinuation_candidates(invoices)
     for invoice in invoices:
-        invoice.proposed_action = proposed_action_for_invoice(invoice)
-        invoice.selectable, invoice.selectable_reason = _invoice_selectability(
-            invoice
-        )
         invoice.cancellation_action_label = _CANCELLATION_ACTION_LABELS.get(
             invoice.external_cancellation_action, "Tikai lokāli"
         )
