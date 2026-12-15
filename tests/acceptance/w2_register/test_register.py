@@ -324,7 +324,7 @@ def test_snapshot_remains_consistent_when_receipt_commits_mid_report(d5, monkeyp
             try:
                 ledger()[0].objects.create(source=SOURCE, reference="fixture:concurrent", amount=Decimal("10"), currency="EUR", value_date=date(2026, 5, 8), actor_id=actor().pk)
             finally:
-                close_old_connections()
+                connection.close()
         with ThreadPoolExecutor(max_workers=1) as pool:
             pool.submit(writer).result(timeout=10)
     monkeypatch.setattr(module, "after_register_snapshot", commit_after_snapshot)
@@ -334,3 +334,66 @@ def test_snapshot_remains_consistent_when_receipt_commits_mid_report(d5, monkeyp
     closing = [Decimal(r["amount"]) for r in export if r["type"] == "closing_balance" and r["evidence_id"] == "receipts"]
     assert len(closing) == 1 and movements == closing[0] == 0
     assert ledger()[0].objects.filter(reference="fixture:concurrent").exists()
+
+
+@pytest.mark.parametrize("email_present", [True, False], ids=["email", "username-fallback"])
+def test_export_audit_excludes_actor_and_request_details(d5, email_present):
+    username = "synthetic-export-user-secret"
+    email = "synthetic-export-email-secret@example.invalid"
+    remote_ip = "198.51.100.91"
+    forwarded_ip = "203.0.113.72"
+    user_agent = "synthetic-export-user-agent-secret"
+    exporter, client = grant(username, "export_native_financial_register")
+    exporter.email = email if email_present else ""
+    exporter.save(update_fields=["email"])
+    before = AuditEvent.objects.filter(action="native_financial_register_exported").count()
+    response = client.get(
+        url("native-register-export"),
+        {"start": "2026-05-01", "end": "2026-05-31", "as_of": "2026-05-31T23:59:59Z"},
+        REMOTE_ADDR=remote_ip, HTTP_X_FORWARDED_FOR=forwarded_ip,
+        HTTP_USER_AGENT=user_agent,
+    )
+    assert response.status_code == 200
+    events = AuditEvent.objects.filter(action="native_financial_register_exported")
+    assert events.count() == before + 1
+    event = events.get(actor_id=exporter.pk)
+    assert event.actor_id == exporter.pk
+    persisted = repr(AuditEvent.objects.filter(pk=event.pk).values().get())
+    for secret in (username, email, remote_ip, forwarded_ip, user_agent):
+        assert secret not in persisted
+
+
+@pytest.mark.parametrize(
+    ("as_of", "start", "expected"),
+    [
+        ("2026-05-09T20:59:59Z", "2026-05-10", 400),
+        ("2026-05-09T21:00:00Z", "2026-05-10", 200),
+    ],
+    ids=["before-riga-midnight", "at-riga-midnight"],
+)
+def test_explicit_start_checked_against_riga_as_of(d5, as_of, start, expected):
+    _, client, _, _ = d5
+    audits = AuditEvent.objects.filter(action="native_financial_register_exported")
+    before = audits.count()
+    params = {"start": start, "end": "2026-05-31", "as_of": as_of}
+    for name in ("native-register", "native-register-export"):
+        response = client.get(url(name), params)
+        assert response.status_code == expected
+        if expected != 200:
+            assert not response.get("Content-Type", "").startswith("text/csv")
+            assert audits.count() == before
+    assert audits.count() == before + (1 if expected == 200 else 0)
+
+
+def test_omitted_dates_default_from_riga_as_of(d5):
+    _, client, _, _ = d5
+    # The wall clock and the as-of date deliberately lie in different months.
+    with frozen("2026-06-15T12:00:00"):
+        params = {"as_of": "2026-05-09T21:00:00Z"}
+        page = client.get(url("native-register"), params)
+        assert page.status_code == 200
+        assert (page.context["start"], page.context["end"]) == ("2026-05-01", "2026-05-10")
+        export = client.get(url("native-register-export"), params)
+        assert export.status_code == 200
+    event = AuditEvent.objects.filter(action="native_financial_register_exported").latest("pk")
+    assert (event.metadata["start"], event.metadata["end"]) == ("2026-05-01", "2026-05-10")
