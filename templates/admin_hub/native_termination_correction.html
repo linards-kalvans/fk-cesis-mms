@@ -1,0 +1,110 @@
+{% extends "admin_hub/base_hub.html" %}
+
+{% block hub_title %}FK Cēsis Admin — {{ member.full_name }} · Pārtraukšanas korekcija{% endblock %}
+
+{% block hub_content %}
+  <div class="crumbs">
+    <a href="{% url 'admin_hub:queue' %}">← Pieteikumu rinda</a><span>/</span>
+    <a href="{% url 'admin_hub:billing' application.pk %}">{{ member.full_name }}</a><span>/</span>
+    <span>Pārtraukšanas korekcija</span>
+  </div>
+
+  <div class="page-head" style="margin-bottom:16px">
+    <div>
+      <h1 class="page-title">{{ member.full_name }} · Pārtraukšanas korekcija</h1>
+      <p class="page-sub">
+        Sezona <strong>{{ record.season }}</strong>
+        · biedra statuss <strong>{{ record.member.status }}</strong>
+      </p>
+    </div>
+  </div>
+
+  {% if preview %}
+    <section class="card">
+      <div class="card__head">
+        <h2 class="anton">Korekcijas priekšskatījums</h2>
+      </div>
+      <div class="card__body">
+        <table class="grid">
+          <thead>
+            <tr><th>Mēnesis</th><th>Darbība</th><th class="num">Summa</th><th class="num">Pašreizējais atlikums</th><th class="num">Atlikums pēc</th><th>Rezultāts</th></tr>
+          </thead>
+          <tbody>
+            {% for item in preview.items %}
+              <tr>
+                <td>{{ item.month }}</td>
+                <td>{{ item.kind_label }}</td>
+                <td class="num">{{ item.amount_text }} {{ item.currency }}</td>
+                <td class="num">{% if item.current_balance_text %}{{ item.current_balance_text }} {{ item.currency }}{% else %}—{% endif %}</td>
+                <td class="num">{% if item.resulting_balance_text %}{{ item.resulting_balance_text }} {{ item.currency }}{% else %}—{% endif %}</td>
+                <td>{{ item.description }} — {{ item.expected_result }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        <p>Iemesls: {{ preview.reason }}</p>
+        <form method="post" action="{{ termination_url }}" data-d4-confirm>
+          {% csrf_token %}
+          <input type="hidden" name="preview_token" value="{{ preview.token }}">
+          <button type="submit" name="intent" value="confirm" class="btn btn-red">Apstiprināt korekciju</button>
+        </form>
+      </div>
+    </section>
+  {% elif result %}
+    <section class="card">
+      <div class="card__head">
+        <h2 class="anton">Korekcija reģistrēta</h2>
+      </div>
+      <div class="card__body">
+        <ul>
+          {% for item in committed_items %}
+            <li>
+              #{{ item.id }} — {{ item.kind_label }} — {{ item.covered_month }} — {{ item.amount }} {{ item.currency }}
+              {% if item.balance_text %}
+                — atlikums pēc: {{ item.balance_text }} {{ item.currency }}
+              {% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      </div>
+    </section>
+  {% else %}
+    <section class="card">
+      <div class="card__head">
+        <h2 class="anton">Atlase</h2>
+      </div>
+      <div class="card__body">
+        <form method="post" action="{{ termination_url }}" data-d4-preview>
+          {% csrf_token %}
+          <div class="f">
+            <label>Derivētā grafika mēneši</label>
+            {% for item in derived_months %}
+              <label>
+                <input type="checkbox" name="covered_month" value="{{ item.month }}">
+                {{ item.month }} — {{ item.amount_display }}
+              </label>
+            {% empty %}
+              <span class="hint">Nav derivētu mēnešu.</span>
+            {% endfor %}
+          </div>
+          <div class="f">
+            <label>Materializētās iemaksas</label>
+            {% for invoice in installments %}
+              <label>
+                <input type="checkbox" name="installment" value="{{ invoice.pk }}">
+                #{{ invoice.sequence }} — {{ invoice.covered_month|default:invoice.due_date }} — {{ invoice.amount }} {{ currency }}
+              </label>
+            {% empty %}
+              <span class="hint">Nav materializētu iemaksu.</span>
+            {% endfor %}
+          </div>
+          <div class="f">
+            <label for="termination-reason">Iemesls</label>
+            <textarea name="reason" id="termination-reason"></textarea>
+          </div>
+          <button type="submit" name="intent" value="preview" class="btn btn-secondary">Priekšskatīt</button>
+        </form>
+      </div>
+    </section>
+  {% endif %}
+{% endblock %}

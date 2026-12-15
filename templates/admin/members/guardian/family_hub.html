@@ -303,8 +303,14 @@
             {% for group in child.billing_groups %}
               {% for inv in group.invoices %}
                 <label style="display:block">
-                  <input type="checkbox" name="selected_invoices" value="{{ inv.invoice.pk }}">
+                  {% if inv.selectable %}
+                    <input type="checkbox" name="selected_invoices" value="{{ inv.invoice.pk }}">
+                  {% else %}
+                    <input type="checkbox" disabled title="{{ inv.selectable_reason }}" aria-label="Rēķinu #{{ inv.invoice.sequence }} nevar atlasīt">
+                  {% endif %}
                   Nr. {{ inv.invoice.sequence }} — {{ inv.due_date|date:"Y-m-d" }} — {{ inv.amount }} — {{ inv.payment_status_label }}
+                  {% if inv.proposed_action %} — {{ inv.proposed_action }}{% endif %}
+                  {% if not inv.selectable and inv.selectable_reason %} — {{ inv.selectable_reason }}{% endif %}
                 </label>
               {% endfor %}
             {% endfor %}

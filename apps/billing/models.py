@@ -407,6 +407,10 @@ class NativeInvoiceDocument(TimeStampedModel):
                 "recover_native_invoice_delivery",
                 "Can recover native invoice test delivery (test sink)",
             ),
+            (
+                "correct_native_invoice",
+                "Can preview and confirm native invoice corrections (TEST only)",
+            ),
         ]
 
     @property
@@ -541,3 +545,134 @@ class NativeInvoiceDeliveryEvent(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"{self.attempt_id} — {self.kind}"
+
+
+class NativeInvoiceCorrection(TimeStampedModel):
+    """Durable, append-only correction event for a local TEST invoice or
+    scheduled obligation.
+
+    ``credit`` and ``void`` correct an already issued document; ``cancel``
+    cancels an explicitly selected unissued installment (materialized row) or a
+    derived covered month. The event preserves the actor and the required
+    free-text reason for the domain record, but audit metadata never copies the
+    reason or any identity/PDF data.
+    """
+
+    class Kind(models.TextChoices):
+        CREDIT = "credit", "Kredīts"
+        VOID = "void", "Anulēts"
+        CANCEL = "cancel", "Atcelts"
+
+    billing_record = models.ForeignKey(
+        BillingRecord,
+        on_delete=models.PROTECT,
+        related_name="native_corrections",
+    )
+    covered_month = models.CharField(max_length=7, blank=True, default="")
+    document = models.ForeignKey(
+        NativeInvoiceDocument,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="corrections",
+    )
+    installment = models.ForeignKey(
+        BillingInvoice,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="native_corrections",
+    )
+    amount = models.DecimalField(max_digits=8, decimal_places=2)
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    actor = models.ForeignKey(
+        "auth.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="native_invoice_corrections",
+    )
+    reason = models.TextField(blank=True, default="")
+
+    class Meta:
+        ordering = ("pk",)
+        constraints = [
+            models.UniqueConstraint(
+                fields=["billing_record", "covered_month", "kind"],
+                condition=Q(kind="cancel"),
+                name="one_native_cancel_per_record_month",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.kind} {self.amount} ({self.covered_month or self.pk})"
+
+
+class NativeInvoicePaymentEvidence(TimeStampedModel):
+    """Immutable synthetic payment-state evidence bound to one issued document.
+
+    This is deliberately TEST-only evidence, created solely through the
+    process-owned fixture allowlist boundary. A missing row never means zero.
+    """
+
+    document = models.ForeignKey(
+        NativeInvoiceDocument,
+        on_delete=models.PROTECT,
+        related_name="payment_evidence",
+    )
+    actor = models.ForeignKey(
+        "auth.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="native_invoice_payment_evidence",
+    )
+    source_id = models.CharField(max_length=255)
+    state = models.CharField(max_length=64)
+
+    class Meta:
+        ordering = ("pk",)
+        constraints = [
+            models.UniqueConstraint(
+                fields=["document", "source_id", "state"],
+                name="unique_native_payment_evidence_source_state",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.document_id} {self.state} {self.source_id}"
+
+
+class NativeInvoiceTerminationEvidence(TimeStampedModel):
+    """Durable, record-bound synthetic termination evidence (TEST only).
+
+    Created exclusively by the internal allowlist boundary; never writable by
+    HTTP. Preview and confirmation require both the current process-owned
+    mapping and a matching durable row.
+    """
+
+    record = models.ForeignKey(
+        BillingRecord,
+        on_delete=models.PROTECT,
+        related_name="termination_evidence",
+    )
+    actor = models.ForeignKey(
+        "auth.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="native_invoice_termination_evidence",
+    )
+    source_id = models.CharField(max_length=255)
+
+    class Meta:
+        ordering = ("pk",)
+        constraints = [
+            models.UniqueConstraint(
+                fields=["record", "source_id"],
+                name="unique_native_termination_evidence_source",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.record_id} {self.source_id}"

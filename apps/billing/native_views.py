@@ -28,7 +28,7 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 
 from apps.accounts.models import ParentAccount
 from apps.accounts.session import PARENT_ACCOUNT_SESSION_KEY
-from apps.billing import native_delivery, native_issuance
+from apps.billing import native_corrections, native_delivery, native_issuance
 from apps.billing.models import (
     BillingRecord,
     NativeInvoiceDeliveryAttempt,
@@ -269,16 +269,37 @@ def download_response(request, document: NativeInvoiceDocument) -> HttpResponse:
     return _no_store(response)
 
 
+def _can_read_original_document(user, document) -> bool:
+    if native_issuance.user_can_issue(user):
+        return True
+    return bool(
+        native_corrections.user_can_correct(user)
+        and native_corrections.corrections_enabled()
+        and native_corrections.is_test_document(document)
+    )
+
+
 @require_GET
 def native_invoice_download(request, document_id: int) -> HttpResponse:
-    """Staff download of one issued document, resolved by its own id."""
-    gate = _gate(request)
-    if gate is not None:
-        return gate
+    """Staff download of one issued document, resolved by its own id.
+
+    The dedicated correction capability grants narrow read-only access to a
+    validated TEST original only while the D4 gate is enabled; issuer-authorized
+    original PDF access is preserved independently.
+    """
+    if not request.user.is_authenticated:
+        return redirect_to_login(request.get_full_path(), reverse("admin:login"))
+    if not (
+        native_issuance.user_can_issue(request.user)
+        or native_corrections.user_can_correct(request.user)
+    ):
+        raise Http404("native invoice original")
     try:
         document = NativeInvoiceDocument.objects.get(pk=document_id)
     except NativeInvoiceDocument.DoesNotExist:
         raise Http404("native invoice")
+    if not _can_read_original_document(request.user, document):
+        raise Http404("native invoice original")
     return download_response(request, document)
 
 

@@ -45,6 +45,7 @@ from apps.agreements.services import (
 from apps.billing.models import MembershipPlan
 from apps.billing.services import (
     DiscontinuationInvoiceError,
+    NativeInvoiceIssuedSelected,
     PaidInvoiceSelected,
     recreate_missing_billing_record,
     renew_member_billing,
@@ -901,6 +902,13 @@ class RegistrationApplicationAdmin(admin.ModelAdmin):
                     request,
                     "Apmaksāts vai daļēji apmaksāts rēķins jāapstrādā manuāli "
                     "Invoice Ninja.",
+                    level=messages.ERROR,
+                )
+                return self._after_review_redirect(request, object_id)
+            except NativeInvoiceIssuedSelected:
+                self.message_user(
+                    request,
+                    NativeInvoiceIssuedSelected.staff_message,
                     level=messages.ERROR,
                 )
                 return self._after_review_redirect(request, object_id)

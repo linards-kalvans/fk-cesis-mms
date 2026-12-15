@@ -194,6 +194,9 @@
                           {% else %}
                             <span class="hint">Nav piegādes tiesību</span>
                           {% endif %}
+                          {% if row.correction_url %}
+                            · <a href="{{ row.correction_url }}">Korekcija</a>
+                          {% endif %}
                         </td>
                       </tr>
                     {% endfor %}
@@ -202,6 +205,55 @@
               </div>
             {% else %}
               <p class="hint">Neviens testa rēķins vēl nav izrakstīts.</p>
+            {% endif %}
+            {% if native_termination_url %}
+              <p class="hint" style="margin-top:12px">
+                <a href="{{ native_termination_url }}">Pārtraukšanas korekcija</a>
+              </p>
+            {% endif %}
+          </div>
+        </section>
+      {% endif %}
+
+      {% if native_correction_panel and not native_panel %}
+        <section class="card">
+          <div class="card__head">
+            <span class="card__step">6</span>
+            <h2 class="anton">TEST rēķinu korekcijas</h2>
+          </div>
+          <div class="card__body">
+            <div class="callout" style="margin-bottom:14px">
+              <span class="callout__icon">i</span>
+              <span>
+                Vietējie sintētiskie TEST rēķini un pārtraukšanas korekcijas.
+                Šīs tiesības ļauj sagatavot un apstiprināt korekcijas, bet ne
+                izrakstīt vai sūtīt rēķinus.
+              </span>
+            </div>
+            {% if native_correction_documents %}
+              <div class="tablewrap">
+                <table class="grid">
+                  <thead>
+                    <tr><th>Numurs</th><th>Mēnesis</th><th>Korekcija</th></tr>
+                  </thead>
+                  <tbody>
+                    {% for row in native_correction_documents %}
+                      <tr>
+                        <td class="strong">{{ row.document.number_display }}</td>
+                        <td>{{ row.document.covered_month }}</td>
+                        <td><a href="{{ row.correction_url }}">Korekcija</a></td>
+                      </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+            {% else %}
+              <p class="hint">Nav TEST rēķinu, kuriem veikt korekciju.</p>
+            {% endif %}
+            {% if native_termination_url %}
+              <p class="hint" style="margin-top:12px">
+                <a href="{{ native_termination_url }}">Pārtraukšanas korekcija</a>
+              </p>
             {% endif %}
           </div>
         </section>

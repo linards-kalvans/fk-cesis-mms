@@ -41,6 +41,7 @@ from apps.agreements.services import (
 from apps.billing.models import BillingRecord, MembershipPlan
 from apps.billing.services import (
     DiscontinuationInvoiceError,
+    NativeInvoiceIssuedSelected,
     PaidInvoiceSelected,
     parse_first_billing_month,
     renew_member_billing,
@@ -888,6 +889,13 @@ class GuardianAdmin(admin.ModelAdmin):
             self.message_user(
                 request,
                 "Atlasīts apmaksāts rēķins. Pirms turpināt, atmaksājiet to Invoice Ninja.",
+                level=messages.ERROR,
+            )
+            return
+        except NativeInvoiceIssuedSelected:
+            self.message_user(
+                request,
+                NativeInvoiceIssuedSelected.staff_message,
                 level=messages.ERROR,
             )
             return

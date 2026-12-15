@@ -68,6 +68,8 @@ from django.utils import timezone
 
 from apps.accounts.models import EmailVerificationCode, MagicLinkToken
 from apps.billing.models import (
+    BillingRecord,
+    NativeInvoiceCorrection,
     NativeInvoiceDeliveryAttempt,
     NativeInvoiceDeliveryEvent,
     NativeInvoiceDocument,
@@ -398,6 +400,27 @@ def _fresh_document(document_pk: int) -> NativeInvoiceDocument:
     )
 
 
+def _locked_document(document_pk: int) -> NativeInvoiceDocument:
+    """Lock the billing record then the document, in the shared D4/D5 order."""
+    pointer = (
+        NativeInvoiceDocument.objects.only("pk", "billing_record_id")
+        .filter(pk=document_pk)
+        .first()
+    )
+    if pointer is None:
+        raise NativeInvoiceDocument.DoesNotExist("native invoice document")
+    BillingRecord.objects.select_for_update().get(pk=pointer.billing_record_id)
+    return cast(
+        NativeInvoiceDocument,
+        NativeInvoiceDocument.objects.select_for_update(of=("self",))
+        .select_related(
+            "billing_record__member__guardian__parent_account",
+            "billing_record__plan",
+        )
+        .get(pk=document_pk),
+    )
+
+
 def _audit_delivery(document, actor, request, outcome: str) -> bool:
     """Write one redacted delivery audit; True when it was recorded."""
     return (
@@ -446,7 +469,12 @@ def reserve_intent(
         raise DeliveryRejected("ambient_transaction", 409)
     try:
         with transaction.atomic(durable=True):
-            document = _fresh_document(document_pk)
+            document = _locked_document(document_pk)
+            if NativeInvoiceCorrection.objects.filter(
+                document_id=document.pk,
+                kind=NativeInvoiceCorrection.Kind.VOID,
+            ).exists():
+                raise DeliveryRejected("invoice_voided", 409)
             existing = NativeInvoiceDeliveryAttempt.objects.filter(
                 document=document
             ).first()
@@ -780,9 +808,14 @@ def retry_attempt(
         raise DeliveryRejected("ambient_transaction", 409)
 
     with transaction.atomic(durable=True):
-        document = _fresh_document(document_pk)
+        document = _locked_document(document_pk)
         if not is_test_document(document):
             raise DeliveryRejected("not_test_series", 409)
+        if NativeInvoiceCorrection.objects.filter(
+            document_id=document.pk,
+            kind=NativeInvoiceCorrection.Kind.VOID,
+        ).exists():
+            raise DeliveryRejected("invoice_voided", 409)
         attempt = _locked_attempt(document, attempt_id)
         if not retry_allowed(attempt):
             raise DeliveryRejected("retry_not_allowed", 409)

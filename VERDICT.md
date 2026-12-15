@@ -1,109 +1,121 @@
-# W2 D3 local synthetic delivery recovery final acceptance
+# W2 D4 final acceptance verdict
 
-Product candidate `7076473` on `hh/w2-d3-delivery-recovery`. The checked-out commit `d0aafde` adds only the independent evidence in `TEST-REPORT.md` relative to the product candidate. I read that report and the frozen `ACCEPTANCE.md` and ran the commands below independently from the task worktree. The report's 4,047-test full-suite run applies to `60df259`. This round covers the frozen acceptance commands and the focused regression on `7076473`.
+Candidate: `f6847510726ae19bb6fd454ef80e8634a70db118` (HEAD verified).
 
-The launcher supplied the disposable PostgreSQL container `mms-w2-d3-final-acceptance` (`postgres:18-alpine`), with `DATABASE_URL` targeting `127.0.0.1:32778/w2_accept`. It also supplied `W2_STRICT_ACCEPTANCE=1`, `UV_PROJECT_ENVIRONMENT=/data/applications/home/linards/projects/fk-cesis-mms/.venv`, and `W2_CHROME_HEADLESS_SHELL=/home/linards/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell`. No primary `.env` was used.
+Executed sequentially in this worktree against disposable database `d4_final_accept` on PostgreSQL 18.6, with Python 3.14, `W2_STRICT_ACCEPTANCE=1` and `W2_CHROME_HEADLESS_SHELL=/home/linards/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell`. The predecessor test report is not evidence for this verdict. All data is synthetic; this verdict does not approve live policy or deployment.
 
-The host lacks `psql`, so the version command used the container client. The second command independently confirmed the server version over the launcher-exported connection.
+Each command exited 0 with zero skips. Warning details are omitted below; pytest reported WeasyPrint HarfBuzz deprecation and missing staticfiles-directory warnings.
+
+## 1. Credit, replay, immutable original, deletion and redacted audit — PASS
 
 ```text
-$ docker exec mms-w2-d3-final-acceptance sh -c 'export DATABASE_URL="postgresql://$POSTGRES_USER:$POSTGRES_PASSWORD@127.0.0.1:5432/$POSTGRES_DB"; psql "$DATABASE_URL" -Atc "SHOW server_version"'
-18.6
-$ uv run --no-sync python -c 'import os, psycopg; c=psycopg.connect(os.environ["DATABASE_URL"]); print(c.execute("SHOW server_version").fetchone()[0]); print(c.info.host, c.info.port, c.info.dbname); c.close()'
-18.6
-127.0.0.1 32778 w2_accept
-$ "$W2_CHROME_HEADLESS_SHELL" --version
-Google Chrome for Testing 158.0.8127.18
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections/test_corrections.py::test_credit_immutable_replay_and_audit
+1 passed, 2 warnings in 7.27s
+exit status: 0
 ```
 
-The pytest excerpts retain the result summaries and omit warning details. Full command output is in the temporary run log `/tmp/w2-d3-resumed-acceptance.FosINa`.
+## 2. Evidence and amount boundaries — PASS
 
-Every command below exited 0. Every pytest command completed with zero failures and zero skips.
+```text
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections -k 'unverified_payment_evidence or insufficient_credit or synthetic_evidence or credit_amount_invalid or exact_full_credit or stale_evidence'
+9 passed, 51 deselected, 10 warnings in 14.46s
+exit status: 0
+```
 
-1. **PASS — Known rejection, retry and privacy**
+## 3. Hub preview in Chromium — PASS
 
-   ```text
-   $ uv run --no-sync pytest -q tests/acceptance/w2_recovery/test_recovery.py::test_known_rejection_retry_owner_and_replay
-   1 passed, 2 warnings in 5.25s
-   ```
+```text
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections -k browser_preview
+1 passed, 59 deselected, 3 warnings in 5.94s
+exit status: 0
+```
 
-2. **PASS — Audit precondition**
+## 4. Permission, CSRF, reason and TEST gate — PASS
 
-   ```text
-   $ uv run --no-sync pytest -q tests/acceptance/w2_recovery/test_recovery.py::test_audit_failure_rolls_back_before_sink
-   1 passed, 2 warnings in 5.21s
-   ```
+```text
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections -k permission_csrf_gate
+1 passed, 59 deselected, 2 warnings in 5.42s
+exit status: 0
+```
 
-3. **PASS — Ambiguity and redaction**
+## 5. Atomicity and stale preview/selection — PASS
 
-   ```text
-   $ uv run --no-sync pytest -q tests/acceptance/w2_recovery/test_recovery.py::test_ambiguity_close_and_legacy_no_resend
-   1 passed, 2 warnings in 5.34s
-   ```
+```text
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections -k 'confirm_rollback or termination_rejects_stale or forged_cross_record_selection'
+3 passed, 57 deselected, 4 warnings in 6.81s
+exit status: 0
+```
 
-4. **PASS — Stranded pending and late acknowledgement**
+## 6. Void policy — PASS
 
-   ```text
-   $ uv run --no-sync pytest -q tests/acceptance/w2_recovery/test_recovery.py::test_stranded_pending_threshold_and_late_ack
-   1 passed, 2 warnings in 5.04s
-   ```
+```text
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections -k 'void_'
+8 passed, 52 deselected, 9 warnings in 13.50s
+exit status: 0
+```
 
-5. **PASS — Authorization and execution-time gates**
+## 7. Concurrent credits — PASS
 
-   ```text
-   $ uv run --no-sync pytest -q tests/acceptance/w2_recovery/test_recovery.py::test_permissions_csrf_gate_series_and_revalidation
-   1 passed, 2 warnings in 5.05s
-   ```
+```text
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections -k concurrent_credits
+1 passed, 59 deselected, 2 warnings in 5.31s
+exit status: 0
+```
 
-   I inspected `apps/admin_hub/native_views.py`, `apps/billing/native_views.py`, `apps/billing/native_delivery.py`, and the configured CSRF middleware. The views require the delivery gate and a staff capability. Recovery-only requests require an in-scope TEST invoice with a durable attempt before dispatch. Retry requires both recovery and delivery permissions, and close requires recovery permission. The service rechecks the gate and TEST series. Retry re-derives an active recipient on a `.invalid` domain with verification for its current address, the validated HTTPS `SITE_URL` origin, and the canonical PDF with a matching SHA-256 digest before reserving or sending.
+## 8. Competing allocation — PASS
 
-6. **PASS — Concurrent retry**
+```text
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections -k credit_races_allocation
+1 passed, 59 deselected, 2 warnings in 5.17s
+exit status: 0
+```
 
-   ```text
-   $ uv run --no-sync pytest -q tests/acceptance/w2_recovery/test_recovery.py::test_concurrent_retry_postgresql
-   1 passed, 2 warnings in 5.01s
-   ```
+## 9. FIN-02 A and B — PASS
 
-   The test asserts the Django connection is PostgreSQL and checks that two simultaneous requests retain one durable intent and call the sink once.
+```text
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections -k fin02
+3 passed, 57 deselected, 3 warnings in 6.36s
+exit status: 0
+```
 
-7. **PASS — Real browser journey**
+## 10. Derived schedule and legacy boundary — PASS
 
-   ```text
-   $ uv run --no-sync pytest -q tests/acceptance/w2_recovery/test_recovery.py::test_browser_hub_recovery_journey
-   1 passed, 3 warnings in 6.41s
-   ```
+```text
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections/test_native_boundaries.py -k 'derived or termination_selection or legacy_discontinuation'
+10 passed, 6 deselected, 11 warnings in 11.73s
+exit status: 0
+```
 
-   The pinned Chromium subprocess exited successfully. The test verifies the authenticated Hub journey submits the CSRF-protected close form, displays closure, and sends no message.
+## 11. Delivery versus void and actor binding — PASS
 
-8. **PASS — Existing behavior and local quality**
+```text
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections/test_native_boundaries.py -k 'void_delivery or actor_bound or correction_permission'
+4 passed, 12 deselected, 5 warnings in 8.88s
+exit status: 0
+```
 
-   ```text
-   $ uv run --no-sync pytest -q tests/acceptance/w2_native tests/acceptance/w2_delivery tests/acceptance/w2_hub tests/acceptance/w2_portal_polish tests/acceptance/w2_batch
-   39 passed, 36 warnings in 48.24s
-   $ uv run --no-sync ruff check .
-   All checks passed!
-   $ uv run --no-sync python manage.py makemigrations --check --dry-run
-   No changes detected
-   ```
+## 12. Regression and database gate — PASS
 
-   I reviewed the product diff and the W2 plan and status documentation. The freeze comparison `git diff --name-only 16abb2b..7076473 -- ACCEPTANCE.md BRIEF.md tests/acceptance/w2_recovery` produced no output. `git diff --check 16abb2b..7076473` also produced no output. The plan documents the 30-day threshold measured from the current reservation and the local synthetic boundary. The delivery sink still uses in-memory mail. The diff contains no live delivery, scheduler, batch sending, payment mutation, production activation or deployment change. DEC-7 remains open.
+```text
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections tests/acceptance/w2_native tests/acceptance/w2_hub tests/acceptance/w2_batch tests/acceptance/w2_delivery tests/acceptance/w2_portal_polish tests/acceptance/w2_recovery
+106 passed, 99 warnings in 120.74s (0:02:00)
+exit status: 0
+```
 
-9. **PASS — Combined acceptance and independent reviews**
+## Supplemental security boundary — PASS
 
-   ```text
-   $ uv run --no-sync pytest -q tests/acceptance/w2_recovery
-   7 passed, 8 warnings in 13.94s
-   ```
+```text
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections/test_security_boundary.py
+16 passed, 16 warnings in 19.14s
+exit status: 0
+```
 
-   I read both independent follow-up logs. Each exited 0 and approved the final delta `0faea58..7076473`. They confirm the uniform recovery-only 404 before dispatch and preserve the existing sender and PDF permission boundaries. [Code review](../../tasks/w2-d3-delivery-recovery/logs/review-followup-20261214-211024.log) · [Security review](../../tasks/w2-d3-delivery-recovery/logs/security-followup-20261214-211035.log)
+## Supplemental lifecycle race — PASS
 
-10. **PASS — Additional DEBUG-enabled recovery-only regression**
-
-   ```text
-   $ env DJANGO_DEBUG=True uv run --no-sync pytest -q tests/billing/test_native_delivery_recovery.py::test_recovery_only_history_get_is_limited_to_test_documents_with_attempts
-   1 passed, 1 warning in 5.20s
-   ```
-
-   With Django DEBUG enabled, the test verifies the same plain 404 on both routes for recovery-only GET and CSRF-valid POST when the document is missing, is outside the TEST series, or has no attempt. It also checks in-scope history and closure, PDF denial for recovery-only staff, and the existing sender and issuer behavior. The prior direct URL finding is resolved.
+```text
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections/test_lifecycle_race.py
+2 passed, 3 warnings in 8.30s
+exit status: 0
+```
 
 OVERALL: PASS

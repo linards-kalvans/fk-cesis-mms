@@ -42,6 +42,17 @@ urlpatterns = [
         native_views.native_delivery,
         name="native-delivery",
     ),
+    # W2 D4 — local TEST-only document corrections and termination workflow.
+    path(
+        "pieteikumi/<int:application_pk>/native/dokuments/<int:document_pk>/korekcija/",
+        native_views.native_correction,
+        name="native-correction",
+    ),
+    path(
+        "pieteikumi/<int:application_pk>/native/rekins/<int:record_pk>/partrauksana/",
+        native_views.native_termination_correction,
+        name="native-termination-correction",
+    ),
     # Staff-confirmed native TEST batch: one covered month, explicitly selected
     # billing records. The preview is read-only; the confirmation revalidates
     # every row and delegates to the existing single writer.

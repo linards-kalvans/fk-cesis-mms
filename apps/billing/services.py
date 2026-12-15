@@ -328,6 +328,14 @@ class PaidInvoiceSelected(DiscontinuationInvoiceError):
     """Raised when staff selects a paid invoice for discontinuation."""
 
 
+class NativeInvoiceIssuedSelected(DiscontinuationInvoiceError):
+    """Raised when a selected BillingInvoice month has an issued native document."""
+
+    staff_message = (
+        "Šim rēķinam ir izsniegts TEST rēķins — izmantojiet TEST rēķinu korekciju."
+    )
+
+
 def is_invoice_due_to_send(invoice, today: datetime.date) -> bool:
     """True when a Draft installment invoice should be issued + emailed: it
     exists in Invoice Ninja, is still Draft, today is on/after the first
@@ -358,70 +366,114 @@ def create_discontinuation_adjustments(member, event, invoice_ids, reason: str):
     ``invoice_actions`` is a list of ``(invoice_pk, action)`` tuples describing
     pending external archive/cancel jobs the caller must enqueue.
     """
-    from apps.billing.models import BillingInvoice, PaymentStatus
+    from apps.billing.models import (
+        BillingInvoice,
+        BillingRecord,
+        NativeInvoiceDocument,
+        PaymentStatus,
+    )
 
     if not invoice_ids:
         return [], []
 
-    selected = list(
-        BillingInvoice.objects.filter(
-            pk__in=invoice_ids, billing_record__member=member
-        ).select_related("billing_record")
-    )
-    if len(selected) != len(invoice_ids):
-        raise ValueError("one or more selected invoices are foreign to this member")
+    with transaction.atomic():
+        initial = list(
+            BillingInvoice.objects.filter(
+                pk__in=invoice_ids, billing_record__member=member
+            )
+        )
+        if len(initial) != len(invoice_ids):
+            raise ValueError(
+                "one or more selected invoices are foreign to this member"
+            )
+        record_ids = sorted({invoice.billing_record_id for invoice in initial})
+        # Shared D4/D5 lock order: affected billing records ascending, then
+        # affected issued documents ascending, around the native-target check
+        # and the legacy mutation.
+        list(
+            BillingRecord.objects.select_for_update(of=("self",))
+            .filter(pk__in=record_ids)
+            .order_by("pk")
+        )
+        from apps.billing.native_corrections import invoice_month
 
-    # Validate every selected invoice before any mutation.
-    for invoice in selected:
-        if invoice.payment_status in (PaymentStatus.PAID, PaymentStatus.PARTIAL):
-            raise PaidInvoiceSelected(
-                f"Invoice {invoice.pk} is paid; refund manually in Invoice Ninja."
+        months = sorted({invoice_month(invoice) for invoice in initial})
+        list(
+            NativeInvoiceDocument.objects.select_for_update(of=("self",))
+            .filter(
+                billing_record_id__in=record_ids, covered_month__in=months
             )
-        if not invoice.external_invoice_id and invoice.sent_at is not None:
-            raise DiscontinuationInvoiceError(
-                "Rēķins atzīmēts kā nosūtīts, bet trūkst Invoice Ninja identifikatora."
-            )
-        if invoice.external_invoice_id and invoice.external_status not in (
-            "created",
-            "sent",
-        ):
-            raise DiscontinuationInvoiceError(
-                f"Rēķinam {invoice.pk} nav derīgs Invoice Ninja statuss."
+            .order_by("pk")
+        )
+        selected = list(
+            BillingInvoice.objects.filter(
+                pk__in=invoice_ids, billing_record__member=member
+            ).select_related("billing_record")
+        )
+        if len(selected) != len(invoice_ids):
+            raise ValueError(
+                "one or more selected invoices are foreign to this member"
             )
 
-    adjustments: list = []
-    invoice_actions: list[tuple[int, str]] = []
-    now = timezone.now()
-    for invoice in selected:
-        if not invoice.external_invoice_id and invoice.sent_at is None:
+        # Validate every selected invoice before any mutation.
+        for invoice in selected:
+            month = invoice_month(invoice)
+            if NativeInvoiceDocument.objects.filter(
+                billing_record_id=invoice.billing_record_id,
+                covered_month=month,
+            ).exists():
+                raise NativeInvoiceIssuedSelected(
+                    "selected invoice has an issued native document; use the native correction workflow"
+                )
+            if invoice.payment_status in (PaymentStatus.PAID, PaymentStatus.PARTIAL):
+                raise PaidInvoiceSelected(
+                    f"Invoice {invoice.pk} is paid; refund manually in Invoice Ninja."
+                )
+            if not invoice.external_invoice_id and invoice.sent_at is not None:
+                raise DiscontinuationInvoiceError(
+                    "Rēķins atzīmēts kā nosūtīts, bet trūkst Invoice Ninja identifikatora."
+                )
+            if invoice.external_invoice_id and invoice.external_status not in (
+                "created",
+                "sent",
+            ):
+                raise DiscontinuationInvoiceError(
+                    f"Rēķinam {invoice.pk} nav derīgs Invoice Ninja statuss."
+                )
+
+        adjustments: list = []
+        invoice_actions: list[tuple[int, str]] = []
+        now = timezone.now()
+        for invoice in selected:
+            if not invoice.external_invoice_id and invoice.sent_at is None:
+                invoice.cancelled_at = now
+                invoice.cancellation_reason = reason
+                invoice.save(
+                    update_fields=["cancelled_at", "cancellation_reason", "updated_at"]
+                )
+                continue
+
             invoice.cancelled_at = now
             invoice.cancellation_reason = reason
+            if invoice.external_status == "created":
+                invoice.external_cancellation_action = "archive"
+            else:
+                invoice.external_cancellation_action = "cancel"
+            invoice.external_cancellation_status = "pending"
+            invoice.external_cancellation_error_code = ""
             invoice.save(
-                update_fields=["cancelled_at", "cancellation_reason", "updated_at"]
+                update_fields=[
+                    "cancelled_at",
+                    "cancellation_reason",
+                    "external_cancellation_action",
+                    "external_cancellation_status",
+                    "external_cancellation_error_code",
+                    "updated_at",
+                ]
             )
-            continue
+            invoice_actions.append((invoice.pk, invoice.external_cancellation_action))
 
-        invoice.cancelled_at = now
-        invoice.cancellation_reason = reason
-        if invoice.external_status == "created":
-            invoice.external_cancellation_action = "archive"
-        else:
-            invoice.external_cancellation_action = "cancel"
-        invoice.external_cancellation_status = "pending"
-        invoice.external_cancellation_error_code = ""
-        invoice.save(
-            update_fields=[
-                "cancelled_at",
-                "cancellation_reason",
-                "external_cancellation_action",
-                "external_cancellation_status",
-                "external_cancellation_error_code",
-                "updated_at",
-            ]
-        )
-        invoice_actions.append((invoice.pk, invoice.external_cancellation_action))
-
-    return adjustments, invoice_actions
+        return adjustments, invoice_actions
 
 
 def create_draft_billing_for_member(member, agreement):
@@ -663,7 +715,11 @@ def materialize_installments(record):
 
     rows = [
         BillingInvoice.objects.create(
-            billing_record=record, sequence=i, due_date=due, amount=amount
+            billing_record=record,
+            sequence=i,
+            due_date=due,
+            covered_month=due.replace(day=1),
+            amount=amount,
         )
         for i, (due, amount) in enumerate(schedule, start=1)
     ]

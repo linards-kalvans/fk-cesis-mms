@@ -161,14 +161,25 @@ when `agreement` is non-null (i.e. post-approval).{% endcomment %}
           <tbody>
             {% for invoice in discontinuation_invoice_candidates %}
             <tr>
-              <td><input type="checkbox" name="selected_invoices" value="{{ invoice.pk }}"></td>
+              <td>
+                {% if invoice.selectable %}
+                  <input type="checkbox" name="selected_invoices" value="{{ invoice.pk }}">
+                {% else %}
+                  <input type="checkbox" disabled title="{{ invoice.selectable_reason }}" aria-label="Rēķinu #{{ invoice.sequence }} nevar atlasīt">
+                {% endif %}
+              </td>
               <td>{{ invoice.billing_record.season }}</td>
               <td>{{ invoice.sequence }}</td>
               <td>{{ invoice.due_date|date:"d.m.Y" }}</td>
               <td>{{ invoice.amount }}</td>
               <td>{{ invoice.external_invoice_id|default:"—" }}</td>
               <td>{{ invoice.get_payment_status_display|default:"—" }}</td>
-              <td>{{ invoice.proposed_action }}</td>
+              <td>
+                {{ invoice.proposed_action }}
+                {% if not invoice.selectable %}
+                  <br><small>{{ invoice.selectable_reason }}</small>
+                {% endif %}
+              </td>
             </tr>
             {% endfor %}
           </tbody>

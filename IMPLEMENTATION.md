@@ -1,286 +1,90 @@
-# W2 D3 — local native synthetic delivery recovery (implementation report)
+# W2 D4 — native TEST invoice corrections and termination (implementation report)
 
-Local synthetic / TEST-only increment; review and independent acceptance are pending.
-No real mail, provider, worker/scheduler change, batch sending, live approval, payment
-state, invoice numbering, production access, deployment or activation is included.
-`ACCEPTANCE.md` and `tests/acceptance/w2_recovery/test_recovery.py` are unchanged.
+Local synthetic / TEST-only increment. DEC-2 and DEC-4 remain open; no live legal, tax, refund, provider, email, deployment or activation behavior is included. Frozen `ACCEPTANCE.md` and `tests/acceptance/` were not modified in this fix iteration.
 
-## What changed
+## Fix-iteration changes on top of candidate e71af7d (frozen base 1d1621c)
 
-### Product code
+1. **Durable synthetic termination evidence.**
+   - Added `NativeInvoiceTerminationEvidence` (`record`, `actor`, `source_id`, unique `(record, source_id)`) and additive migration `apps/billing/migrations/0021_nativeinvoiceterminationevidence.py`.
+   - Added default-empty process-owned setting `NATIVE_INVOICE_TEST_TERMINATION_FIXTURES: dict[str, str]`.
+   - Added internal `record_synthetic_termination_evidence(*, record, actor, source_id)` requiring correction gate, valid configured TEST series, dedicated `billing.correct_native_invoice` permission, confirmed local record (no conflicting legacy/provider state), exact allowlist match and the billing-record self-lock; preserves record, actor and source.
+   - Termination preview and confirmation require both current mapping and durable evidence under lock; absent/revoked/removed/changed/conflicting evidence and legacy/provider conflicts fail closed. Attestation identity and state are bound into the preview fingerprint.
+   - Reached effective date is now enforced at both preview and confirmation.
+2. **Document access fencing.**
+   - Correction-only direct (`billing:native-download`) and Hub (`admin_hub:native-download`) original PDF access and correction GET require the enabled D4 gate and a validated TEST document, with existing application scope and no-store preserved. Issuer original PDF access stays independent of the D4 gate/series. D3 recovery behavior remains unchanged.
+3. **Balance, provider-state and validation hardening.**
+   - No numeric balance presentation while payment evidence is missing/conflicting/stale; previews show verified current balance plus resulting balance/action; confirmation responses recompute fresh committed balance/state rather than reusing stale context.
+   - Record/installment paid, partially paid, positive-payment, balance or legacy-provider mirror states are rejected as unsafe; legacy fields are never proof of zero. Materialized cancellation now rejects local paid/partial/positive-payment mirrors even with blank external fields.
+   - Unknown/invalid/negative allocation hook values are rejected rather than coerced to zero; corrupt negative outstanding balances are returned unclamped and rejected by correction validation.
+   - Raw amount and reason length/format are bounded before Decimal conversion, hashing or signing.
+4. **Hub discoverability and termination form scope.**
+   - Normal Hub billing surface now exposes correction and termination links to correction-only staff under the D4 gate (and correction links on issuer rows) without granting issue/send; hidden when the gate is off.
+   - Termination entry lists selectable derived months as repeated `covered_month` checkboxes alongside materialized installment controls, uses plan/document currency and localized action labels/results; preview/result avoid stale context and keep reasons out of URLs/audits.
+5. **Locking.**
+   - Legacy discontinuation now takes the shared BillingRecord self-lock (records ascending, then matching documents ascending) around the native-target check and mutation; ordinary legacy targets and empty selection behavior remain unchanged.
+   - Service locks use `select_for_update(of=("self",))`; termination confirmation locks only affected documents and associated correction rows after the record lock; correction and audit remain one append-only transaction.
 
-1. **`apps/billing/models.py` — durable history and recovery state.**
-   - `NativeInvoiceDeliveryAttempt.Status` gains `rejected` (proven pre-acceptance
-     refusal) and `closed` (staff acknowledgement without another send); `failed`
-     and `unknown` remain the ambiguous outcomes.
-   - `NativeInvoiceDeliveryAttempt` gains `reserved_at` (when the *current*
-     reservation was committed; set on the initial intent and re-set on the one
-     permitted retry) and `retried_at` (set once, in the same committed
-     reservation as that retry, so the original rejection can never invoke a
-     second send even when the retry itself is rejected).
-   - New append-only `NativeInvoiceDeliveryEvent` (attempt FK, `kind`,
-     `outcome_code`, `actor`) records one row per transition. Its `token`
-     property exposes the English history tokens (`reserved`, `rejected`,
-     `synthetic accepted`, `failed`, `unknown`, `closed`).
-   - `NativeInvoiceDocument.Meta.permissions` adds
-     `recover_native_invoice_delivery`.
-   - Migration `apps/billing/migrations/0019_alter_nativeinvoicedocument_options_and_more.py`
-     is additive (choices/labels, two nullable intent fields, one history table,
-     one permission).
+## Files touched in this fix iteration
 
-2. **`apps/billing/native_delivery.py` — recovery service.**
-   - `RECOVERY_PERMISSION = "billing.recover_native_invoice_delivery"`;
-     `STRANDED_PENDING_DAYS = 30`; `VerifiedSinkRejection` (deterministic sink
-     seam, `outcome_code = "sink_verified_rejection"`);
-     `user_can_recover` / `user_can_use_delivery_surface`.
-   - `deliver()` keeps its single-send contract and now distinguishes, from the
-     sink seam, a *proven* pre-acceptance refusal (`rejected`) from any other
-     exception (`failed`) and an uncertain result (`unknown`). Only `rejected`
-     is retryable; a legacy `failed` row is never retryable.
-   - `reserve_intent()` now stamps `reserved_at` and records a `reserved`
-     history row in the same committed transaction as the audit.
-   - `retry_attempt()`: requires recovery *and* delivery capability, the
-     default-off gate and the TEST series; under
-     `select_for_update()` + `transaction.atomic(durable=True)` it re-reads the
-     attempt by `attempt_id` and document, refuses unless
-     `retry_allowed(attempt)` (`rejected` and `retried_at is None`), re-derives
-     every cleared input (`prepare()`: verified `.invalid` recipient, approved
-     `SITE_URL` link, hash-verified canonical PDF), sets `retried_at` and
-     `reserved_at`, records a history row and the redacted `retry_reserved`
-     audit, and only after that commit calls the sink once. The original
-     `requested_by` is never overwritten. A failed reservation audit rolls the
-     whole reservation back.
-   - `close_attempt()`: requires the recovery capability, gate and TEST series;
-     under the same row lock it refuses `accepted`, `closed` and a fresh
-     `pending`, and closes `failed` / `unknown` / `rejected` or a stranded
-     `pending`. Records `closed_without_send` and a `closed` history row plus the
-     redacted `closed` audit in one committed transaction. A legacy row without
-     history first records its prior classification (`failed`/`unknown`/
-     `reserved`/… with its original outcome code) so closing never erases it.
-   - `is_stranded()` / `reservation_moment()`: the 30-day threshold ages the
-     **current** reservation (`reserved_at`, falling back to `created_at` for
-     legacy rows), so a fresh retry of an old intent cannot be closed.
-   - `_settle()`: runs under the same attempt row lock in a transaction, commits
-     state and history together, never reopens a `closed` attempt or downgrades
-     an `accepted` one with a late ambiguous/rejected outcome, preserves a
-     genuine late acceptance (upgrading `closed` → `accepted` while keeping the
-     closure event), and never duplicates an acceptance event.
-   - `recovery_actions()` is the single capability/state-gated source for the
-     rendered actions. Logs stay redacted (no recipient, link, PII, free text or
-     raw exception).
+- Product: `apps/billing/models.py`, `apps/billing/migrations/0021_nativeinvoiceterminationevidence.py` (new), `apps/billing/native_corrections.py`, `apps/billing/native_views.py`, `apps/billing/native_issuance.py`, `apps/billing/services.py`, `apps/admin_hub/native.py`, `apps/admin_hub/native_views.py`, `fk_cesis_mms/settings.py`, `templates/admin_hub/billing.html`, `templates/admin_hub/native_correction.html`, `templates/admin_hub/native_termination_correction.html`, `docs/w2-native-corrections-design.md`, `IMPLEMENTATION.md`.
+- Tests: `tests/billing/test_native_corrections.py` (expanded to 18 focused tests).
 
-3. **`apps/billing/native_views.py` — shared staff surface.**
-   - `delivery_response()` POST accepts only `action=deliver|retry|close` (absent
-     = `deliver`, preserving old callers) plus `attempt_id` for recovery; an
-     unknown action is 400, a mismatched/absent attempt is 409 from the service.
-     GET passes the history rows and action flags to the template.
-   - Only a viewer with the delivery capability receives the synthetic recipient
-     in context; a recovery-only viewer gets it redacted
-     (`recipient_redacted`).
-   - `native_invoice_delivery` (direct staff endpoint) accepts either the
-     delivery or the recovery capability; the service re-checks both.
+## Exact commands and actual results (sequential, disposable PostgreSQL 18.6 + pinned Chromium)
 
-4. **`apps/admin_hub/native_views.py`, `apps/admin_hub/native.py`,
-   `templates/admin_hub/billing.html`.** The Hub delivery route allows the
-   delivery-or-recovery surface; the Hub billing row always links to the
-   delivery page ("Piegādes vēsture") when the viewer has either capability, so
-   the issued invoice's durable history is reachable in every state.
+Prerequisites exported: `DATABASE_URL` disposable PostgreSQL 18.6, `W2_STRICT_ACCEPTANCE=1`, `W2_CHROME_HEADLESS_SHELL` pinned executable.
 
-5. **`templates/admin_hub/native_delivery.html`, `templates/billing/native_delivery.html`.**
-   Show the attempt status, the durable history tokens, the single retry form
-   (`action=retry`, CSRF, `attempt_id`) when permitted and the explicit close
-   form (`action=close`, CSRF, `attempt_id`) when closable, the stranded-pending
-   explanation, and a redacted recipient for recovery-only viewers. A CSRF token
-   is always present for an existing attempt.
-
-### Tests and docs
-
-6. **`tests/billing/test_native_delivery_recovery.py` (new, 29 tests).**
-   Capability split; retryable/closable state matrix; 30-day stranded threshold;
-   verified rejection recorded and never auto-retried; retry reserves → audits →
-   sends the same canonical PDF to the verified synthetic recipient → replay
-   never resends; audit failure rolls reservation back; ambiguous `failed`/
-   `unknown` never retried; legacy `failed` never retryable; execution-time
-   revalidation (series, tampered PDF, `SITE_URL`, recipient); both capabilities
-   and the gate; ambient-transaction refusal; closure is explicit/no-send/no
-   acceptance and redacted; fresh vs stranded pending; late acknowledgement
-   preserved and never resends; close audit failure rollback; unknown action /
-   attempt refusal; Hub billing link in every state; regression tests for the
-   three review findings: at most one retry with original `requested_by`
-   preserved even when the retry rejects, reservation-aged stranded threshold
-   after a retry, atomic settlement with no reopen/downgrade and preserved late
-   acceptance, legacy prior classification on closure, and recovery-only
-   recipient redaction.
-
-7. **Docs.** `docs/w2-native-billing-delivery-plan.md` (D3 local recovery
-   behavior, threshold, evidence, limits, DEC-7 open) and `AGENTS.md` Current
-   Status entry updated; this `IMPLEMENTATION.md` rewritten (the previous D2
-   batch report remains in Git history).
-
-## Follow-up (candidate delta after independent review)
-
-The independent review approved the candidate and found a normal-path usability
-gap: recovery-only staff (the `billing.recover_native_invoice_delivery`
-capability without delivery/issuance) had no discoverable path to an issued
-TEST invoice's delivery history.
-
-- **Hub billing page** (`apps/admin_hub/native.py`, `templates/admin_hub/billing.html`):
-  when the viewer has the recovery capability and the local delivery gate is
-  on, a narrow "Piegādes vēsture" card lists only issued **TEST** documents that
-  already have a delivery attempt, each linking to the existing application-
-  scoped delivery history page. It shows no issuance preview form, no PDF
-  download link, no initial-send button and never non-TEST documents or
-  documents without an attempt. Issue-capable viewers keep the unchanged full
-  panel (and do not get a duplicate card). With the gate off the card is
-  absent; a staff member without the recovery capability sees nothing.
-- **Django billing-record admin page** (`apps/billing/admin.py`,
-  `templates/admin/billing/billingrecord/change_form.html`): a recovery-only
-  viewer who can view that admin page (Django admin permission check) gets the
-  same narrow TEST-with-attempt delivery-history list (`billing:native-delivery`
-  links). `BillingRecordAdmin.get_fields` now omits the `native_issuance`
-  fieldset field for non-issuers — view-only admin users receive every fieldset
-  field as read-only, so filtering the fieldset (not just `readonly_fields`) is
-  what keeps issuance preview/download links from rendering for a
-  recovery-only or other non-issuing viewer. No new permission is granted to
-  anyone; every service/view check is unchanged.
-- **Focused regression tests added** in
-  `tests/billing/test_native_delivery_recovery.py` (now 32 tests):
-  recovery-only Hub discovery is narrow/gated/does not widen issuance or PDF
-  download and leaves the issuer panel unchanged; recovery-only Django admin
-  discovery is narrow/gated and the admin page stays 403 without the
-  billing-record view permission; a retry/close posted with an attempt ID that
-  belongs to another invoice is refused (`unknown_attempt`, 409) at the view and
-  service with no sink call and no change to the other invoice's attempt.
-
-### Candidate-delta evidence (2026-12-14 follow-up, disposable PostgreSQL 18.6)
-
-Same disposable setup (`127.0.0.1:32791/w2_recovery`, `W2_STRICT_ACCEPTANCE=1`,
-pinned Chromium 1254). Zero failures/skips.
-
-```text
-$ uv run --no-sync pytest -q tests/billing/test_native_delivery_recovery.py
-32 passed, 22 warnings in 20.63s
-
-$ uv run --no-sync pytest -q tests/billing/test_native_delivery_recovery.py tests/billing/test_native_delivery.py tests/billing/test_native_issuance.py tests/admin_hub/test_hub_native.py tests/billing/test_billing_admin.py tests/acceptance/w2_recovery
-165 passed, 106 warnings in 84.69s
-
-$ uv run --no-sync pytest -q tests/acceptance/w2_native tests/acceptance/w2_delivery tests/acceptance/w2_hub tests/acceptance/w2_portal_polish tests/acceptance/w2_batch
-39 passed, 36 warnings in 48.27s
-
-$ uv run --no-sync ruff check .
-All checks passed!
-
-$ uv run --no-sync python manage.py makemigrations --check --dry-run
-No changes detected
-
-$ uv run --no-sync mypy .
-Only the two pre-existing tests/admin_hub/test_hub_native.py:65,69 reverse() errors (baseline); no new errors.
-```
-
-Frozen acceptance (`ACCEPTANCE.md`, `tests/acceptance/**`) is unchanged. The
-full project suite was not run in this follow-up; independent testing and final
-acceptance run separately.
-
-## Files touched
-
-- `apps/billing/models.py`
-- `apps/billing/native_delivery.py`
-- `apps/billing/native_views.py`
-- `apps/billing/migrations/0019_alter_nativeinvoicedocument_options_and_more.py` (new)
-- `apps/admin_hub/native.py`
-- `apps/admin_hub/native_views.py`
-- `apps/billing/admin.py`
-- `templates/admin_hub/native_delivery.html`
-- `templates/admin_hub/billing.html`
-- `templates/billing/native_delivery.html`
-- `templates/admin/billing/billingrecord/change_form.html`
-- `tests/billing/test_native_delivery_recovery.py` (new)
-- `docs/w2-native-billing-delivery-plan.md`
-- `AGENTS.md`
-- `IMPLEMENTATION.md`
-
-Untouched: `ACCEPTANCE.md`, `tests/acceptance/**` (frozen), `VERDICT.md`,
-existing acceptance suites and expected assertions.
-
-## Local behavior summary
-
-- Statuses: `pending`, `accepted`, `rejected`, `failed`, `unknown`, `closed`.
-- Retry is allowed only for `rejected` **and** `retried_at is None` (at most one
-  explicit retry of the original rejection). Retry needs
-  `billing.recover_native_invoice_delivery` **and** `billing.deliver_native_invoice`.
-- Close needs `billing.recover_native_invoice_delivery`; allowed for `failed`,
-  `unknown`, `rejected`, and `pending` only when older than **30 days** from the
-  current reservation (`reserved_at`). Refused for `accepted`, `closed` and a
-  fresh `pending`.
-- Settlement is atomic under the attempt row lock; late ambiguous/rejected
-  outcomes never reopen `closed` or downgrade `accepted`; a genuine late
-  acceptance is preserved. Closing a legacy row with no history records its
-  prior classification first.
-- Audit: existing `native_invoice_delivery` action with redacted outcomes
-  (`reserved`, `rejected`, `retry_reserved`, `accepted`, `failed`, `unknown`,
-  `closed`) and metadata keys `series`, `number`, `covered_month`, `outcome`.
-- Limits: local synthetic in-memory sink only; no real mail/provider/worker/
-  scheduler/batch/live approval/payment/numbering/deployment; DEC-7 live policy
-  remains open.
-
-## Exact commands to run tests
-
-All commands are run from the repository root with a disposable PostgreSQL 18
-database (never the primary `.env` / root DB). Example disposable database used
-in this session: `postgres://w2_recovery:w2recovery@127.0.0.1:32790/w2_recovery`
-(`psql "$DATABASE_URL" -Atc 'SHOW server_version'` → `18.6`).
+### Targeted frozen acceptance (criterion 12, includes new security boundary tests)
 
 ```bash
-export UV_PROJECT_ENVIRONMENT=/data/applications/home/linards/projects/fk-cesis-mms/.venv
-export DATABASE_URL=postgres://<user>:<password>@127.0.0.1:<port>/<disposable_db>
-export W2_STRICT_ACCEPTANCE=1
-export W2_CHROME_HEADLESS_SHELL=/home/linards/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell
-
-# Focused unit tests (new recovery tests + existing delivery and Hub native tests)
-uv run --no-sync pytest -q tests/billing/test_native_delivery_recovery.py
-uv run --no-sync pytest -q tests/billing/test_native_delivery.py
-uv run --no-sync pytest -q tests/admin_hub/test_hub_native.py
-
-# Frozen D3 recovery acceptance (criterion 9 combined)
-uv run --no-sync pytest -q tests/acceptance/w2_recovery
-
-# Criterion 8 regression acceptance suites
-uv run --no-sync pytest -q tests/acceptance/w2_native tests/acceptance/w2_delivery tests/acceptance/w2_hub tests/acceptance/w2_portal_polish tests/acceptance/w2_batch
-uv run --no-sync ruff check .
-uv run --no-sync python manage.py makemigrations --check --dry-run
+uv run --python 3.14 pytest -q tests/acceptance/w2_corrections tests/acceptance/w2_native tests/acceptance/w2_hub tests/acceptance/w2_batch tests/acceptance/w2_delivery tests/acceptance/w2_portal_polish tests/acceptance/w2_recovery
 ```
 
-Individual frozen criterion commands are listed in `ACCEPTANCE.md` (e.g.
-`uv run --no-sync pytest -q tests/acceptance/w2_recovery/test_recovery.py::test_known_rejection_retry_owner_and_replay`).
+- **104 passed, 0 failed/errors/skips** (includes all 58 `tests/acceptance/w2_corrections` tests: 26 corrections + 16 native boundaries + 16 security boundary; browser preview/confirm and D3 recovery pass).
 
-## Evidence from this implementation session (2026-12-14)
+### Focused and affected unit tests
 
-Disposable PostgreSQL 18.6 at `127.0.0.1:32790/w2_recovery`; `W2_STRICT_ACCEPTANCE=1`;
-pinned `chromium_headless_shell-1254`. Zero failures and zero skips in every run below.
-
-```text
-$ psql "$DATABASE_URL" -Atc 'SHOW server_version'   (via docker exec psql)
-18.6
-
-$ uv run --no-sync pytest -q tests/billing/test_native_delivery.py tests/billing/test_native_delivery_recovery.py tests/admin_hub/test_hub_native.py tests/acceptance/w2_recovery
-99 passed, 82 warnings in 68.18s   (exit=0)
-  = 47 existing delivery unit tests + 29 recovery unit tests
-    + 16 Hub native unit tests + 7 frozen recovery acceptance tests
-
-$ uv run --no-sync pytest -q tests/acceptance/w2_native tests/acceptance/w2_delivery tests/acceptance/w2_hub tests/acceptance/w2_portal_polish tests/acceptance/w2_batch
-39 passed, 36 warnings in 54.41s   (exit=0)
-
-$ uv run --no-sync ruff check .
-All checks passed!   (exit=0)
-
-$ uv run --no-sync python manage.py makemigrations --check --dry-run
-No changes detected   (exit=0)
-
-$ uv run --no-sync mypy .
-2 errors: pre-existing tests/admin_hub/test_hub_native.py:65 and :69 (reverse() return Any), identical to baseline commit 16abb2b; no new errors introduced.
+```bash
+uv run --python 3.14 pytest -q tests/billing/test_native_corrections.py tests/billing/test_native_issuance.py tests/billing/test_native_delivery.py tests/billing/test_native_delivery_recovery.py tests/billing/test_discontinuation_adjustments.py tests/billing/test_materialize_installments.py tests/admin_hub/test_hub_native.py tests/admin_hub/test_hub_billing.py tests/admin_hub/test_hub_native_batch.py
 ```
 
-Not run in this implementation session: the full project suite (deliberately
-deferred to the independent testing round) and any real mail/provider/browser
-tunnel/deployment. Independent testing, code review, security review and final
-`VERDICT.md` remain the next step; no push was performed.
+- **214 passed, 0 failed/errors/skips** (18 in `tests/billing/test_native_corrections.py`).
+
+### Static / schema checks
+
+```bash
+uv run ruff check .
+uv run mypy apps/billing/native_corrections.py apps/admin_hub/native_views.py apps/admin_hub/native.py apps/billing/native_views.py apps/billing/native_delivery.py apps/billing/native_issuance.py apps/billing/services.py tests/billing/test_native_corrections.py
+uv run python manage.py check
+uv run python manage.py makemigrations --check --dry-run
+```
+
+- Ruff: `All checks passed!`
+- Touched-file mypy: `Success: no issues found in 8 source files` (full-repo mypy retains only pre-existing baseline test annotation errors).
+- Django check: no issues; migration drift: `No changes detected`.
+
+## Risks / limits
+
+- Local synthetic TEST-only behavior; live policy (DEC-2/DEC-4), legal/tax/VAT, paid-invoice adjustments, refunds, D5 receipt/allocation workflow, bank import, provider writes, live email and deployment remain open/out of scope.
+- Full independent suite and review remain the next phase; this iteration ran targeted strict acceptance and affected unit tests only as instructed.
+
+## Second fix iteration (frozen base `bb4a4e1`)
+
+- Termination confirmation now locks the shared lifecycle hierarchy after the financial parents/documents: affected existing `Agreement` rows ascending, then `Member` row, then associated correction rows. It re-reads/assigns the locked member and agreement before revalidating evidence, termination status, reached effective date, current-agreement identity/state and signed preview fingerprint, and holds those locks through correction and audit commit. Current-agreement identity is included in the preview state.
+- Brought current-agreement replacement and lifecycle writers into compatible order: `create_agreement_for_member`/`regenerate_agreement` lock existing agreement then member, re-read current and retry on changed row; `start_material_amendment` locks agreement then member and re-reads signed state; `discontinue_agreement` runs financial record/document locking first and then locks agreement/member with stale revalidation. Legacy billing/discontinuation behavior and D3/D4/D5 lock ordering remain preserved.
+- Termination confirmation never re-acquires Agreement/Document/Installment locks after locking Member: linked Agreement must be present in the pre-Member locked Agreement set and the authoritative current Agreement must also be inside that set, otherwise the transaction fails closed with stale-state rejection; post-lock document/installment reads use the already-held locks.
+- Added two focused lifecycle-staleness unit tests; frozen `test_lifecycle_race.py` passes both parameterized PostgreSQL races.
+- Updated `docs/w2-native-corrections-design.md` with the extended hierarchy and audited writer table.
+
+### Second-iteration verification (sequential, PostgreSQL 18.6 + pinned Chromium)
+
+- `uv run --python 3.14 pytest -q tests/acceptance/w2_corrections/test_lifecycle_race.py`: **2 passed, 0 skipped**.
+- Focused lifecycle regressions (`tests/agreements/test_agreement_services.py`, `test_lifecycle_services.py`, `test_document_backend.py`, `test_local_lifecycle.py`, `tests/billing/test_discontinuation_adjustments.py`, `tests/billing/test_native_corrections.py`, `tests/admin_hub/test_hub_native.py`, `tests/admin_hub/test_hub_billing.py`): **170 passed, 0 failed/errors/skips** (20 in `test_native_corrections.py`).
+- Strict combined W2 acceptance (criterion 12 command, includes all 60 `w2_corrections` tests including lifecycle race/boundary/security): **106 passed, 0 failed/errors/skips**.
+
+
+## Legacy discontinuation native-target UX/error refinement (post-976ebf8)
+
+- `discontinuation_candidates` now bulk-fetches matching `NativeInvoiceDocument` rows using the shared `invoice_month` covered-month matching and annotates `native_issued`, `selectable`/`selectable_reason` and `proposed_action`. Native-issued installment rows are visibly unselectable with a Latvian reason pointing to the TEST invoice correction workflow; reused by registration admin, Admin Hub and member family hub choosers.
+- `create_discontinuation_adjustments` now raises `NativeInvoiceIssuedSelected(DiscontinuationInvoiceError)` instead of plain `ValueError`; registration admin and member family-hub POST routes catch the typed exception and show the native-specific Latvian staff message (no HTTP 500), while preserving existing locks and ordinary legacy behavior.
+- Added `tests/registrations/test_native_issued_discontinuation.py` proving chooser disablement/reason and crafted/stale POST refusal on both routes with no billing, agreement or audit side effects.
+- Focused verification: `tests/registrations/test_native_issued_discontinuation.py`, `test_admin_agreement_lifecycle.py`, `tests/admin_hub/test_hub_agreement.py`, `test_family_hub_billing.py`, `test_family_hub_actions.py`, `tests/billing/test_discontinuation_adjustments.py`, `test_native_corrections.py`: **144 passed, 0 failed/skipped**; plus frozen `test_legacy_discontinuation_refuses_issued_native_target` and lifecycle race tests pass; Ruff/migration checks clean.

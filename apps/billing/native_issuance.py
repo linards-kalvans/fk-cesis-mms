@@ -279,6 +279,23 @@ def _covered_month(invoice: Any) -> str:
     return f"{invoice.due_date.year:04d}-{invoice.due_date.month:02d}"
 
 
+def _cancelled_covered_months(record: Any) -> set[str]:
+    """Derived schedule cancellations recorded as durable correction events."""
+    record_pk = getattr(record, "pk", None)
+    if not record_pk:
+        return set()
+    from apps.billing.models import NativeInvoiceCorrection
+
+    return set(
+        NativeInvoiceCorrection.objects.filter(
+            billing_record_id=record_pk,
+            kind=NativeInvoiceCorrection.Kind.CANCEL,
+        )
+        .exclude(covered_month="")
+        .values_list("covered_month", flat=True)
+    )
+
+
 def _materialized_obligations(record: Any) -> dict[str, Decimal] | None:
     """Return stored installment amounts, or ``None`` when nothing is stored.
 
@@ -326,9 +343,14 @@ def installment_obligations(record: Any) -> dict[str, Decimal]:
     so issued amounts match what the club already agreed to bill. A genuine
     zero-value installment stays eligible in both paths.
     """
+    cancelled = _cancelled_covered_months(record)
     materialized = _materialized_obligations(record)
     if materialized is not None:
-        return materialized
+        return {
+            month: amount
+            for month, amount in materialized.items()
+            if month not in cancelled
+        }
 
     from apps.billing.services import derive_installment_schedule
 
@@ -341,7 +363,10 @@ def installment_obligations(record: Any) -> dict[str, Decimal]:
     )
     derived: dict[str, Decimal] = {}
     for due, amount in schedule:
-        derived[f"{due.year:04d}-{due.month:02d}"] = amount
+        month = f"{due.year:04d}-{due.month:02d}"
+        if month in cancelled:
+            continue
+        derived[month] = amount
     return dict(sorted(derived.items()))
 
 
@@ -592,7 +617,7 @@ def issue_native_invoice(
     month_text = parse_month(month)
     with transaction.atomic():
         record = (
-            BillingRecord.objects.select_for_update()
+            BillingRecord.objects.select_for_update(of=("self",))
             .select_related("plan", "member__guardian")
             .get(pk=record_id)
         )
