@@ -45,6 +45,7 @@ from apps.billing.models import (
 from apps.core.audit import record_audit_event
 from apps.core.models import AuditEvent
 
+READ_PERMISSION = "billing.view_nativepaymentreceipt"
 RECORD_PERMISSION = "billing.record_native_payment_receipt"
 ALLOCATE_PERMISSION = "billing.allocate_native_payment_receipt"
 REVERSE_PERMISSION = "billing.reverse_native_payment_allocation"
@@ -138,8 +139,19 @@ def configured_sources() -> dict[str, str]:
             continue
         if not key or key != key.strip() or len(key) > 255:
             continue
+        if not label.strip():
+            continue
         result[key] = label
     return result
+
+
+def reconciliation_boundary_open() -> bool:
+    """True only for the explicit local TEST gate, series and source map."""
+    return bool(
+        reconciliation_enabled()
+        and native_issuance.configured_series()
+        and configured_sources()
+    )
 
 
 def _require_boundary() -> None:
@@ -161,11 +173,18 @@ def _staff_capability(user: Any, permission: str) -> bool:
 
 
 def user_can_read(user: Any) -> bool:
+    """Active staff with built-in view permission or any D5 write permission."""
     return bool(
-        getattr(user, "is_authenticated", False)
-        and getattr(user, "is_active", False)
-        and getattr(user, "is_staff", False)
+        _staff_capability(user, READ_PERMISSION)
+        or _staff_capability(user, RECORD_PERMISSION)
+        or _staff_capability(user, ALLOCATE_PERMISSION)
+        or _staff_capability(user, REVERSE_PERMISSION)
     )
+
+
+def can_discover_reconciliation(user: Any) -> bool:
+    """Whether the Hub navigation may expose the D5 reconciliation link."""
+    return bool(reconciliation_boundary_open() and user_can_read(user))
 
 
 def user_can_record(user: Any) -> bool:

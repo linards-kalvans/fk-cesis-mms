@@ -12,12 +12,12 @@ from decimal import Decimal
 from typing import Any
 
 from django.contrib.admin.views.decorators import staff_member_required
-from django.http import Http404, HttpResponse, HttpResponseRedirect
+from django.http import HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.views.decorators.http import require_http_methods
 
-from apps.billing import native_corrections, native_issuance
+from apps.billing import native_corrections
 from apps.billing import native_reconciliation as reconciliation
 from apps.billing.models import (
     BillingRecord,
@@ -47,11 +47,7 @@ def _receipt_url(receipt: NativePaymentReceipt) -> str:
 
 
 def _gate_open() -> bool:
-    return bool(
-        reconciliation.reconciliation_enabled()
-        and reconciliation.configured_sources()
-        and native_issuance.configured_series()
-    )
+    return reconciliation.reconciliation_boundary_open()
 
 
 def _outstanding_text(document: NativeInvoiceDocument) -> str:
@@ -61,15 +57,13 @@ def _outstanding_text(document: NativeInvoiceDocument) -> str:
         return ""
 
 
-def _invoice_rows(
+def _visible_documents(
     receipt: NativePaymentReceipt | None,
-    *,
-    preview: reconciliation.AllocationPreview | None = None,
-) -> list[dict[str, Any]]:
-    planned = {}
-    if preview is not None:
-        planned = {item.document.pk: item for item in preview.planned}
-    rows: list[dict[str, Any]] = []
+) -> list[tuple[NativeInvoiceDocument, BillingRecord]]:
+    """Documents in the current TEST/config scope, before any balance read."""
+    if receipt is None:
+        return []
+    visible: list[tuple[NativeInvoiceDocument, BillingRecord]] = []
     documents = list(
         NativeInvoiceDocument.objects.select_related(
             "billing_record", "billing_record__plan"
@@ -77,18 +71,29 @@ def _invoice_rows(
     )
     for document in documents:
         record: BillingRecord = document.billing_record
-        eligible = bool(
-            receipt is not None
-            and reconciliation.document_eligible_for_receipt(
-                document, record, receipt
-            )
-        )
+        if reconciliation.document_eligible_for_receipt(document, record, receipt):
+            visible.append((document, record))
+    return visible
+
+
+def _invoice_rows(
+    receipt: NativePaymentReceipt | None,
+    *,
+    preview: reconciliation.AllocationPreview | None = None,
+) -> tuple[list[dict[str, Any]], set[int]]:
+    planned = {}
+    if preview is not None:
+        planned = {item.document.pk: item for item in preview.planned}
+    rows: list[dict[str, Any]] = []
+    visible = _visible_documents(receipt)
+    visible_ids = {document.pk for document, _record in visible}
+    for document, _record in visible:
         item = planned.get(document.pk)
         if item is not None:
             rows.append(
                 {
                     "document": document,
-                    "eligible": eligible,
+                    "eligible": True,
                     "selected": True,
                     "outstanding_text": item.outstanding_after_text,
                     "allocated_text": item.amount_text,
@@ -98,13 +103,13 @@ def _invoice_rows(
             rows.append(
                 {
                     "document": document,
-                    "eligible": eligible,
+                    "eligible": True,
                     "selected": False,
                     "outstanding_text": _outstanding_text(document),
                     "allocated_text": "",
                 }
             )
-    return rows
+    return rows, visible_ids
 
 
 def _receipt_context(
@@ -120,22 +125,26 @@ def _receipt_context(
     can_allocate = gate_open and reconciliation.user_can_allocate(request.user)
     can_reverse = gate_open and reconciliation.user_can_reverse(request.user)
 
+    raw_rows, visible_ids = _invoice_rows(receipt, preview=preview_allocate)
     allocation_rows = []
     reversals = []
     active_allocations = []
-    if receipt is not None:
+    if receipt is not None and visible_ids:
         allocations = list(
             NativePaymentAllocation.objects.select_related(
                 "document", "actor"
             )
-            .filter(receipt=receipt)
+            .filter(receipt=receipt, document_id__in=visible_ids)
             .order_by("pk")
         )
         reversals = list(
             NativePaymentAllocationReversal.objects.select_related(
                 "allocation__document", "actor"
             )
-            .filter(allocation__receipt=receipt)
+            .filter(
+                allocation__receipt=receipt,
+                allocation__document_id__in=visible_ids,
+            )
             .order_by("pk")
         )
         reversal_by_allocation = {
@@ -156,7 +165,7 @@ def _receipt_context(
     else:
         remainder_text = ""
 
-    rows = _invoice_rows(receipt, preview=preview_allocate)
+    rows = raw_rows
     planned_hidden = []
     if preview_allocate is not None:
         planned_hidden = [
@@ -165,7 +174,11 @@ def _receipt_context(
 
     return {
         "hub_section": "invoices",
-        "receipts": list(NativePaymentReceipt.objects.order_by("-pk")),
+        "receipts": list(
+            NativePaymentReceipt.objects.filter(
+                source__in=sorted(sources)
+            ).order_by("-pk")
+        ),
         "receipt": receipt,
         "remainder_text": remainder_text,
         "sources": sources,
@@ -188,15 +201,22 @@ def _receipt_context(
 @require_http_methods(["GET", "POST"])
 def native_reconciliation(request) -> HttpResponse:
     if not reconciliation.user_can_read(request.user):
-        raise Http404("native reconciliation")
+        return _no_store(HttpResponse(status=404))
 
     if request.method == "GET":
+        if not reconciliation.reconciliation_boundary_open():
+            return _no_store(HttpResponse(status=404))
+        sources = reconciliation.configured_sources()
         receipt = None
         receipt_raw = (request.GET.get("receipt") or "").strip()
         if receipt_raw:
             if not receipt_raw.isdigit():
-                raise Http404("native payment receipt")
-            receipt = get_object_or_404(NativePaymentReceipt, pk=int(receipt_raw))
+                return _no_store(HttpResponse(status=404))
+            receipt = NativePaymentReceipt.objects.filter(
+                pk=int(receipt_raw), source__in=sorted(sources)
+            ).first()
+            if receipt is None:
+                return _no_store(HttpResponse(status=404))
         context = _receipt_context(request, receipt=receipt)
         return _no_store(
             render(request, "admin_hub/native_reconciliation.html", context)

@@ -11,3 +11,16 @@ def get_item(mapping, key):
     if not hasattr(mapping, "get"):
         return ""
     return mapping.get(key, "")
+
+
+@register.simple_tag(takes_context=True)
+def d5_reconciliation_visible(context):
+    """Whether this staff user may discover the D5 reconciliation Hub link."""
+    request = context.get("request")
+    if request is None:
+        return False
+    from apps.billing import native_reconciliation
+
+    return native_reconciliation.can_discover_reconciliation(
+        getattr(request, "user", None)
+    )

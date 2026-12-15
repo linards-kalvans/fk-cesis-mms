@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import date, datetime
 from decimal import Decimal
 from unittest.mock import patch
@@ -10,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Permission
 from django.test import Client
 from django.urls import reverse
 
@@ -312,10 +314,22 @@ def test_view_requires_permission_and_gate(configured, scenario):
     client.force_login(staff)
     assert client.get(url).status_code == 200
     reader = get_user_model().objects.create_user("d5reader", is_staff=True)
+    unrelated = Client()
+    unrelated.force_login(reader)
+    assert unrelated.get(url).status_code == 404
+    reader.user_permissions.add(
+        Permission.objects.get(
+            content_type__app_label="billing",
+            codename="view_nativepaymentreceipt",
+        )
+    )
     reader_client = Client()
     reader_client.force_login(reader)
     page = reader_client.get(url)
     assert page.status_code == 200
+    assert not re.search(
+        r"<form\b[^>]*\bdata-d5-form=", page.content.decode()
+    )
     response = reader_client.post(
         url,
         {
@@ -329,12 +343,13 @@ def test_view_requires_permission_and_gate(configured, scenario):
     )
     assert response.status_code == 403
     configured.NATIVE_INVOICE_TEST_RECONCILIATION_ENABLED = False
-    post_page = client.get(url)
-    assert post_page.status_code == 200
+    assert reader_client.get(url).status_code == 404
     response = client.post(
         url,
         {
-            "csrfmiddlewaretoken": client.cookies["csrftoken"].value,
+            "csrfmiddlewaretoken": client.cookies.get("csrftoken").value
+            if "csrftoken" in client.cookies
+            else "",
             "intent": "record",
             "source": SOURCE,
             "reference": REFERENCE,
@@ -345,3 +360,55 @@ def test_view_requires_permission_and_gate(configured, scenario):
     )
     assert response.status_code == 403
     assert not NativePaymentReceipt.objects.exists()
+
+
+def test_read_scope_filters_removed_sources_and_ineligible_documents(
+    configured, scenario
+):
+    _records, documents, staff = scenario
+    allowed, excluded = documents
+    url = reverse("admin_hub:native-reconciliation")
+    receipt = native_reconciliation.record_receipt(
+        actor=staff,
+        source=SOURCE,
+        reference=REFERENCE,
+        amount="120.00",
+        currency="EUR",
+        value_date="2026-05-08",
+    )
+    preview = native_reconciliation.preview_allocation(
+        actor=staff,
+        receipt_id=receipt.pk,
+        documents=[excluded.pk],
+        amounts=["10.00"],
+    )
+    native_reconciliation.confirm_allocation(
+        actor=staff,
+        token=preview.token,
+        receipt_id=str(receipt.pk),
+        documents=[str(excluded.pk)],
+        amounts=["10.00"],
+        operation_id=preview.operation_id,
+    )
+    NativeInvoiceDocument.objects.filter(pk=excluded.pk).update(
+        series="LIVE-READ-SENTINEL"
+    )
+    reader = get_user_model().objects.create_user("d5scope", is_staff=True)
+    reader.user_permissions.add(
+        Permission.objects.get(
+            content_type__app_label="billing",
+            codename="view_nativepaymentreceipt",
+        )
+    )
+    reader_client = Client()
+    reader_client.force_login(reader)
+    detail = reader_client.get(url, {"receipt": receipt.pk})
+    assert detail.status_code == 200
+    content = detail.content.decode()
+    assert allowed.number_display in content
+    assert excluded.number_display not in content
+    assert f'data-d5-invoice="{excluded.pk}"' not in content
+    assert f'data-d5-document="{excluded.pk}"' not in content
+    configured.NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES = {}
+    assert reader_client.get(url).status_code == 404
+    assert reader_client.get(url, {"receipt": receipt.pk}).status_code == 404

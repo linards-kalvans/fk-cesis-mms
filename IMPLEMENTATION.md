@@ -139,3 +139,70 @@ With that correction all **50** D5 acceptance tests pass, including all **5**
 race tests, and the full `tests/acceptance` suite passes **177 passed, 0
 skipped** (using isolated disposable PostgreSQL 18.6 and headless Chromium). No
 product-side workaround is used.
+
+## Security read-scope fix (follow-up to `1eefe8e`)
+
+Addressed both blocking findings from independent security review:
+
+- **Read authorization:** `apps.billing.native_reconciliation` now accepts
+  `billing.view_nativepaymentreceipt` (the built-in view permission) or any one
+  of the three D5 write permissions for active staff reads. Inactive staff,
+  nonstaff users, and staff with only unrelated or issuance permissions are
+  refused with a no-data 404. `apps/admin_hub/templatetags/hub_tags.py` and
+  `templates/admin_hub/base_hub.html` gate the Hub navigation link with the same
+  capability plus an open valid TEST boundary, evaluated per request.
+- **Gate and scope on GET:** list and direct detail refuse access (no-store
+  404) unless the D5 gate, valid configured TEST series and valid configured
+  source map are all active. Receipt list/detail are filtered to currently
+  configured sources on each GET; a removed source disappears from the list and
+  is not readable by direct `?receipt=` URL.
+- **TEST/provider document visibility:** invoice rows and history are filtered
+  through the same eligibility scope (TEST series, configured series, currency,
+  confirmed record, no provider/legacy marker or ambiguous provider state, no
+  terminal void) before any `native_corrections.outstanding(...)` balance read
+  or template exposure. Allocations/reversals linked to out-of-scope documents
+  are removed from receipt history.
+- Read-only view permission renders no `data-d5-form` write forms; distinct
+  write permissions and all existing write/audit/lock/D4 semantics are
+  preserved. No frozen input or Python shim was added.
+
+### Follow-up files touched
+
+- `apps/billing/native_reconciliation.py`
+- `apps/admin_hub/reconciliation_views.py`
+- `apps/admin_hub/templatetags/hub_tags.py`
+- `templates/admin_hub/base_hub.html`
+- `tests/billing/test_native_reconciliation.py`
+- `IMPLEMENTATION.md`
+
+### Exact follow-up verification results
+
+Run with Python 3.14 via `uv`, an isolated disposable PostgreSQL 18.6
+`DATABASE_URL`, `W2_STRICT_ACCEPTANCE=1` and the headless Chromium shell:
+
+```bash
+uv run --python 3.14 pytest -q tests/billing/test_native_reconciliation.py tests/billing/test_native_corrections.py
+# 25 passed
+
+uv run --python 3.14 pytest --collect-only -q tests/acceptance/w2_reconciliation
+# 65 tests collected
+
+uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_read_scope.py
+# 15 passed
+
+uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_entry.py \
+  -k 'default_off or distinct_permissions or missing_csrf or boundary_rechecked'
+# 9 passed
+
+uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_ledger.py -k revoking
+# 2 passed
+
+uv run --python 3.14 pytest -q tests/acceptance
+# 192 passed, 0 skipped
+
+uv run --python 3.14 ruff check .
+# All checks passed!
+
+uv run --python 3.14 python manage.py makemigrations --check --dry-run
+# No changes detected
+```

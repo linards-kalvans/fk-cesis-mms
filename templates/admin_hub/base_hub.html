@@ -1,4 +1,4 @@
-{% load static %}<!DOCTYPE html>
+{% load static hub_tags %}<!DOCTYPE html>
 <html lang="lv">
 <head>
   <meta charset="UTF-8">
@@ -20,10 +20,11 @@
         <div class="hub-brand__sub">Administrācija</div>
       </div>
     </div>
+    {% d5_reconciliation_visible as d5_reconciliation_visible %}
     <nav class="hub-nav">
       <a href="{% url 'admin_hub:queue' %}" class="{% if hub_section == 'queue' %}is-active{% endif %}">Pieteikumi</a>
       <a href="{% url 'admin_hub:invoices' %}" class="{% if hub_section == 'invoices' %}is-active{% endif %}">Rēķini</a>
-      <a href="{% url 'admin_hub:native-reconciliation' %}">Saskaņošana</a>
+      {% if d5_reconciliation_visible %}<a href="{% url 'admin_hub:native-reconciliation' %}">Saskaņošana</a>{% endif %}
       <a href="{% url 'admin_hub:exports' %}" class="{% if hub_section == 'exports' %}is-active{% endif %}">Eksporti</a>
       {% block hub_nav_extra %}{% endblock %}
       <a href="{% url 'admin:index' %}">Django admin</a>
