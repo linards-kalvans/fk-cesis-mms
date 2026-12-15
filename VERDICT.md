@@ -1,121 +1,139 @@
-# W2 D4 final acceptance verdict
+# W2 D5 manual TEST reconciliation — final acceptance verdict
 
-Candidate: `f6847510726ae19bb6fd454ef80e8634a70db118` (HEAD verified).
+Candidate: `aab45a3bc3b4b6b69f8478a639cec1e715a44cc1` (HEAD verified before the run). Frozen acceptance inputs had no changes relative to HEAD.
 
-Executed sequentially in this worktree against disposable database `d4_final_accept` on PostgreSQL 18.6, with Python 3.14, `W2_STRICT_ACCEPTANCE=1` and `W2_CHROME_HEADLESS_SHELL=/home/linards/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell`. The predecessor test report is not evidence for this verdict. All data is synthetic; this verdict does not approve live policy or deployment.
+Commands were run independently from this worktree using Python 3.14 via `uv`, a new disposable PostgreSQL 18.6 container with a synthetic role and database, and real Chromium `Google Chrome for Testing 158.0.8127.18`. The environment exported `DATABASE_URL=postgresql://d5_final_fixture:d5_final_fixture@127.0.0.1:32786/d5_final_fixture`, `W2_STRICT_ACCEPTANCE=1`, and `W2_CHROME_HEADLESS_SHELL=/home/linards/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell`. No deployed database, provider credentials or browser shims were used. The disposable container is removed after verification.
 
-Each command exited 0 with zero skips. Warning details are omitted below; pytest reported WeasyPrint HarfBuzz deprecation and missing staticfiles-directory warnings.
+The separately maintained `TEST-REPORT.md` recorded independent 213-pass acceptance and static checks at the time of this verdict; its full repository run was still being appended and is not asserted here. The lead must check that completed report before integration. Security re-review PASS was reported in harness `logs/security-followup-20261215-140844.log`; this verdict does not independently rerun that review.
 
-## 1. Credit, replay, immutable original, deletion and redacted audit — PASS
-
-```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections/test_corrections.py::test_credit_immutable_replay_and_audit
-1 passed, 2 warnings in 7.27s
-exit status: 0
-```
-
-## 2. Evidence and amount boundaries — PASS
+## 1. Environment — PASS
 
 ```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections -k 'unverified_payment_evidence or insufficient_credit or synthetic_evidence or credit_amount_invalid or exact_full_credit or stale_evidence'
-9 passed, 51 deselected, 10 warnings in 14.46s
-exit status: 0
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_entry.py::test_postgresql_18_required
+1 passed in 3.79s
+EXIT: 0
 ```
 
-## 3. Hub preview in Chromium — PASS
+## 2. Authenticated Hub journey — PASS
 
 ```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections -k browser_preview
-1 passed, 59 deselected, 3 warnings in 5.94s
-exit status: 0
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_browser.py
+1 passed, 3 warnings in 10.58s
+EXIT: 0
 ```
 
-## 4. Permission, CSRF, reason and TEST gate — PASS
+## 3. Receipt identity and validation — PASS
 
 ```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections -k permission_csrf_gate
-1 passed, 59 deselected, 2 warnings in 5.42s
-exit status: 0
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_entry.py -k 'receipt_identity or invalid_receipt'
+12 passed, 10 deselected, 13 warnings in 28.61s
+EXIT: 0
 ```
 
-## 5. Atomicity and stale preview/selection — PASS
+## 4. Staff access and write boundaries — PASS
 
 ```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections -k 'confirm_rollback or termination_rejects_stale or forged_cross_record_selection'
-3 passed, 57 deselected, 4 warnings in 6.81s
-exit status: 0
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_entry.py -k 'default_off or distinct_permissions or missing_csrf or boundary_rechecked'
+9 passed, 13 deselected, 9 warnings in 24.66s
+EXIT: 0
 ```
-
-## 6. Void policy — PASS
 
 ```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections -k 'void_'
-8 passed, 52 deselected, 9 warnings in 13.50s
-exit status: 0
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_ledger.py -k revoking
+2 passed, 20 deselected, 3 warnings in 8.72s
+EXIT: 0
 ```
 
-## 7. Concurrent credits — PASS
+## 5. Financial limits, scope and atomicity — PASS
 
 ```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections -k concurrent_credits
-1 passed, 59 deselected, 2 warnings in 5.31s
-exit status: 0
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_ledger.py -k 'multiple_receipts or split_preview or scope_rechecked'
+13 passed, 9 deselected, 14 warnings in 32.81s
+EXIT: 0
 ```
 
-## 8. Competing allocation — PASS
+## 6. Signed confirmation and reversal — PASS
 
 ```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections -k credit_races_allocation
-1 passed, 59 deselected, 2 warnings in 5.17s
-exit status: 0
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_ledger.py -k 'signed_replay or stale_actor'
+2 passed, 20 deselected, 3 warnings in 9.43s
+EXIT: 0
 ```
 
-## 9. FIN-02 A and B — PASS
+## 7. Private audit and rollback — PASS
 
 ```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections -k fin02
-3 passed, 57 deselected, 3 warnings in 6.36s
-exit status: 0
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_ledger.py -k 'audit_failure or redacted_audit'
+4 passed, 18 deselected, 5 warnings in 14.06s
+EXIT: 0
 ```
 
-## 10. Derived schedule and legacy boundary — PASS
+## 8. D4, provider and parent semantics — PASS
 
 ```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections/test_native_boundaries.py -k 'derived or termination_selection or legacy_discontinuation'
-10 passed, 6 deselected, 11 warnings in 11.73s
-exit status: 0
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_ledger.py -k 'd4_hook or effective_credit'
+2 passed, 20 deselected, 3 warnings in 10.00s
+EXIT: 0
 ```
 
-## 11. Delivery versus void and actor binding — PASS
+## 9. Shared PostgreSQL concurrency — PASS
 
 ```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections/test_native_boundaries.py -k 'void_delivery or actor_bound or correction_permission'
-4 passed, 12 deselected, 5 warnings in 8.88s
-exit status: 0
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_races.py
+5 passed, 6 warnings in 16.23s
+EXIT: 0
 ```
 
-## 12. Regression and database gate — PASS
+## 10. Regression and repository gates — PASS
 
 ```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections tests/acceptance/w2_native tests/acceptance/w2_hub tests/acceptance/w2_batch tests/acceptance/w2_delivery tests/acceptance/w2_portal_polish tests/acceptance/w2_recovery
-106 passed, 99 warnings in 120.74s (0:02:00)
-exit status: 0
+$ uv run --python 3.14 pytest --collect-only -q tests/acceptance/w2_reconciliation
+86 tests collected in 0.54s
+EXIT: 0
 ```
-
-## Supplemental security boundary — PASS
 
 ```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections/test_security_boundary.py
-16 passed, 16 warnings in 19.14s
-exit status: 0
+$ uv run --python 3.14 pytest -q tests/acceptance
+213 passed, 183 warnings in 355.00s (0:05:55)
+EXIT: 0
 ```
-
-## Supplemental lifecycle race — PASS
 
 ```text
-$ uv run --python 3.14 pytest -q tests/acceptance/w2_corrections/test_lifecycle_race.py
-2 passed, 3 warnings in 8.30s
-exit status: 0
+$ uv run ruff check .
+All checks passed!
+EXIT: 0
 ```
+
+```text
+$ uv run --python 3.14 python manage.py makemigrations --check --dry-run
+No changes detected
+EXIT: 0
+```
+
+## 11. Read authorization and TEST visibility — PASS
+
+```text
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_read_scope.py
+15 passed, 16 warnings in 41.35s
+EXIT: 0
+```
+
+## 12. Supplemental POST scope gate — PASS
+
+```text
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_post_scope.py
+14 passed, 15 warnings in 41.15s
+EXIT: 0
+```
+
+## 13. Receipt scope under confirmation locks — PASS
+
+```text
+$ uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation/test_locked_scope.py
+7 passed, 7 warnings in 21.84s
+EXIT: 0
+```
+
+All pytest runs above completed with zero failures, errors or skips. Warning counts are shown in the trimmed output; pytest reported Django staticfiles-directory warnings among them.
 
 OVERALL: PASS
