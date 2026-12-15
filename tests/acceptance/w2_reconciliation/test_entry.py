@@ -48,7 +48,7 @@ def test_access_and_distinct_permissions(d5):
     assert anonymous.get(endpoint()).status_code in (302, 403, 404)
     assert parent.get(endpoint()).status_code in (302, 403, 404)
     roles = [new_staff(f"d5-role-{i}", perm)[1] for i, perm in enumerate(PERMISSIONS)]
-    _, reader = new_staff("d5-reader")
+    _, reader = new_staff("d5-reader", "view_nativepaymentreceipt")
     _, non_staff = new_staff("d5-nonstaff", *PERMISSIONS, is_staff=False)
     assert non_staff.get(endpoint()).status_code in (302, 403, 404)
     assert reader.get(endpoint()).status_code == 200
