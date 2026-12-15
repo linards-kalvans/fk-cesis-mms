@@ -31,3 +31,30 @@ and a voided receivable contributes zero. D4 calls `apps.billing.native_correcti
 ## Signed previews and replay safety
 
 Preview tokens sign the actor, scope, kind, canonical amount, reason and a SHA-256 fingerprint of the complete financial/selection state. Confirmations revalidate the actor binding, gate, permission, evidence, selection, agreement, prior effects, balances, allocation hook and preview version under the shared locks; changed state or financial activity is rejected as stale. Replays create no second event or audit. Audit metadata omits free-text reason, names, personal identifiers and PDF content.
+
+## Lifecycle lock extension and writer audit
+
+The shared hierarchy is:
+
+1. affected `BillingRecord` rows in ascending primary key;
+2. affected `NativeInvoiceDocument` rows in ascending primary key;
+3. affected existing `Agreement` rows in ascending primary key;
+4. affected `Member` rows in ascending primary key;
+5. D5 payment receipt rows in ascending primary key;
+6. dependent correction/allocation rows in ascending primary key.
+
+Any path needing both financial and lifecycle locks acquires the financial parents first and never acquires a `BillingRecord` or `NativeInvoiceDocument` while holding an `Agreement` or `Member` lock. Multi-row writers use deterministic ascending primary-key order; a writer that discovers a changed parent/agreement set releases its transaction and retries from the beginning rather than acquiring an earlier lock out of order.
+
+### Termination confirmation
+
+`confirm_termination_correction` locks the billing record, affected issued documents, all existing agreements for the member (plus the record's linked agreement) in ascending primary-key order, then the member row, then associated correction rows. It re-reads and assigns the locked member/agreement before revalidating evidence, discontinued status, reached effective date, current-agreement identity/state and the signed preview fingerprint; those locks are held through correction and audit commit. A committed lifecycle writer that wins first makes confirmation reject stale/ineligible state; a writer arriving after these locks serializes or is rejected. The current agreement identity is bound into the preview state as well.
+
+### Audited writers
+
+- **Current-agreement replacement (`create_agreement_for_member`, `regenerate_agreement`)** locks any existing current agreement first, then the member, re-reads the current row under the member lock, retries from the start if the discovered row changed, archives a void current and inserts the replacement while still holding the member lock. Concurrent inserts cannot both bypass the single-current check.
+- **Material amendment (`start_material_amendment`)** locks the existing agreement then the member, re-reads signed state under lock, then supersedes and creates the replacement and lifecycle events in one transaction.
+- **Discontinuation (`discontinue_agreement`)** first runs `create_discontinuation_adjustments` (which locks selected billing records then matching documents ascending around the native-target check and legacy mutations), then locks the agreement and member in ascending hierarchy order, re-reads signed membership, writes state/events/adjustments atomically, and preserves the existing email/audit ordering after commit.
+- **Legacy discontinuation / billing draft writers**: `create_discontinuation_adjustments` locks only self rows in financial order; draft reassignment updates its record before its agreement in the same transaction (record-before-agreement order); single-agreement transitions (`mark_agreement_sent`, `mark_agreement_signed`, `void_agreement`, signing-path/billing-setup, artifact upload) update one agreement row only and do not subsequently acquire a record or document lock.
+- **Member effective-date edits** (service `discontinue_agreement` and direct/admin writers) update the member row after agreement locks where applicable; termination confirmation holds the member row lock and re-reads effective date/status, so a concurrent edit cannot be missed. Raw SQL/direct queryset updates serialize on the same PostgreSQL row locks.
+
+D4/D5 record → document → receipt order and D3 delivery reservation/void serialization are preserved unchanged.

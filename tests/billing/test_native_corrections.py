@@ -777,3 +777,54 @@ def test_termination_form_lists_repeated_derived_month_controls(configured, staf
     assert html.count('name="covered_month"') >= 2
     assert 'value="2027-03"' in html and 'value="2027-04"' in html
     assert "Kredīts" not in html or "EUR" in html
+
+
+@pytest.mark.parametrize("change", ["effective_date", "restore_agreement"])
+def test_termination_confirm_rejects_lifecycle_changed_after_preview(
+    configured, staff, change
+):
+    from apps.agreements.models import Agreement
+    from apps.billing.models import NativeInvoiceCorrection
+    from apps.members.models import Member
+    from apps.registrations.models import RegistrationApplication
+    from django.urls import reverse
+    from tests.acceptance.w2_native.test_native_issuance import Form
+
+    record, _agreement = termination_record(configured, staff)
+    application = RegistrationApplication.objects.create(
+        approved_member=record.member, status="approved"
+    )
+    endpoint = reverse(
+        "admin_hub:native-termination-correction",
+        args=[application.pk, record.pk],
+    )
+    client = Client(enforce_csrf_checks=True)
+    with frozen("2027-03-05T12:00:00"):
+        client.force_login(staff)
+        entry = client.get(endpoint)
+        form = Form()
+        form.feed(entry.content.decode())
+        page = client.post(
+            endpoint,
+            {
+                "csrfmiddlewaretoken": form.inputs["csrfmiddlewaretoken"],
+                "intent": "preview",
+                "covered_month": ["2027-04"],
+                "reason": "synthetic lifecycle stale",
+            },
+        )
+        assert page.status_code == 200
+        confirm = Form()
+        confirm.feed(page.content.decode())
+        confirm.inputs["intent"] = "confirm"
+        if change == "effective_date":
+            Member.objects.filter(pk=record.member_id).update(
+                discontinued_effective_date=date(2027, 3, 10)
+            )
+        else:
+            Agreement.objects.filter(pk=record.agreement_id).update(state="signed")
+        response = client.post(endpoint, confirm.inputs)
+        assert response.status_code in (400, 403, 409, 422)
+    assert not NativeInvoiceCorrection.objects.filter(
+        billing_record=record, covered_month="2027-04"
+    ).exists()

@@ -66,3 +66,16 @@ uv run python manage.py makemigrations --check --dry-run
 
 - Local synthetic TEST-only behavior; live policy (DEC-2/DEC-4), legal/tax/VAT, paid-invoice adjustments, refunds, D5 receipt/allocation workflow, bank import, provider writes, live email and deployment remain open/out of scope.
 - Full independent suite and review remain the next phase; this iteration ran targeted strict acceptance and affected unit tests only as instructed.
+
+## Second fix iteration (frozen base `bb4a4e1`)
+
+- Termination confirmation now locks the shared lifecycle hierarchy after the financial parents/documents: affected existing `Agreement` rows ascending, then `Member` row, then associated correction rows. It re-reads/assigns the locked member and agreement before revalidating evidence, termination status, reached effective date, current-agreement identity/state and signed preview fingerprint, and holds those locks through correction and audit commit. Current-agreement identity is included in the preview state.
+- Brought current-agreement replacement and lifecycle writers into compatible order: `create_agreement_for_member`/`regenerate_agreement` lock existing agreement then member, re-read current and retry on changed row; `start_material_amendment` locks agreement then member and re-reads signed state; `discontinue_agreement` runs financial record/document locking first and then locks agreement/member with stale revalidation. Legacy billing/discontinuation behavior and D3/D4/D5 lock ordering remain preserved.
+- Added two focused lifecycle-staleness unit tests; frozen `test_lifecycle_race.py` passes both parameterized PostgreSQL races.
+- Updated `docs/w2-native-corrections-design.md` with the extended hierarchy and audited writer table.
+
+### Second-iteration verification (sequential, PostgreSQL 18.6 + pinned Chromium)
+
+- `uv run --python 3.14 pytest -q tests/acceptance/w2_corrections/test_lifecycle_race.py`: **2 passed, 0 skipped**.
+- Focused lifecycle regressions (`tests/agreements/test_agreement_services.py`, `test_lifecycle_services.py`, `test_document_backend.py`, `test_local_lifecycle.py`, `tests/billing/test_discontinuation_adjustments.py`, `tests/billing/test_native_corrections.py`, `tests/admin_hub/test_hub_native.py`, `tests/admin_hub/test_hub_billing.py`): **170 passed, 0 failed/errors/skips** (20 in `test_native_corrections.py`).
+- Strict combined W2 acceptance (criterion 12 command, includes all 60 `w2_corrections` tests including lifecycle race/boundary/security): **106 passed, 0 failed/errors/skips**.

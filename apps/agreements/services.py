@@ -220,11 +220,8 @@ def create_agreement_for_member(
         return current
 
     # Resolved only on the creation path: the configuration selects future
-    # rows and must never be consulted (or fail) for an idempotent return.
+    # rows and must never be consulted (or fail) on an idempotent return.
     document_backend = _selected_document_backend()
-    if current is not None and current.state == Agreement.State.VOID:
-        current.is_current = False
-        current.save(update_fields=["is_current"])
 
     # Lazy import to avoid an apps.billing → apps.agreements → apps.billing
     # cycle at import time.
@@ -248,17 +245,53 @@ def create_agreement_for_member(
                 default_plan = None  # leave empty: staff must pick next-year plan
         except ValueError:
             default_plan = None  # leave empty: nothing billable in the cut-off year
-    with transaction.atomic():
-        agreement = Agreement.objects.create(
-            member=member,
-            signing_path=signing_path,
-            generated_at=timezone.now(),
-            billing_plan=default_plan,
-            first_billing_month=first_billing_month,
-            document_backend=document_backend,
-        )
-        _assign_agreement_number(agreement)
-    return cast(Agreement, agreement)
+
+    # Current-agreement replacement is serialized on the affected Member row
+    # (and any existing current Agreement first) so concurrent inserts cannot
+    # both bypass the single-current check. Lifecycle hierarchy: Agreement
+    # (ascending pk) before Member. A discovered changed current row releases
+    # and retries from the beginning rather than locking out of order.
+    for _attempt in range(5):
+        current = get_current_agreement(member)
+        if current is not None and current.state != Agreement.State.VOID:
+            return current
+        need_retry = False
+        with transaction.atomic():
+            locked_current = None
+            if current is not None:
+                locked_current = Agreement.objects.select_for_update(
+                    of=("self",)
+                ).get(pk=current.pk)
+            locked_member = Member.objects.select_for_update(of=("self",)).get(
+                pk=member.pk
+            )
+            fresh_current = get_current_agreement(locked_member)
+            fresh_id = fresh_current.pk if fresh_current is not None else None
+            locked_id = locked_current.pk if locked_current is not None else None
+            if fresh_id != locked_id:
+                need_retry = True
+            else:
+                if (
+                    fresh_current is not None
+                    and fresh_current.state != Agreement.State.VOID
+                ):
+                    return fresh_current
+                if fresh_current is not None:
+                    fresh_current.is_current = False
+                    fresh_current.save(update_fields=["is_current"])
+                agreement = Agreement.objects.create(
+                    member=locked_member,
+                    signing_path=signing_path,
+                    generated_at=timezone.now(),
+                    billing_plan=default_plan,
+                    first_billing_month=first_billing_month,
+                    document_backend=document_backend,
+                )
+                _assign_agreement_number(agreement)
+                return cast(Agreement, agreement)
+        if need_retry:
+            continue
+    raise ValueError("current agreement changed concurrently")
 
 
 def mark_agreement_sent(
@@ -675,33 +708,46 @@ def start_material_amendment(
 
     new_path = signing_path or agreement.signing_path
     with transaction.atomic():
+        # Lifecycle hierarchy: affected Agreement row first, then Member.
+        locked_agreement = Agreement.objects.select_for_update(of=("self",)).get(
+            pk=agreement.pk
+        )
+        if locked_agreement.state != Agreement.State.SIGNED:
+            raise ValueError("material amendment requires a signed agreement")
+        locked_member = Member.objects.select_for_update(of=("self",)).get(
+            pk=locked_agreement.member_id
+        )
         now = timezone.now()
-        agreement.state = Agreement.State.SUPERSEDED
-        agreement.is_current = False
-        agreement.save(update_fields=["state", "is_current", "updated_at"])
+        locked_agreement.state = Agreement.State.SUPERSEDED
+        locked_agreement.is_current = False
+        locked_agreement.save(update_fields=["state", "is_current", "updated_at"])
 
         AgreementLifecycleEvent.objects.create(
-            agreement=agreement,
+            agreement=locked_agreement,
             event_type=AgreementLifecycleEvent.EventType.MATERIAL_AMENDMENT_STARTED,
             note=note,
             actor_label=_actor_label(actor),
         )
         AgreementLifecycleEvent.objects.create(
-            agreement=agreement,
+            agreement=locked_agreement,
             event_type=AgreementLifecycleEvent.EventType.SUPERSEDED,
             note=note,
             actor_label=_actor_label(actor),
         )
 
         new_agreement = Agreement.objects.create(
-            member=agreement.member,
+            member=locked_member,
             signing_path=new_path,
             generated_at=now,
-            billing_plan=agreement.billing_plan,
-            first_billing_month=agreement.first_billing_month,
+            billing_plan=locked_agreement.billing_plan,
+            first_billing_month=locked_agreement.first_billing_month,
             document_backend=document_backend,
         )
         _assign_agreement_number(new_agreement)
+
+    agreement.state = locked_agreement.state
+    agreement.is_current = locked_agreement.is_current
+    agreement.updated_at = locked_agreement.updated_at
 
     record_audit_event(
         action=str(AuditEvent.Action.AGREEMENT_MATERIAL_AMENDMENT_STARTED),
@@ -755,7 +801,8 @@ def discontinue_agreement(
     with transaction.atomic():
         # Billing selection raises before any mutation (paid invoice, foreign id,
         # or unclear state). It is part of the same atomic block so any failure
-        # here rolls back nothing.
+        # here rolls back nothing. It locks selected BillingRecord rows then
+        # matching NativeInvoiceDocument rows; lifecycle locks follow below.
         adjustments, invoice_actions = create_discontinuation_adjustments(
             member=member,
             event=None,
@@ -763,15 +810,28 @@ def discontinue_agreement(
             reason=reason,
         )
 
+        # Lifecycle hierarchy: Agreement row(s), then Member, after the
+        # financial parent locks above.
+        locked_agreement = Agreement.objects.select_for_update(of=("self",)).get(
+            pk=agreement.pk
+        )
+        if (
+            locked_agreement.state != Agreement.State.SIGNED
+            or locked_agreement.member_id != member.pk
+        ):
+            raise ValueError("discontinuation requires a signed agreement")
+        locked_member = Member.objects.select_for_update(of=("self",)).get(
+            pk=member.pk
+        )
         now = timezone.now()
-        agreement.state = Agreement.State.DISCONTINUED
-        agreement.save(update_fields=["state", "updated_at"])
+        locked_agreement.state = Agreement.State.DISCONTINUED
+        locked_agreement.save(update_fields=["state", "updated_at"])
 
-        member.status = Member.Status.DISCONTINUED
-        member.discontinued_effective_date = effective_date
-        member.discontinuation_reason = reason
-        member.discontinued_at = now
-        member.save(
+        locked_member.status = Member.Status.DISCONTINUED
+        locked_member.discontinued_effective_date = effective_date
+        locked_member.discontinuation_reason = reason
+        locked_member.discontinued_at = now
+        locked_member.save(
             update_fields=[
                 "status",
                 "discontinued_effective_date",
@@ -781,7 +841,7 @@ def discontinue_agreement(
         )
 
         event = AgreementLifecycleEvent.objects.create(
-            agreement=agreement,
+            agreement=locked_agreement,
             event_type=AgreementLifecycleEvent.EventType.DISCONTINUED,
             note=reason,
             effective_date=effective_date,
@@ -808,10 +868,18 @@ def discontinue_agreement(
                     lambda inv_id=invoice_id: _enqueue_cancel_invoice(inv_id)
                 )
 
+    # Keep the caller's in-memory objects coherent without another write.
+    agreement.state = locked_agreement.state
+    agreement.updated_at = locked_agreement.updated_at
+    member.status = locked_member.status
+    member.discontinued_effective_date = locked_member.discontinued_effective_date
+    member.discontinuation_reason = locked_member.discontinuation_reason
+    member.discontinued_at = locked_member.discontinued_at
+
     # Email is sent after the atomic block so it only happens once the
     # discontinuation state is actually committed.
     _render_and_send_discontinued_email(
-        agreement=agreement,
+        agreement=locked_agreement,
         reason=reason,
         effective_date=effective_date,
         credit_summary=_credit_summary_for_email(adjustments, invoice_actions),
@@ -820,7 +888,7 @@ def discontinue_agreement(
     record_audit_event(
         action=str(AuditEvent.Action.MEMBER_DISCONTINUED),
         actor=actor,
-        target=member,
+        target=locked_member,
         metadata={
             "effective_date": str(effective_date),
             "reason": reason,
@@ -829,7 +897,6 @@ def discontinue_agreement(
         },
     )
     return agreement
-
 
 def _enqueue_create_credit_note(adjustment_id: int) -> None:
     """Lazy import wrapper to avoid a circular import with tasks."""

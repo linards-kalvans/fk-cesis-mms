@@ -1355,6 +1355,13 @@ def _termination_state(
         ).order_by("pk")
     ]
     evidence_state, evidence_source, evidence_rows = _termination_evidence_state(record)
+    from apps.agreements.models import Agreement
+
+    current_agreement = (
+        Agreement.objects.filter(member_id=member.pk, is_current=True)
+        .order_by("pk")
+        .first()
+    )
     return {
         "version": 1,
         "scope": "termination-correction",
@@ -1387,6 +1394,9 @@ def _termination_state(
             "is_current": agreement.is_current if agreement is not None else None,
             "member_id": agreement.member_id if agreement is not None else None,
         },
+        "current_agreement_id": (
+            current_agreement.pk if current_agreement is not None else None
+        ),
         "effective_date": str(effective_date),
         "items": [
             {
@@ -1515,6 +1525,40 @@ def confirm_termination_correction(
                 .filter(pk__in=affected_doc_ids)
                 .order_by("pk")
             )
+        # Lifecycle hierarchy after financial parents/documents: lock all
+        # affected existing Agreement rows in ascending primary key, then the
+        # Member row, before re-reading and validating lifecycle facts.
+        from apps.agreements.models import Agreement
+        from apps.members.models import Member
+
+        agreement_filter = Q(member_id=record.member_id)
+        if record.agreement_id is not None:
+            agreement_filter |= Q(pk=record.agreement_id)
+        agreement_ids = list(
+            Agreement.objects.filter(agreement_filter)
+            .order_by("pk")
+            .values_list("pk", flat=True)
+        )
+        locked_agreements = {
+            agreement.pk: agreement
+            for agreement in Agreement.objects.select_for_update(of=("self",))
+            .filter(pk__in=agreement_ids)
+            .order_by("pk")
+        }
+        locked_member = Member.objects.select_for_update(of=("self",)).get(
+            pk=record.member_id
+        )
+        if record.agreement_id is not None:
+            locked_agreement = locked_agreements.get(record.agreement_id)
+            if locked_agreement is None:
+                locked_agreement = (
+                    Agreement.objects.select_for_update(of=("self",))
+                    .filter(pk=record.agreement_id)
+                    .first()
+                )
+            record.agreement = locked_agreement
+        record.member = locked_member
+        # Dependent correction rows lock after their parent locks.
         list(
             NativeInvoiceCorrection.objects.select_for_update(of=("self",))
             .filter(billing_record=record)
