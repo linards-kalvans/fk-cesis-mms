@@ -29,7 +29,7 @@ from typing import Any, cast
 
 from django.conf import settings
 from django.core import signing
-from django.db import transaction
+from django.db import models, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -430,8 +430,19 @@ def _money_text(value: Any) -> str:
 
 
 def net_valid_allocations(document: Any) -> Decimal:
-    """D5 allocation hook. D4 has no production allocation ledger; zero."""
-    return Decimal("0.00")
+    """Net durable D5 allocations for one document, under the caller's locks.
+
+    An allocation contributes while it has no linked reversal; reversing one
+    releases the funds without deleting or mutating the original allocation.
+    """
+    from apps.billing.models import NativePaymentAllocation
+
+    total = NativePaymentAllocation.objects.filter(
+        document_id=document.pk, reversal__isnull=True
+    ).aggregate(total=models.Sum("amount"))["total"]
+    if total is None:
+        return Decimal("0.00")
+    return _money(total)
 
 
 def effective_signed_opening_adjustments(document: Any) -> Decimal:

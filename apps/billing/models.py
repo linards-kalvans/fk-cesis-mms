@@ -676,3 +676,113 @@ class NativeInvoiceTerminationEvidence(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"{self.record_id} {self.source_id}"
+
+
+class NativePaymentReceipt(TimeStampedModel):
+    """Synthetic TEST-only bank receipt (W2 D5).
+
+    Identity is ``(source, reference)``: the stable synthetic source/account
+    key plus the explicit ``fixture:`` transaction reference a later statement
+    importer will share. Receipts are append-only; an exact identity replay
+    returns the original row and a changed payload under the same identity is a
+    conflict. The raw reference is displayed only on authorized staff surfaces
+    and is never copied into audit metadata or logs.
+    """
+
+    source = models.CharField(max_length=255)
+    reference = models.CharField(max_length=255)
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    currency = models.CharField(max_length=8, default="EUR")
+    value_date = models.DateField()
+    actor = models.ForeignKey(
+        "auth.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="native_payment_receipts",
+    )
+
+    class Meta:
+        ordering = ("pk",)
+        constraints = [
+            models.UniqueConstraint(
+                fields=["source", "reference"],
+                name="unique_native_payment_receipt_identity",
+            ),
+        ]
+        permissions = [
+            (
+                "record_native_payment_receipt",
+                "Can record native payment receipts (TEST only)",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        # Deliberately omits the raw transaction reference.
+        return f"receipt {self.pk}"
+
+
+class NativePaymentAllocation(TimeStampedModel):
+    """Append-only allocation of one synthetic receipt to one issued invoice."""
+
+    receipt = models.ForeignKey(
+        NativePaymentReceipt,
+        on_delete=models.PROTECT,
+        related_name="allocations",
+    )
+    document = models.ForeignKey(
+        NativeInvoiceDocument,
+        on_delete=models.PROTECT,
+        related_name="payment_allocations",
+    )
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    actor = models.ForeignKey(
+        "auth.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="native_payment_allocations",
+    )
+
+    class Meta:
+        ordering = ("pk",)
+        permissions = [
+            (
+                "allocate_native_payment_receipt",
+                "Can allocate native payment receipts (TEST only)",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"allocation {self.pk}"
+
+
+class NativePaymentAllocationReversal(TimeStampedModel):
+    """One linked reversal of a mistaken allocation; retains the allocation row."""
+
+    allocation = models.OneToOneField(
+        NativePaymentAllocation,
+        on_delete=models.PROTECT,
+        related_name="reversal",
+    )
+    actor = models.ForeignKey(
+        "auth.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="native_payment_allocation_reversals",
+    )
+    reason = models.TextField()
+
+    class Meta:
+        ordering = ("pk",)
+        permissions = [
+            (
+                "reverse_native_payment_allocation",
+                "Can reverse native payment allocations (TEST only)",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        # Deliberately omits the free-text reason.
+        return f"reversal {self.pk}"

@@ -272,6 +272,17 @@ NATIVE_INVOICE_TEST_EVIDENCE_FIXTURES: dict[str, dict[str, str]] = {}
 # default; only test settings populate it.
 NATIVE_INVOICE_TEST_TERMINATION_FIXTURES: dict[str, str] = {}
 
+# Native payment reconciliation (W2 D5). Off by default: receipt entry,
+# allocation preview/confirmation and reversal fail closed until explicitly
+# enabled for local synthetic tests. The sources mapping is an explicit
+# process-owned synthetic source/account key -> staff label map; never writable
+# by HTTP and empty by default.
+NATIVE_INVOICE_TEST_RECONCILIATION_ENABLED = (
+    os.environ.get("NATIVE_INVOICE_TEST_RECONCILIATION_ENABLED", "false").lower()
+    in {"1", "true", "yes"}
+)
+NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES: dict[str, str] = {}
+
 # Localization / time zone. Datetimes are stored in UTC (USE_TZ); TIME_ZONE is
 # the project's local zone used for `timezone.localtime()` and admin rendering.
 # This also fixes the local hour interpreted by the nightly payment-sync schedule

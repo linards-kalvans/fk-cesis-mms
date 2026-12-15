@@ -1,0 +1,231 @@
+{% extends "admin_hub/base_hub.html" %}
+
+{% block hub_title %}FK Cēsis Admin — Bankas ieņēmumu saskaņošana (TEST){% endblock %}
+
+{% block hub_content %}
+  <div class="page-head">
+    <div>
+      <h1 class="page-title">Bankas ieņēmumu saskaņošana</h1>
+      <p class="page-sub">Lokāls TEST režīms — sintētiski ieņēmumi un sadalījums izsniegtajiem TEST rēķiniem.</p>
+    </div>
+    {% if receipt %}
+      <div>
+        <a class="btn btn-ghost" href="{{ endpoint }}">Atpakaļ uz sarakstu</a>
+      </div>
+    {% endif %}
+  </div>
+
+  {% if not gate_open %}
+    <div class="callout callout--warn" style="margin-bottom:16px">
+      <span class="callout__icon">i</span>
+      <span>D5 saskaņošana šobrīd ir slēgta (nepieciešams ieslēgts režīms, TEST sērija un avotu kartējums).</span>
+    </div>
+  {% endif %}
+
+  {% if can_record %}
+    <section class="card" style="margin-bottom:18px">
+      <div class="card__body">
+        <h2>Reģistrēt sintētisku ieņēmumu</h2>
+        <form method="post" action="{{ endpoint }}" data-d5-form="record">
+          {% csrf_token %}
+          <input type="hidden" name="intent" value="record">
+          <div class="field-inline">
+            <label for="d5-source">Avots / konts</label>
+            <select id="d5-source" name="source" required>
+              {% for key, label in sources.items %}
+                <option value="{{ key }}">{{ label }} ({{ key }})</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="field-inline">
+            <label for="d5-reference">Darījuma atsauce</label>
+            <input id="d5-reference" type="text" name="reference" value="" autocomplete="off" required>
+          </div>
+          <div class="field-inline">
+            <label for="d5-amount">Summa</label>
+            <input id="d5-amount" type="text" name="amount" value="" inputmode="decimal" autocomplete="off" required>
+          </div>
+          <div class="field-inline">
+            <label for="d5-currency">Valūta</label>
+            <select id="d5-currency" name="currency">
+              <option value="EUR" selected>EUR</option>
+            </select>
+          </div>
+          <div class="field-inline">
+            <label for="d5-value-date">Vērtības datums</label>
+            <input id="d5-value-date" type="date" name="value_date" value="" required>
+          </div>
+          <button type="submit" class="btn btn-primary">Reģistrēt ieņēmumu</button>
+        </form>
+      </div>
+    </section>
+  {% endif %}
+
+  {% if receipt %}
+    <section class="card" data-d5-receipt="{{ receipt.pk }}" style="margin-bottom:18px">
+      <div class="card__body">
+        <h2>Ieņēmums #{{ receipt.pk }}</h2>
+        <dl class="kv">
+          <dt>Avots</dt><dd>{{ receipt.source }}</dd>
+          <dt>Atsauce</dt><dd>{{ receipt.reference }}</dd>
+          <dt>Summa</dt><dd>{{ receipt.amount }} {{ receipt.currency }}</dd>
+          <dt>Vērtības datums</dt><dd>{{ receipt.value_date|date:"Y-m-d" }}</dd>
+          <dt>Atlikušie līdzekļi</dt><dd><span data-d5-remainder>{{ remainder_text }}</span> {{ receipt.currency }}</dd>
+        </dl>
+
+        {% if preview_allocate %}
+          <div class="callout" style="margin:12px 0">
+            <span>Plānots sadalīt: <strong>{{ preview_allocate.total_text }}</strong> {{ receipt.currency }}; atlikums pēc sadalījuma: <strong>{{ preview_allocate.receipt_remaining_after_text }}</strong> {{ receipt.currency }}.</span>
+          </div>
+        {% endif %}
+
+        <h3>Izsniegtie TEST rēķini</h3>
+        {% if can_allocate %}
+        <form method="post" action="{{ endpoint }}" data-d5-form="preview_allocate">
+          {% csrf_token %}
+          <input type="hidden" name="intent" value="preview_allocate">
+          <input type="hidden" name="receipt" value="{{ receipt.pk }}">
+        {% endif %}
+          <table class="data-table">
+            <thead>
+              <tr>
+                {% if can_allocate %}<th>Atlasīt</th>{% endif %}
+                <th>Rēķins</th>
+                <th>Atlikums</th>
+                {% if preview_allocate %}<th>Plānots</th>{% endif %}
+                {% if can_allocate %}<th>Summa</th>{% endif %}
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in invoice_rows %}
+                <tr data-d5-invoice="{{ row.document.pk }}">
+                  {% if can_allocate %}
+                    <td><input type="checkbox" name="document" value="{{ row.document.pk }}" {% if not row.eligible %}disabled{% endif %}></td>
+                  {% endif %}
+                  <td>{{ row.document.number_display }}</td>
+                  <td data-d5-outstanding>{{ row.outstanding_text }}</td>
+                  {% if preview_allocate %}
+                    <td>{% if row.selected %}<span data-d5-allocated>{{ row.allocated_text }}</span>{% endif %}</td>
+                  {% endif %}
+                  {% if can_allocate %}
+                    <td><input type="text" name="amount" value="{% if row.selected %}{{ row.allocated_text }}{% endif %}" inputmode="decimal" {% if not row.eligible or not row.selected %}disabled{% endif %}></td>
+                  {% endif %}
+                </tr>
+              {% empty %}
+                <tr><td colspan="5" class="muted">Nav izsniegtu TEST rēķinu.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        {% if can_allocate %}
+          <button type="submit" class="btn btn-primary">Priekšskatīt sadalījumu</button>
+        </form>
+        {% endif %}
+
+        {% if preview_allocate %}
+          <form method="post" action="{{ endpoint }}" data-d5-form="confirm_allocate" style="margin-top:14px">
+            {% csrf_token %}
+            <input type="hidden" name="intent" value="confirm_allocate">
+            <input type="hidden" name="receipt" value="{{ preview_allocate.receipt.pk }}">
+            {% for doc_id, amount_text in planned_hidden %}
+              <input type="hidden" name="document" value="{{ doc_id }}">
+              <input type="hidden" name="amount" value="{{ amount_text }}">
+            {% endfor %}
+            <input type="hidden" name="preview_token" value="{{ preview_allocate.token }}">
+            <input type="hidden" name="operation_id" value="{{ preview_allocate.operation_id }}">
+            <p>Apstiprināt sadalījumu: <strong>{{ preview_allocate.total_text }}</strong> {{ receipt.currency }}</p>
+            <button type="submit" class="btn btn-primary">Apstiprināt sadalījumu</button>
+          </form>
+        {% endif %}
+
+        <h3 style="margin-top:18px">Vēsture</h3>
+        <ul>
+          {% for row in allocation_rows %}
+            <li data-d5-history="allocation" data-d5-allocation="{{ row.allocation.pk }}" data-d5-document="{{ row.allocation.document_id }}">
+              Sadalījums #{{ row.allocation.pk }} — {{ row.allocation.document.number_display }} — {{ row.allocation.amount }} {{ receipt.currency }}
+              {% if row.reversal %}<span>(atcelts)</span>{% endif %}
+            </li>
+          {% endfor %}
+          {% for reversal in reversals %}
+            <li data-d5-history="reversal" data-d5-allocation="{{ reversal.allocation_id }}">
+              Atcelšana #{{ reversal.pk }} — {{ reversal.allocation.document.number_display }} — {{ reversal.allocation.amount }} {{ receipt.currency }}
+              — darbinieks: {% if reversal.actor %}{{ reversal.actor.get_username }}{% else %}—{% endif %}
+              — iemesls: {{ reversal.reason }}
+            </li>
+          {% endfor %}
+          {% if not allocation_rows and not reversals %}
+            <li class="muted">Vēsture vēl nav ierakstu.</li>
+          {% endif %}
+        </ul>
+
+        {% if can_reverse and active_allocations %}
+          <h3>Atcelt kļūdainu sadalījumu</h3>
+          <form method="post" action="{{ endpoint }}" data-d5-form="preview_reverse">
+            {% csrf_token %}
+            <input type="hidden" name="intent" value="preview_reverse">
+            <input type="hidden" name="receipt" value="{{ receipt.pk }}">
+            <div class="field-inline">
+              <label for="d5-allocation">Sadalījums</label>
+              <select id="d5-allocation" name="allocation" required>
+                {% for allocation in active_allocations %}
+                  <option value="{{ allocation.pk }}">#{{ allocation.pk }} — {{ allocation.document.number_display }} — {{ allocation.amount }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="field-inline">
+              <label for="d5-reason">Iemesls</label>
+              <input id="d5-reason" type="text" name="reason" value="" autocomplete="off" required>
+            </div>
+            <button type="submit" class="btn btn-primary">Priekšskatīt atcelšanu</button>
+          </form>
+        {% endif %}
+
+        {% if preview_reverse %}
+          <form method="post" action="{{ endpoint }}" data-d5-form="confirm_reverse" style="margin-top:14px">
+            {% csrf_token %}
+            <input type="hidden" name="intent" value="confirm_reverse">
+            <input type="hidden" name="receipt" value="{{ preview_reverse.receipt.pk }}">
+            <input type="hidden" name="allocation" value="{{ preview_reverse.allocation.pk }}">
+            <input type="hidden" name="reason" value="{{ preview_reverse.reason }}">
+            <input type="hidden" name="preview_token" value="{{ preview_reverse.token }}">
+            <input type="hidden" name="operation_id" value="{{ preview_reverse.operation_id }}">
+            <p>Apstiprināt sadalījuma atcelšanu: <strong>{{ preview_reverse.allocation.amount }}</strong> {{ receipt.currency }} — {{ preview_reverse.reason }}</p>
+            <button type="submit" class="btn btn-primary">Apstiprināt atcelšanu</button>
+          </form>
+        {% endif %}
+      </div>
+    </section>
+  {% else %}
+    <section class="card">
+      <div class="card__body">
+        <h2>Reģistrētie ieņēmumi</h2>
+        <ul>
+          {% for item in receipts %}
+            <li>
+              <a href="?receipt={{ item.pk }}">#{{ item.pk }} — {{ item.reference }}</a>
+              — {{ item.amount }} {{ item.currency }} — {{ item.value_date|date:"Y-m-d" }}
+            </li>
+          {% empty %}
+            <li class="muted">Vēl nav reģistrētu ieņēmumu.</li>
+          {% endfor %}
+        </ul>
+      </div>
+    </section>
+  {% endif %}
+{% endblock %}
+
+{% block hub_scripts %}
+<script>
+(function () {
+  document.querySelectorAll('form[data-d5-form="preview_allocate"]').forEach(function (form) {
+    form.querySelectorAll('input[type="checkbox"][name="document"]').forEach(function (box) {
+      var row = box.closest('tr');
+      var amount = row ? row.querySelector('input[name="amount"]') : null;
+      if (!amount) return;
+      var sync = function () { amount.disabled = !box.checked || box.disabled; };
+      box.addEventListener('change', sync);
+      sync();
+    });
+  });
+})();
+</script>
+{% endblock %}

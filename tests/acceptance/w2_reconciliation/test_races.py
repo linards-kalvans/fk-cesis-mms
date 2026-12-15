@@ -54,7 +54,8 @@ def race(client, blocker, requests, *, unlocked=()):
                 cursor.execute("SELECT pg_backend_pid()")
                 pids[index] = cursor.fetchone()[0]
             other = Client(enforce_csrf_checks=True)
-            other.cookies.update(cookies)
+            for key, value in cookies.items():
+                other.cookies[key] = value
             ready.wait()
             return other.post(url, data).status_code
         finally:

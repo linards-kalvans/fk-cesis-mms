@@ -1,0 +1,347 @@
+"""Focused developer tests for W2 D5 manual TEST reconciliation."""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import date, datetime
+from decimal import Decimal
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+import pytest
+from django.contrib.auth import get_user_model
+from django.test import Client
+from django.urls import reverse
+
+from apps.billing import native_corrections, native_reconciliation
+from apps.billing.models import (
+    BillingRecord,
+    MembershipPlan,
+    NativeInvoiceDocument,
+    NativePaymentAllocation,
+    NativePaymentAllocationReversal,
+    NativePaymentReceipt,
+)
+from apps.core.models import AuditEvent
+from tests.support import make_guardian
+
+pytestmark = pytest.mark.django_db
+
+RIGA = ZoneInfo("Europe/Riga")
+PDF = b"%PDF-1.4\nsynthetic D5 unit test\n%%EOF\n"
+SOURCE = "fixture:d5-account"
+REFERENCE = "fixture:d5-synthetic-tx-private-42"
+REASON = "D5 synthetic private reversal reason"
+
+
+def frozen(instant: str):
+    return patch(
+        "django.utils.timezone.now",
+        return_value=datetime.fromisoformat(instant).replace(tzinfo=RIGA),
+    )
+
+
+@pytest.fixture
+def configured(settings):
+    settings.NATIVE_INVOICE_SERIES = "TEST-W2"
+    settings.NATIVE_INVOICE_TEST_CORRECTIONS_ENABLED = True
+    settings.NATIVE_INVOICE_TEST_RECONCILIATION_ENABLED = True
+    settings.NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES = {
+        SOURCE: "Synthetic account",
+        "fixture:d5-other-account": "Second synthetic account",
+    }
+    settings.NATIVE_INVOICE_TEST_EVIDENCE_FIXTURES = {}
+    return settings
+
+
+@pytest.fixture
+def staff(db):
+    return get_user_model().objects.create_superuser(
+        username="d5staff", password="synthetic"
+    )
+
+
+@pytest.fixture
+def scenario(configured, staff):
+    guardian = make_guardian(
+        full_name="D5 Synthetic Guardian", email="d5@example.invalid"
+    )
+    plan = MembershipPlan.objects.create(
+        name="Synthetic D5",
+        season="2026/2027",
+        annual_amount=Decimal("100.00"),
+        installment_count=1,
+        first_installment_month=5,
+        payment_due_day=20,
+        skip_months="7,12",
+    )
+    records = []
+    documents = []
+    for index in (1, 2):
+        from apps.members.models import Member
+
+        member = Member.objects.create(
+            full_name=f"D5 Synthetic Child {index}", guardian=guardian
+        )
+        record = BillingRecord.objects.create(
+            member=member,
+            plan=plan,
+            season=plan.season,
+            base_amount=Decimal("100.00"),
+            final_amount=Decimal("100.00"),
+            payment_mode=BillingRecord.PaymentMode.INSTALLMENTS,
+            status=BillingRecord.Status.CONFIRMED,
+            first_billing_month="2026-05",
+            scheduled_installment_count=1,
+        )
+        document = NativeInvoiceDocument.objects.create(
+            billing_record=record,
+            series="TEST-W2",
+            number=index,
+            covered_month="2026-05",
+            issue_date=date(2026, 5, 9),
+            due_date=date(2026, 5, 20),
+            amount=Decimal("100.00"),
+            currency="EUR",
+            member_name=member.full_name,
+            member_personal_id="D5-SYNTHETIC-ID",
+            guardian_name=guardian.display_name,
+            plan_name=plan.name,
+            season=plan.season,
+            pdf_bytes=PDF,
+            file_size=len(PDF),
+            sha256=hashlib.sha256(PDF).hexdigest(),
+            issued_by=staff,
+        )
+        records.append(record)
+        documents.append(document)
+    return records, documents, staff
+
+
+def test_record_identity_replay_conflict_and_validation(configured, scenario):
+    _records, _docs, staff = scenario
+    receipt = native_reconciliation.record_receipt(
+        actor=staff,
+        source=SOURCE,
+        reference=REFERENCE,
+        amount="120",
+        currency="EUR",
+        value_date="2026-05-08",
+    )
+    assert receipt.amount == Decimal("120.00")
+    replay = native_reconciliation.record_receipt(
+        actor=staff,
+        source=SOURCE,
+        reference=REFERENCE,
+        amount="120.0",
+        currency="EUR",
+        value_date="2026-05-08",
+    )
+    assert replay.pk == receipt.pk
+    assert AuditEvent.objects.filter(
+        action="native_payment_receipt_recorded"
+    ).count() == 1
+    with pytest.raises(native_reconciliation.ReconciliationRejected) as exc:
+        native_reconciliation.record_receipt(
+            actor=staff,
+            source=SOURCE,
+            reference=REFERENCE,
+            amount="120.01",
+            currency="EUR",
+            value_date="2026-05-08",
+        )
+    assert exc.value.status == 409
+    with pytest.raises(native_reconciliation.ReconciliationRejected):
+        native_reconciliation.record_receipt(
+            actor=staff,
+            source=SOURCE,
+            reference="unmarked-reference",
+            amount="120.00",
+            currency="EUR",
+            value_date="2026-05-08",
+        )
+    assert NativePaymentReceipt.objects.count() == 1
+
+
+def test_split_allocation_reversal_and_outstanding(configured, scenario):
+    records, documents, staff = scenario
+    one, two = documents
+    receipt = native_reconciliation.record_receipt(
+        actor=staff,
+        source=SOURCE,
+        reference=REFERENCE,
+        amount="120.00",
+        currency="EUR",
+        value_date="2026-05-08",
+    )
+    preview = native_reconciliation.preview_allocation(
+        actor=staff,
+        receipt_id=str(receipt.pk),
+        documents=[str(two.pk), str(one.pk)],
+        amounts=["50.00", "50"],
+    )
+    assert preview.receipt_remaining_after == Decimal("20.00")
+    assert [item.document.pk for item in preview.planned] == sorted(
+        [one.pk, two.pk]
+    )
+    with patch(
+        "apps.billing.native_reconciliation.append_reconciliation_audit",
+        side_effect=RuntimeError("precommit failure"),
+    ):
+        with pytest.raises(RuntimeError):
+            native_reconciliation.confirm_allocation(
+                actor=staff,
+                token=preview.token,
+                receipt_id=str(receipt.pk),
+                documents=[str(two.pk), str(one.pk)],
+                amounts=["50.00", "50"],
+                operation_id=preview.operation_id,
+            )
+    assert NativePaymentAllocation.objects.count() == 0
+    assert AuditEvent.objects.filter(action="native_payment_allocated").count() == 0
+    created = native_reconciliation.confirm_allocation(
+        actor=staff,
+        token=preview.token,
+        receipt_id=str(receipt.pk),
+        documents=[str(two.pk), str(one.pk)],
+        amounts=["50.00", "50"],
+        operation_id=preview.operation_id,
+    )
+    assert len(created) == 2
+    assert native_reconciliation.receipt_remaining(receipt) == Decimal("20.00")
+    assert native_corrections.net_valid_allocations(one) == Decimal("50.00")
+    assert native_corrections.outstanding(one) == Decimal("50.00")
+    assert AuditEvent.objects.filter(
+        action="native_payment_allocated",
+        target_type="native_payment_receipt",
+        target_id=str(receipt.pk),
+    ).count() == 1
+    allocation = NativePaymentAllocation.objects.get(receipt=receipt, document=one)
+    reversal_preview = native_reconciliation.preview_reversal(
+        actor=staff,
+        receipt_id=receipt.pk,
+        allocation_id=allocation.pk,
+        reason=REASON,
+    )
+    with patch(
+        "apps.billing.native_reconciliation.append_reconciliation_audit",
+        side_effect=RuntimeError("precommit failure"),
+    ):
+        with pytest.raises(RuntimeError):
+            native_reconciliation.confirm_reversal(
+                actor=staff,
+                token=reversal_preview.token,
+                receipt_id=str(receipt.pk),
+                allocation_id=str(allocation.pk),
+                reason=REASON,
+                operation_id=reversal_preview.operation_id,
+            )
+    assert NativePaymentAllocationReversal.objects.count() == 0
+    assert AuditEvent.objects.filter(
+        action="native_payment_allocation_reversed"
+    ).count() == 0
+    reversal = native_reconciliation.confirm_reversal(
+        actor=staff,
+        token=reversal_preview.token,
+        receipt_id=str(receipt.pk),
+        allocation_id=str(allocation.pk),
+        reason=REASON,
+        operation_id=reversal_preview.operation_id,
+    )
+    assert reversal.allocation_id == allocation.pk
+    assert reversal.actor_id == staff.pk and reversal.reason == REASON
+    assert NativePaymentAllocation.objects.get(pk=allocation.pk).amount == Decimal("50.00")
+    assert native_reconciliation.receipt_remaining(receipt) == Decimal("70.00")
+    assert native_corrections.net_valid_allocations(one) == Decimal("0.00")
+    assert native_corrections.outstanding(one) == Decimal("100.00")
+    assert records[0].member.full_name
+
+def test_d4_corrections_blocked_while_allocation_active(configured, scenario):
+    _records, documents, staff = scenario
+    doc = documents[0]
+    configured.NATIVE_INVOICE_TEST_EVIDENCE_FIXTURES = {
+        str(doc.pk): {"fixture:zero": "verified_zero"}
+    }
+    native_corrections.record_synthetic_zero_evidence(
+        document=doc, actor=staff, source_id="fixture:zero"
+    )
+    receipt = native_reconciliation.record_receipt(
+        actor=staff,
+        source=SOURCE,
+        reference=REFERENCE,
+        amount="100.00",
+        currency="EUR",
+        value_date="2026-05-08",
+    )
+    preview = native_reconciliation.preview_allocation(
+        actor=staff,
+        receipt_id=receipt.pk,
+        documents=[doc.pk],
+        amounts=["25.00"],
+    )
+    native_reconciliation.confirm_allocation(
+        actor=staff,
+        token=preview.token,
+        receipt_id=str(receipt.pk),
+        documents=[str(doc.pk)],
+        amounts=["25.00"],
+        operation_id=preview.operation_id,
+    )
+    with pytest.raises(native_corrections.CorrectionRejected):
+        native_corrections.preview_document_correction(
+            document=doc,
+            actor=staff,
+            kind="credit",
+            amount="1.00",
+            reason="synthetic",
+        )
+    with pytest.raises(native_corrections.CorrectionRejected):
+        native_corrections.preview_document_correction(
+            document=doc,
+            actor=staff,
+            kind="void",
+            amount="75.00",
+            reason="synthetic",
+        )
+
+
+def test_view_requires_permission_and_gate(configured, scenario):
+    _records, documents, staff = scenario
+    url = reverse("admin_hub:native-reconciliation")
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(staff)
+    assert client.get(url).status_code == 200
+    reader = get_user_model().objects.create_user("d5reader", is_staff=True)
+    reader_client = Client()
+    reader_client.force_login(reader)
+    page = reader_client.get(url)
+    assert page.status_code == 200
+    response = reader_client.post(
+        url,
+        {
+            "intent": "record",
+            "source": SOURCE,
+            "reference": REFERENCE,
+            "amount": "120.00",
+            "currency": "EUR",
+            "value_date": "2026-05-08",
+        },
+    )
+    assert response.status_code == 403
+    configured.NATIVE_INVOICE_TEST_RECONCILIATION_ENABLED = False
+    post_page = client.get(url)
+    assert post_page.status_code == 200
+    response = client.post(
+        url,
+        {
+            "csrfmiddlewaretoken": client.cookies["csrftoken"].value,
+            "intent": "record",
+            "source": SOURCE,
+            "reference": REFERENCE,
+            "amount": "120.00",
+            "currency": "EUR",
+            "value_date": "2026-05-08",
+        },
+    )
+    assert response.status_code == 403
+    assert not NativePaymentReceipt.objects.exists()

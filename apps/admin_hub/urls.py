@@ -1,6 +1,6 @@
 from django.urls import path
 
-from apps.admin_hub import native_views, views
+from apps.admin_hub import native_views, reconciliation_views, views
 
 app_name = "admin_hub"
 
@@ -65,6 +65,11 @@ urlpatterns = [
         "rekini/partija/apstiprinat/",
         native_views.native_batch_confirm,
         name="native-batch-confirm",
+    ),
+    path(
+        "rekini/samaksa/",
+        reconciliation_views.native_reconciliation,
+        name="native-reconciliation",
     ),
     path("rekini/", views.invoices_view, name="invoices"),
     path("eksporti/", views.exports_view, name="exports"),

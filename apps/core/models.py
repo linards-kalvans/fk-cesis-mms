@@ -127,6 +127,18 @@ class AuditEvent(models.Model):
             "native_invoice_correction",
             "Native invoice correction (TEST only)",
         )
+        NATIVE_PAYMENT_RECEIPT_RECORDED = (
+            "native_payment_receipt_recorded",
+            "Native payment receipt recorded (TEST only)",
+        )
+        NATIVE_PAYMENT_ALLOCATED = (
+            "native_payment_allocated",
+            "Native payment allocated (TEST only)",
+        )
+        NATIVE_PAYMENT_ALLOCATION_REVERSED = (
+            "native_payment_allocation_reversed",
+            "Native payment allocation reversed (TEST only)",
+        )
 
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,
