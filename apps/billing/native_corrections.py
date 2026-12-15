@@ -1545,18 +1545,31 @@ def confirm_termination_correction(
             .filter(pk__in=agreement_ids)
             .order_by("pk")
         }
-        locked_member = Member.objects.select_for_update(of=("self",)).get(
-            pk=record.member_id
-        )
+        try:
+            locked_member = Member.objects.select_for_update(of=("self",)).get(
+                pk=record.member_id
+            )
+        except Member.DoesNotExist:
+            raise CorrectionRejected("stale_lifecycle_lock", 409) from None
         if record.agreement_id is not None:
             locked_agreement = locked_agreements.get(record.agreement_id)
             if locked_agreement is None:
-                locked_agreement = (
-                    Agreement.objects.select_for_update(of=("self",))
-                    .filter(pk=record.agreement_id)
-                    .first()
-                )
+                # Never acquire an Agreement lock after locking the Member.
+                raise CorrectionRejected("stale_lifecycle_lock", 409)
             record.agreement = locked_agreement
+        # Re-read the authoritative current agreement under the Member lock.
+        # It must have been in the Agreement set locked before the Member; a
+        # row outside that set means the lifecycle changed concurrently.
+        authoritative_current = (
+            Agreement.objects.filter(member_id=record.member_id, is_current=True)
+            .order_by("pk")
+            .first()
+        )
+        if (
+            authoritative_current is not None
+            and authoritative_current.pk not in locked_agreements
+        ):
+            raise CorrectionRejected("stale_lifecycle_lock", 409)
         record.member = locked_member
         # Dependent correction rows lock after their parent locks.
         list(
@@ -1586,9 +1599,8 @@ def confirm_termination_correction(
         created: list[NativeInvoiceCorrection] = []
         for item in items:
             if item.kind == NativeInvoiceCorrection.Kind.CREDIT:
-                document = NativeInvoiceDocument.objects.select_for_update(of=("self",)).get(
-                    pk=item.document_id
-                )
+                # Document row was already locked before the lifecycle locks.
+                document = NativeInvoiceDocument.objects.get(pk=item.document_id)
                 if not _is_test_document(document):
                     raise CorrectionRejected("not_test_series", 409)
                 _require_verified_zero_evidence(document)
@@ -1621,7 +1633,9 @@ def confirm_termination_correction(
                 )
             else:
                 if item.installment_id is not None:
-                    invoice = BillingInvoice.objects.select_for_update(of=("self",)).get(
+                    # Installment writes happen under the already locked
+                    # BillingRecord parent; never acquire a new lock here.
+                    invoice = BillingInvoice.objects.get(
                         pk=item.installment_id, billing_record=record
                     )
                     if invoice.cancelled_at is not None:
