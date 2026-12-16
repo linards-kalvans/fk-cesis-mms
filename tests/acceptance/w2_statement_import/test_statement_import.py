@@ -56,8 +56,19 @@ def url():
     return reverse("admin_hub:native-statement-import")
 
 
-def preview(client, content):
-    return client.post(url(), {"intent": "preview", "source": SOURCE, "statement": SimpleUploadedFile("synthetic.xml", content, content_type="application/xml")})
+def preview(client, content, *, csrf=True):
+    data = {"intent": "preview", "source": SOURCE, "statement": SimpleUploadedFile("synthetic.xml", content, content_type="application/xml")}
+    if csrf:
+        if "csrftoken" not in client.cookies:
+            client.get(url())
+        if "csrftoken" not in client.cookies:
+            # Denied users may not receive a form; still test authorization
+            # with a valid CSRF pair instead of masking denial behind CSRF.
+            from django.middleware.csrf import _get_new_csrf_string
+
+            client.cookies["csrftoken"] = _get_new_csrf_string()
+        data["csrfmiddlewaretoken"] = client.cookies["csrftoken"].value
+    return client.post(url(), data)
 
 
 class Confirm(HTMLParser):
@@ -296,7 +307,7 @@ def test_upload_size_csrf_and_retention(setup, settings, tmp_path, caplog):
     assert state() == before
     csrf_client = Client(enforce_csrf_checks=True)
     csrf_client.cookies.update(client.cookies)
-    assert preview(csrf_client, statement(entry())).status_code == 403
+    assert preview(csrf_client, statement(entry()), csrf=False).status_code == 403
     secret = f"raw-only-ignored-marker-{uuid4().hex}"
     # XML comments are ignored by parsing and must never become stored evidence.
     content = statement(entry("fixture:private")).replace(b"</GrpHdr>", f"<!--{secret}--></GrpHdr>".encode())
