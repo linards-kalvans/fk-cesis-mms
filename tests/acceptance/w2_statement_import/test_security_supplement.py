@@ -153,3 +153,80 @@ def test_present_invalid_value_date_is_quarantined(setup):
     assert len(created) == 1 and "date" in created[0]["reason"].lower()
     numbers = totals(access(staff, "native-register"))
     assert (numbers["quarantine_count"], numbers["quarantine"], numbers["receipts"]) == (1, 11, 0)
+
+
+def test_debug_downstream_preview_exception_is_private(setup, settings, monkeypatch, caplog):
+    from uuid import uuid4
+
+    from apps.admin_hub import statement_import_views
+    from apps.billing import native_statement_import
+    from tests.acceptance.w2_reconciliation.conftest import state
+
+    _, staff, _, _ = setup
+    settings.DEBUG = True
+    staff.raise_request_exception = False
+    assert staff.get(url()).status_code == 200
+    before = state()
+    marker = uuid4().hex
+    raw_marker = f"synthetic-raw-{marker}"
+    exception_marker = f"synthetic-exception-{marker}"
+    content = statement(entry("fixture:debug-safe")).replace(
+        b"</GrpHdr>", f"<!--{raw_marker}--></GrpHdr>".encode()
+    )
+    parsed = []
+    original = native_statement_import.preview_statement
+
+    def observe_parse(*args, **kwargs):
+        result = original(*args, **kwargs)
+        parsed.append(True)
+        return result
+
+    def fail_after_parse(*args, **kwargs):
+        raise RuntimeError(exception_marker)
+
+    monkeypatch.setattr(native_statement_import, "preview_statement", observe_parse)
+    monkeypatch.setattr(statement_import_views, "_base_context", fail_after_parse)
+    with caplog.at_level("INFO"):
+        response = preview(staff, content)
+    assert parsed == [True]
+    assert response.status_code == 500
+    assert "no-store" in response.get("Cache-Control", "")
+    assert b"Traceback" not in response.content and b"RuntimeError" not in response.content
+    for secret in (raw_marker, exception_marker):
+        assert secret not in response.content.decode() and secret not in caplog.text
+    assert state() == before
+
+
+@pytest.mark.parametrize("account", [ACCOUNT, "LV15HABA0000007654321"], ids=["configured", "other-fictional"])
+def test_fixture_prefixed_bank_identifier_is_quarantined_privately(setup, account):
+    from tests.acceptance.w2_reconciliation.conftest import ledger
+    from tests.acceptance.w2_register.test_register import access, totals
+
+    _, staff, _, _ = setup
+    _, importer = grant("d7-fixture-account-importer", "import_native_statement")
+    _, viewer = grant("d7-fixture-account-viewer", "view_native_statement_import")
+    quarantine = apps.get_model("billing", "NativeStatementQuarantine")
+    imports = apps.get_model("billing", "NativeStatementImport")
+    before_ids = set(quarantine.objects.values_list("pk", flat=True))
+    before_imports = set(imports.objects.values_list("pk", flat=True))
+    before_audits = set(AuditEvent.objects.values_list("pk", flat=True))
+    before_receipts = list(ledger()[0].objects.order_by("pk").values())
+    identifier = f"fixture:{account}"
+    response = preview(importer, statement(entry(identifier, "13.00")))
+    assert response.status_code == 200 and account not in response.content.decode()
+    assert b"data-d7-quarantine" in response.content
+    assert importer.post(url(), confirmation(response)).status_code in (200, 302, 303)
+    assert list(ledger()[0].objects.order_by("pk").values()) == before_receipts
+    created = list(quarantine.objects.exclude(pk__in=before_ids).values())
+    assert len(created) == 1 and created[0]["reference"] and account not in repr(created)
+    assert account not in repr(list(imports.objects.exclude(pk__in=before_imports).values()))
+    assert account not in repr(list(AuditEvent.objects.exclude(pk__in=before_audits).values()))
+    for client in (importer, viewer):
+        page = client.get(url())
+        assert page.status_code == 200 and account not in page.content.decode()
+    report = access(staff, "native-register")
+    export = access(staff, "native-register-export")
+    assert report.status_code == export.status_code == 200
+    assert account not in report.content.decode() and account not in export.content.decode()
+    numbers = totals(report)
+    assert (numbers["quarantine_count"], numbers["quarantine"]) == (1, 13)
