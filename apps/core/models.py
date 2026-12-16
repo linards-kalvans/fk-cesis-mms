@@ -143,6 +143,10 @@ class AuditEvent(models.Model):
             "native_financial_register_exported",
             "Native financial register exported (TEST only)",
         )
+        NATIVE_STATEMENT_IMPORTED = (
+            "native_statement_imported",
+            "Native bank statement imported (TEST only)",
+        )
 
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,

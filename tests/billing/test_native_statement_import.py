@@ -1,0 +1,555 @@
+"""Focused developer tests for W2 D7 local TEST statement import."""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from decimal import Decimal
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+import pytest
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Permission
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import Client
+from django.urls import reverse
+
+from apps.billing import native_financial_register as register
+from apps.billing import native_reconciliation
+from apps.billing import native_statement_import as importer
+from apps.billing.models import (
+    BillingRecord,
+    MembershipPlan,
+    NativeInvoiceDocument,
+    NativePaymentAllocation,
+    NativePaymentReceipt,
+    NativeStatementImport,
+    NativeStatementQuarantine,
+)
+from apps.core.models import AuditEvent
+from apps.members.models import Member
+from tests.support import make_guardian
+
+pytestmark = pytest.mark.django_db
+
+RIGA = ZoneInfo("Europe/Riga")
+SOURCE = "fixture:unit-account"
+ACCOUNT = "LV00HABA0000009999999"
+NS = "urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"
+PDF = b"%PDF-1.4\nsynthetic D7 unit test\n%%EOF\n"
+
+
+def frozen(instant: str):
+    return patch(
+        "django.utils.timezone.now",
+        return_value=datetime.fromisoformat(instant).replace(tzinfo=RIGA),
+    )
+
+
+def entry(
+    identity="fixture:U1",
+    amount="20.00",
+    reference="",
+    indicator="CRDT",
+    status="BOOK",
+    extra="",
+):
+    ntry_ref = f"<NtryRef>{identity}</NtryRef>" if identity else ""
+    acct_ref = f"<AcctSvcrRef>{identity}</AcctSvcrRef>" if identity else ""
+    remittance = (
+        "<NtryDtls><TxDtls><RmtInf><Strd><CdtrRefInf><Tp><CdOrPrtry><Cd>SCOR</Cd>"
+        f"</CdOrPrtry></Tp><Ref>{reference}</Ref></CdtrRefInf></Strd></RmtInf></TxDtls></NtryDtls>"
+        if reference
+        else "<NtryDtls><TxDtls/></NtryDtls>"
+    )
+    return (
+        f"<Ntry>{ntry_ref}<Amt Ccy=\"EUR\">{amount}</Amt>"
+        f"<CdtDbtInd>{indicator}</CdtDbtInd>{extra}<Sts>{status}</Sts>"
+        "<BookgDt><Dt>2026-05-08</Dt></BookgDt><ValDt><Dt>2026-05-08</Dt></ValDt>"
+        f"{acct_ref}<BkTxCd><Domn><Cd>PMNT</Cd></Domn></BkTxCd>"
+        f"{remittance}</Ntry>"
+    )
+
+
+def statement(*entries, namespace=NS, account=ACCOUNT):
+    return (
+        f'<Document xmlns="{namespace}"><BkToCstmrStmt><GrpHdr><MsgId>unit</MsgId>'
+        "<CreDtTm>2026-05-09T12:00:00Z</CreDtTm></GrpHdr><Stmt><Id>unit</Id>"
+        "<ElctrncSeqNb>1</ElctrncSeqNb><CreDtTm>2026-05-09T12:00:00Z</CreDtTm>"
+        f"<Acct><Id><IBAN>{account}</IBAN></Id><Ccy>EUR</Ccy><Svcr><FinInstnId>"
+        "<BIC>HABALV22</BIC></FinInstnId></Svcr></Acct>"
+        f"{''.join(entries)}</Stmt></BkToCstmrStmt></Document>"
+    ).encode()
+
+
+def make_document(number=1, amount="100.00"):
+    guardian = make_guardian(full_name="D7 Synthetic Guardian", email="d7@example.invalid")
+    member = Member.objects.create(full_name="D7 Synthetic Child", guardian=guardian)
+    plan = MembershipPlan.objects.create(
+        name="Synthetic D7",
+        season="2026/2027",
+        annual_amount=Decimal("100.00"),
+        installment_count=1,
+        first_installment_month=5,
+        payment_due_day=20,
+        skip_months="7,12",
+    )
+    record = BillingRecord.objects.create(
+        member=member,
+        plan=plan,
+        season=plan.season,
+        status=BillingRecord.Status.CONFIRMED,
+        base_amount=Decimal(amount),
+        final_amount=Decimal(amount),
+    )
+    return NativeInvoiceDocument.objects.create(
+        billing_record=record,
+        series="TEST-W2",
+        number=number,
+        covered_month="2026-05",
+        issue_date=date(2026, 5, 9),
+        due_date=date(2026, 5, 20),
+        amount=Decimal(amount),
+        currency="EUR",
+        member_name=member.full_name,
+        pdf_bytes=PDF,
+    )
+
+
+@pytest.fixture
+def configured(settings):
+    settings.NATIVE_INVOICE_SERIES = "TEST-W2"
+    settings.NATIVE_INVOICE_TEST_CORRECTIONS_ENABLED = True
+    settings.NATIVE_INVOICE_TEST_RECONCILIATION_ENABLED = True
+    settings.NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES = {
+        SOURCE: "Synthetic unit account",
+    }
+    settings.NATIVE_INVOICE_TEST_REGISTER_ENABLED = True
+    settings.NATIVE_INVOICE_TEST_REGISTER_QUARANTINE = []
+    settings.NATIVE_INVOICE_TEST_STATEMENT_IMPORT_ENABLED = True
+    settings.NATIVE_INVOICE_TEST_STATEMENT_ACCOUNTS = {SOURCE: ACCOUNT}
+    settings.NATIVE_INVOICE_TEST_EVIDENCE_FIXTURES = {}
+    return settings
+
+
+@pytest.fixture
+def staff(db):
+    return get_user_model().objects.create_superuser(
+        username="d7staff", password="synthetic"
+    )
+
+
+@pytest.fixture
+def client(staff):
+    client = Client()
+    client.force_login(staff)
+    return client
+
+
+def grant(name, *permissions):
+    user = get_user_model().objects.create_user(name, is_staff=True)
+    for codename in permissions:
+        user.user_permissions.add(
+            Permission.objects.get(content_type__app_label="billing", codename=codename)
+        )
+    client = Client()
+    client.force_login(user)
+    return user, client
+
+
+def test_preview_is_read_only_and_confirm_is_idempotent(configured, staff, client):
+    with frozen("2026-05-09T12:00:00"):
+        before = (
+            NativePaymentReceipt.objects.count(),
+            NativeStatementQuarantine.objects.count(),
+            NativeStatementImport.objects.count(),
+            AuditEvent.objects.count(),
+        )
+        preview = importer.preview_statement(
+            actor=staff, source=SOURCE, raw=statement(entry())
+        )
+        assert (
+            NativePaymentReceipt.objects.count(),
+            NativeStatementQuarantine.objects.count(),
+            NativeStatementImport.objects.count(),
+            AuditEvent.objects.count(),
+        ) == before
+        assert preview.receipts[0].reference == "fixture:U1"
+        result = importer.confirm_statement(actor=staff, token=preview.token)
+        assert result.receipts_created == 1
+        assert NativePaymentReceipt.objects.count() == 1
+        assert not NativePaymentAllocation.objects.exists()
+        assert AuditEvent.objects.filter(action="native_statement_imported").count() == 1
+        replay = importer.confirm_statement(actor=staff, token=preview.token)
+        assert replay.replayed
+        assert NativePaymentReceipt.objects.count() == 1
+        assert AuditEvent.objects.filter(action="native_statement_imported").count() == 1
+
+
+def test_view_preview_confirm_form_and_confirm(configured, staff, client):
+    url = reverse("admin_hub:native-statement-import")
+    preview_response = client.post(
+        url,
+        {
+            "intent": "preview",
+            "source": SOURCE,
+            "statement": SimpleUploadedFile("synthetic.xml", statement(entry()), content_type="application/xml"),
+        },
+    )
+    assert preview_response.status_code == 200
+    text = preview_response.content.decode()
+    assert 'data-d7-form="confirm"' in text
+    assert "fixture:U1" in text and "20.00" in text
+    assert ACCOUNT not in text
+    import re
+
+    token = re.search(r'name="preview_token" value="([^"]+)"', text).group(1)
+    csrf = re.search(r'name="csrfmiddlewaretoken" value="([^"]+)"', text).group(1)
+    confirm = client.post(
+        url,
+        {"intent": "confirm", "preview_token": token, "csrfmiddlewaretoken": csrf},
+    )
+    assert confirm.status_code in (200, 302, 303)
+    assert NativePaymentReceipt.objects.filter(source=SOURCE, reference="fixture:U1").count() == 1
+
+
+@pytest.mark.parametrize(
+    ("content", "status"),
+    [
+        (statement(entry(), namespace="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"), 400),
+        (statement(entry(), account="LV00OTHER00000000001"), 422),
+        (b"<Document><broken", 400),
+        (b'<!DOCTYPE x [<!ENTITY x SYSTEM "file:///etc/passwd">]><Document>&x;</Document>', 400),
+        (statement(entry(status="PDNG")), 422),
+    ],
+)
+def test_rejected_files_write_nothing(configured, staff, content, status):
+    before = (NativePaymentReceipt.objects.count(), NativeStatementQuarantine.objects.count())
+    with pytest.raises(importer.StatementRejected) as excinfo:
+        importer.preview_statement(actor=staff, source=SOURCE, raw=content)
+    assert excinfo.value.status == status
+    assert (NativePaymentReceipt.objects.count(), NativeStatementQuarantine.objects.count()) == before
+
+
+def test_mixed_accounts_reject_whole_statement(configured, staff):
+    first = statement(entry()).decode()
+    other = statement(entry("fixture:U2"), account="LV00OTHER00000000001").decode()
+    second_stmt = other[other.index("<Stmt>"):other.index("</Stmt>") + len("</Stmt>")]
+    mixed = first.replace("</BkToCstmrStmt>", second_stmt + "</BkToCstmrStmt>").encode()
+    with pytest.raises(importer.StatementRejected) as excinfo:
+        importer.preview_statement(actor=staff, source=SOURCE, raw=mixed)
+    assert excinfo.value.status == 422
+    assert not NativePaymentReceipt.objects.exists()
+
+
+def test_quarantine_identity_amount_conflict_and_d6_register(configured, staff):
+    absent = entry("fixture:absent").replace("<NtryRef>fixture:absent</NtryRef>", "")
+    unequal = entry("fixture:unequal").replace(
+        "<AcctSvcrRef>fixture:unequal</AcctSvcrRef>", "<AcctSvcrRef>fixture:other</AcctSvcrRef>"
+    )
+    malformed = entry("fixture:bad-amount", "not-a-number")
+    repeated_a = entry("fixture:duplicate", "7.00")
+    repeated_b = entry("fixture:duplicate", "8.00")
+    with frozen("2026-05-09T12:00:00"):
+        preview = importer.preview_statement(
+            actor=staff,
+            source=SOURCE,
+            raw=statement(absent, unequal, malformed, repeated_a, repeated_b),
+        )
+        reasons = " ".join(item.reason.lower() for item in preview.quarantines)
+        assert "identity" in reasons and "amount" in reasons and "conflict" in reasons
+        importer.confirm_statement(actor=staff, token=preview.token)
+        assert not NativePaymentReceipt.objects.exists()
+        assert NativeStatementQuarantine.objects.count() == 5
+
+        bounds = register.parse_bounds(
+            start="2026-05-01", end="2026-05-31", as_of="2026-05-09T09:00:00Z"
+        )
+        snapshot = register.build_snapshot(bounds)
+        assert snapshot.totals["receipts"] == Decimal("0.00")
+        assert snapshot.totals["quarantine"] == Decimal("55.00")
+        assert snapshot.totals["quarantine_count"] == Decimal("5")
+
+        early = register.parse_bounds(
+            start="2026-05-01", end="2026-05-31", as_of="2026-05-09T08:59:59Z"
+        )
+        early_snapshot = register.build_snapshot(early)
+        assert early_snapshot.totals["quarantine"] == Decimal("0.00")
+        assert early_snapshot.totals["quarantine_count"] == Decimal("0")
+
+
+def test_known_conflict_missing_id_and_debit_ignored(configured, staff):
+    with frozen("2026-05-09T12:00:00"):
+        native_reconciliation.record_receipt(
+            actor=staff,
+            source=SOURCE,
+            reference="fixture:A1",
+            amount="9.00",
+            currency="EUR",
+            value_date="2026-05-08",
+        )
+        preview = importer.preview_statement(
+            actor=staff,
+            source=SOURCE,
+            raw=statement(
+                entry("fixture:B1", "20.00"),
+                entry("fixture:A1", "10.00"),
+                entry("", "5.00"),
+                entry("fixture:debit", "7.00", indicator="DBIT"),
+            ),
+        )
+        assert len(preview.receipts) == 1
+        assert len(preview.quarantines) == 2
+        importer.confirm_statement(actor=staff, token=preview.token)
+        assert NativePaymentReceipt.objects.filter(source=SOURCE).count() == 2
+        assert NativePaymentReceipt.objects.get(reference="fixture:A1").amount == Decimal("9.00")
+        assert NativeStatementQuarantine.objects.count() == 2
+
+        bounds = register.parse_bounds(
+            start="2026-05-01", end="2026-05-31", as_of="2026-05-31T23:59:59Z"
+        )
+        totals = register.build_snapshot(bounds).totals
+        assert totals["receipts"] == Decimal("29.00")
+        assert totals["unallocated"] == Decimal("29.00")
+        assert totals["quarantine"] == Decimal("15.00")
+        assert totals["quarantine_count"] == Decimal("2")
+
+
+def test_reversal_and_multiple_details_quarantined(configured, staff):
+    reversal = entry("fixture:reversed", extra="<RvslInd>true</RvslInd>")
+    row = entry("fixture:ambiguous", "15.00", reference="TEST-W2-0001")
+    second = (
+        "<TxDtls><RmtInf><Strd><CdtrRefInf><Tp><CdOrPrtry><Cd>SCOR</Cd>"
+        "</CdOrPrtry></Tp><Ref>TEST-W2-0002</Ref></CdtrRefInf></Strd></RmtInf></TxDtls>"
+    )
+    row = row.replace("</NtryDtls>", second + "</NtryDtls>")
+    with frozen("2026-05-09T12:00:00"):
+        preview = importer.preview_statement(
+            actor=staff,
+            source=SOURCE,
+            raw=statement(entry("fixture:normal"), reversal, row),
+        )
+        assert [item.reference for item in preview.receipts] == ["fixture:normal"]
+        reasons = [item.reason.lower() for item in preview.quarantines]
+        assert any("reversal" in reason for reason in reasons)
+        assert any("ambiguous" in reason for reason in reasons)
+        importer.confirm_statement(actor=staff, token=preview.token)
+        assert list(
+            NativePaymentReceipt.objects.values_list("reference", flat=True)
+        ) == ["fixture:normal"]
+        assert not NativePaymentAllocation.objects.exists()
+
+
+def test_exact_suggestion_only_eligible_and_unique(configured, staff):
+    document = make_document(number=1)
+    both = entry("fixture:matched", reference=document.number_display)
+    partial = entry("fixture:partial", reference=document.number_display + "X")
+    missing = entry("fixture:missing")
+    with frozen("2026-05-09T12:00:00"):
+        preview = importer.preview_statement(
+            actor=staff, source=SOURCE, raw=statement(both, partial, missing)
+        )
+        suggestions = [item.suggested_document for item in preview.receipts]
+        assert [doc.pk if doc else None for doc in suggestions] == [
+            document.pk,
+            None,
+            None,
+        ]
+        ambiguous = entry("fixture:ambiguous", reference=document.number_display)
+        second = (
+            "<Strd><CdtrRefInf><Tp><CdOrPrtry><Cd>SCOR</Cd></CdOrPrtry></Tp>"
+            "<Ref>TEST-W2-9999</Ref></CdtrRefInf></Strd>"
+        )
+        ambiguous = ambiguous.replace("</RmtInf>", second + "</RmtInf>")
+        ambiguous_preview = importer.preview_statement(
+            actor=staff, source=SOURCE, raw=statement(ambiguous)
+        )
+        assert ambiguous_preview.receipts[0].suggested_document is None
+
+        # Fully paid invoices are not suggested.
+        receipt = NativePaymentReceipt.objects.create(
+            source=SOURCE,
+            reference="fixture:paid",
+            amount=Decimal("100.00"),
+            currency="EUR",
+            value_date="2026-05-08",
+            actor=staff,
+        )
+        NativePaymentAllocation.objects.create(
+            receipt=receipt, document=document, amount=Decimal("100.00"), actor=staff
+        )
+        paid_preview = importer.preview_statement(
+            actor=staff,
+            source=SOURCE,
+            raw=statement(entry("fixture:new", reference=document.number_display)),
+        )
+        assert paid_preview.receipts[0].suggested_document is None
+        assert not NativePaymentAllocation.objects.filter(
+            receipt__reference__startswith="fixture:matched"
+        ).exists()
+
+
+def test_manual_overlap_stale_preview_and_conflict(configured, staff):
+    with frozen("2026-05-09T12:00:00"):
+        preview = importer.preview_statement(
+            actor=staff, source=SOURCE, raw=statement(entry("fixture:B1"))
+        )
+        original = native_reconciliation.record_receipt(
+            actor=staff,
+            source=SOURCE,
+            reference="fixture:B1",
+            amount="9.00",
+            currency="EUR",
+            value_date="2026-05-08",
+        )
+        with pytest.raises(importer.StatementRejected) as excinfo:
+            importer.confirm_statement(actor=staff, token=preview.token)
+        assert excinfo.value.status == 409
+        assert NativePaymentReceipt.objects.filter(source=SOURCE).count() == 1
+
+        fresh = importer.preview_statement(
+            actor=staff, source=SOURCE, raw=statement(entry("fixture:B1"))
+        )
+        assert len(fresh.quarantines) == 1
+        assert "conflict" in fresh.quarantines[0].reason.lower()
+        importer.confirm_statement(actor=staff, token=fresh.token)
+        original.refresh_from_db()
+        assert original.amount == Decimal("9.00")
+        assert NativePaymentReceipt.objects.filter(source=SOURCE).count() == 1
+
+        matching = importer.preview_statement(
+            actor=staff, source=SOURCE, raw=statement(entry("fixture:B1", "9.00"))
+        )
+        assert matching.receipts[0].action == "existing"
+        result = importer.confirm_statement(actor=staff, token=matching.token)
+        assert result.existing_receipts == 1
+        assert NativePaymentReceipt.objects.filter(source=SOURCE).count() == 1
+
+
+def test_expired_tampered_and_size_limits(configured, staff):
+    assert len(statement(entry())) < importer.MAX_UPLOAD_BYTES
+    with frozen("2026-05-09T12:00:00"):
+        preview = importer.preview_statement(
+            actor=staff, source=SOURCE, raw=statement(entry())
+        )
+        with pytest.raises(importer.StatementRejected) as excinfo:
+            importer.confirm_statement(actor=staff, token=preview.token + "x")
+        assert excinfo.value.status == 400
+    with frozen("2026-05-11T12:00:00"):
+        with pytest.raises(importer.StatementRejected) as excinfo:
+            importer.confirm_statement(actor=staff, token=preview.token)
+        assert excinfo.value.status == 409
+    with pytest.raises(importer.StatementRejected) as excinfo:
+        importer.preview_statement(
+            actor=staff, source=SOURCE, raw=b"x" * (importer.MAX_UPLOAD_BYTES + 1)
+        )
+    assert excinfo.value.status == 413
+
+
+def test_confirm_audit_failure_rolls_back_and_retry_succeeds(
+    configured, staff, monkeypatch
+):
+    with frozen("2026-05-09T12:00:00"):
+        preview = importer.preview_statement(
+            actor=staff, source=SOURCE, raw=statement(entry("fixture:rollback"), entry("", "5.00"))
+        )
+        def fail_audit(*args, **kwargs):
+            raise RuntimeError("synthetic audit failure")
+
+        with monkeypatch.context() as patch_ctx:
+            patch_ctx.setattr(importer, "append_statement_import_audit", fail_audit)
+            with pytest.raises(RuntimeError):
+                importer.confirm_statement(actor=staff, token=preview.token)
+        assert not NativePaymentReceipt.objects.exists()
+        assert not NativeStatementQuarantine.objects.exists()
+        assert not NativeStatementImport.objects.exists()
+        assert not AuditEvent.objects.filter(action="native_statement_imported").exists()
+        result = importer.confirm_statement(actor=staff, token=preview.token)
+        assert result.receipts_created == 1 and result.quarantined == 1
+
+
+def test_permissions_gate_and_bank_details(configured, settings, staff, client):
+    url = reverse("admin_hub:native-statement-import")
+    _, viewer = grant("d7-unit-viewer", "view_native_statement_import")
+    _, importer_client = grant("d7-unit-importer", "import_native_statement")
+    _, details = grant("d7-unit-details", "view_native_statement_bank_details")
+
+    assert viewer.get(url).status_code == 200
+    assert ACCOUNT not in viewer.get(url).content.decode()
+    assert importer_client.get(url).status_code == 200
+    assert ACCOUNT not in importer_client.get(url).content.decode()
+    details_page = details.get(url)
+    assert details_page.status_code == 200
+    assert ACCOUNT in details_page.content.decode()
+    assert "no-store" in details_page.get("Cache-Control", "")
+
+    preview_response = client.post(
+        url,
+        {
+            "intent": "preview",
+            "source": SOURCE,
+            "statement": SimpleUploadedFile("synthetic.xml", statement(entry()), content_type="application/xml"),
+        },
+    )
+    assert preview_response.status_code == 200
+    assert ACCOUNT not in preview_response.content.decode()
+
+    viewer_preview = viewer.post(
+        url,
+        {
+            "intent": "preview",
+            "source": SOURCE,
+            "statement": SimpleUploadedFile("synthetic.xml", statement(entry()), content_type="application/xml"),
+        },
+    )
+    assert viewer_preview.status_code in (403, 404)
+
+    settings.NATIVE_INVOICE_TEST_STATEMENT_IMPORT_ENABLED = False
+    assert client.get(url).status_code in (403, 404)
+
+
+def test_encoding_rejections(configured, staff):
+    cases = [
+        b'<?xml version="1.0" encoding="ISO-8859-1"?><Document/>',
+        b"\xff\xfe" + "<Document/>".encode("utf-16-le"),
+        b"\xff\xfe<Document/>",
+        b"<Document></Document>".decode().encode("utf-16"),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>".encode() + b"<Document></Document>",
+    ]
+    for content in [cases[0], cases[1], cases[2], cases[3]]:
+        with pytest.raises(importer.StatementRejected) as excinfo:
+            importer.preview_statement(actor=staff, source=SOURCE, raw=content)
+        assert excinfo.value.status == 400, content
+
+
+def test_non_eur_quarantine_not_counted_as_eur_in_d6(configured, staff):
+    row = entry("fixture:usd", "5.00").replace('<Amt Ccy="EUR">', '<Amt Ccy="USD">')
+    with frozen("2026-05-09T12:00:00"):
+        preview = importer.preview_statement(
+            actor=staff, source=SOURCE, raw=statement(row)
+        )
+        assert preview.quarantines[0].currency == "USD"
+        importer.confirm_statement(actor=staff, token=preview.token)
+        assert NativeStatementQuarantine.objects.get().currency == "USD"
+        bounds = register.parse_bounds(
+            start="2026-05-01", end="2026-05-31", as_of="2026-05-09T09:00:00Z"
+        )
+        snapshot = register.build_snapshot(bounds)
+        assert snapshot.totals["quarantine"] == Decimal("0.00")
+        assert snapshot.totals["quarantine_count"] == Decimal("0")
+
+
+def test_capability_checked_before_post_parsing(configured, client):
+    _, viewer = grant("d7-unit-viewer-only", "view_native_statement_import")
+    url = reverse("admin_hub:native-statement-import")
+    response = viewer.post(
+        url,
+        {
+            "intent": "preview",
+            "source": SOURCE,
+            "statement": SimpleUploadedFile("synthetic.xml", statement(entry()), content_type="application/xml"),
+        },
+    )
+    assert response.status_code in (403, 404)
+    assert not NativePaymentReceipt.objects.exists()
+    assert not NativeStatementQuarantine.objects.exists()

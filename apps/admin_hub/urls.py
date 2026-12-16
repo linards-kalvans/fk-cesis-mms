@@ -4,6 +4,7 @@ from apps.admin_hub import (
     native_views,
     reconciliation_views,
     register_views,
+    statement_import_views,
     views,
 )
 
@@ -86,6 +87,12 @@ urlpatterns = [
         "registrs/eksports/",
         register_views.native_register_export,
         name="native-register-export",
+    ),
+    # W2 D7 — local TEST Swedbank Latvia camt.053 statement import.
+    path(
+        "registrs/izraksts/",
+        statement_import_views.native_statement_import,
+        name="native-statement-import",
     ),
     path("rekini/", views.invoices_view, name="invoices"),
     path("eksporti/", views.exports_view, name="exports"),

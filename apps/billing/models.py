@@ -794,3 +794,77 @@ class NativePaymentAllocationReversal(TimeStampedModel):
     def __str__(self) -> str:
         # Deliberately omits the free-text reason.
         return f"reversal {self.pk}"
+
+
+class NativeStatementImport(TimeStampedModel):
+    """Durable, transaction-wide idempotency evidence for one TEST import (W2 D7).
+
+    Only the operation identity, the synthetic source key and result counts
+    are stored. The raw bank statement, bank account identifiers and personal
+    data are never persisted here.
+    """
+
+    operation_id = models.CharField(max_length=64, unique=True)
+    source = models.CharField(max_length=255)
+    actor = models.ForeignKey(
+        "auth.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="native_statement_imports",
+    )
+    receipts_created = models.PositiveIntegerField(default=0)
+    existing_receipts = models.PositiveIntegerField(default=0)
+    quarantined = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ("pk",)
+
+    def __str__(self) -> str:
+        return f"statement import {self.pk}"
+
+
+class NativeStatementQuarantine(TimeStampedModel):
+    """Durable TEST statement quarantine row, separate from ledger totals.
+
+    The opaque ``identifier`` is safe for the D6 redacted export; the optional
+    synthetic ``reference`` and the actionable ``reason`` are shown only on the
+    permissioned D7 surface. Bank account identifiers and raw statement bytes
+    are never stored.
+    """
+
+    source = models.CharField(max_length=255)
+    reference = models.CharField(max_length=255, blank=True, default="")
+    identifier = models.CharField(max_length=255, unique=True)
+    amount = models.DecimalField(
+        max_digits=10, decimal_places=2, default=Decimal("0.00")
+    )
+    currency = models.CharField(max_length=8, default="EUR")
+    reason = models.CharField(max_length=500)
+    actor = models.ForeignKey(
+        "auth.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="native_statement_quarantines",
+    )
+
+    class Meta:
+        ordering = ("pk",)
+        permissions = [
+            (
+                "view_native_statement_import",
+                "Can view native bank statement import (TEST only)",
+            ),
+            (
+                "import_native_statement",
+                "Can preview and import native bank statements (TEST only)",
+            ),
+            (
+                "view_native_statement_bank_details",
+                "Can view synthetic bank account details (TEST only)",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"statement quarantine {self.pk}"

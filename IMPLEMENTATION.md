@@ -249,3 +249,87 @@ docker run -d --name mms-w2-d6-register-pg \
   opening/closing exact. That is fine at local TEST volume; live reporting
   should add bounded aggregation/indexes before accountant use.
 - No provider, mail, queue, deployment or production action was performed.
+
+# W2 D7 — local TEST Swedbank Latvia camt.053 statement import
+
+Status: implemented against the frozen `ACCEPTANCE.md` contract (synthetic TEST
+only). No live bank API, real account data, live DEC-6 policy, deployment or
+production activation is enabled or implied. Raw statement bytes are never
+persisted or logged.
+
+## What changed
+
+New product modules
+
+- `apps/billing/native_statement_import.py` — bounded in-memory
+  `camt.053.001.02` parser/profile, strict UTF-8/BOM encoding validation,
+  DTD/entity rejection, configured synthetic source/account verification,
+  booked debit ignoring, pending/unbooked file rejection, reversal and
+  multi-transaction-detail quarantine, required matching `NtryRef`/`AcctSvcrRef`
+  identity mapped to the existing D5 `fixture:` reference restriction,
+  intra-file duplicate conflict quarantine, known-receipt conflict quarantine,
+  advisory exact unique structured-reference suggestions (unpaid eligible TEST
+  invoices only), signed expiring preview tokens with redacted state
+  fingerprints, transaction-wide idempotent confirmation using shared D5
+  receipt identity/uniqueness, durable quarantine rows, and the fail-closed
+  redacted `append_statement_import_audit` seam.
+- `apps/admin_hub/statement_import_views.py` — `admin_hub:native-statement-import`
+  GET/POST surface. Every POST is Django CSRF protected; import capability is
+  checked before reading `request.POST`/`request.FILES` in the view; bounded
+  upload reads and temporary-upload cleanup run on every path; separate
+  read/import/bank-details permissions; previews never expose bank details;
+  bank-details viewers get the synthetic account with `no-store`.
+
+Touched product files
+
+- `apps/admin_hub/urls.py` — route `admin_hub:native-statement-import`.
+- `templates/admin_hub/native_statement_import.html` — preview/confirm forms
+  (both carry CSRF tokens), planned receipts, exact suggestions, quarantine
+  reasons and durable quarantine visibility.
+- `apps/billing/models.py` — `NativeStatementImport` (operation idempotency
+  record), `NativeStatementQuarantine` (durable opaque-id quarantine evidence)
+  and the three D7 TEST permissions.
+- `apps/billing/native_financial_register.py` — D6 register/export include
+  durable quarantine evidence, preserving existing reporting semantics; only
+  EUR quarantine values are reported.
+- `apps/core/models.py` — `NATIVE_STATEMENT_IMPORTED` audit action.
+- `fk_cesis_mms/settings.py` — default-off
+  `NATIVE_INVOICE_TEST_STATEMENT_IMPORT_ENABLED` and empty
+  `NATIVE_INVOICE_TEST_STATEMENT_ACCOUNTS`.
+- Migrations: `apps/billing/migrations/0024_nativestatementimport_nativestatementquarantine.py`,
+  `apps/core/migrations/0019_alter_auditevent_action.py`.
+
+New unit tests
+
+- `tests/billing/test_native_statement_import.py` (19 tests): preview
+  read-only/confirm idempotency, view form/confirm, rejected files,
+  mixed-account rejection, quarantine identity/amount/conflict and D6
+  reconciliation/as-of, known conflict/missing ID/debit, reversal and multiple
+  details, exact/eligible/ambiguous/paid suggestions, manual overlap and stale
+  preview, expiry/tamper/size limits, audit failure rollback and retry,
+  separate permissions/gate/bank details, strict UTF-8/encoding rejections,
+  non-EUR quarantine excluded from D6 EUR totals, capability checked before
+  POST parsing.
+
+## Verification commands and observed results
+
+Run with isolated PostgreSQL 18, `W2_STRICT_ACCEPTANCE=1` and
+`W2_CHROME_HEADLESS_SHELL` pointing at Chromium headless shell.
+
+- `uv run --python 3.14 pytest -q tests/billing/test_native_statement_import.py`
+  → **19 passed**.
+- `uv run --python 3.14 pytest -q tests/billing/test_native_financial_register.py`
+  → **52 passed**.
+- `uv run --python 3.14 pytest -q tests/acceptance/w2_statement_import/test_statement_import.py::test_upload_size_csrf_and_retention`
+  → **1 passed**.
+- `uv run --python 3.14 pytest -q tests/acceptance/w2_statement_import/test_statement_import.py`
+  → **30 passed** (frozen D7 suite; PostgreSQL 18 + headless Chromium).
+- `uv run --python 3.14 ruff check .` → **All checks passed!**
+- `uv run --python 3.14 mypy apps/billing/native_statement_import.py apps/admin_hub/statement_import_views.py apps/billing/native_financial_register.py apps/billing/models.py apps/core/models.py`
+  → **Success: no issues found**.
+- `uv run --python 3.14 python manage.py makemigrations --check --dry-run`
+  → **No changes detected**.
+- D5/D6 acceptance regression command to run independently:
+  `uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation tests/acceptance/w2_register`
+  (earlier run during development: 106 passed; lead runs final independent
+  D5/D6 and full-suite checks after this candidate).

@@ -1,0 +1,131 @@
+{% extends "admin_hub/base_hub.html" %}
+
+{% block hub_title %}FK Cēsis Admin — Bankas izraksta imports (TEST){% endblock %}
+
+{% block hub_content %}
+  <div class="page-head">
+    <div>
+      <h1 class="page-title">Bankas izraksta imports (TEST)</h1>
+      <p class="page-sub">Sintētisks lokāls TEST imports (Swedbank Latvia camt.053.001.02). Bez reāliem bankas datiem.</p>
+    </div>
+    <div class="row">
+      <a class="btn btn-ghost" href="{% url 'admin_hub:native-statement-import' %}">Jauns imports</a>
+    </div>
+  </div>
+
+  {% if bank_accounts %}
+    <section class="card" data-d7-bank-details style="margin-bottom:18px">
+      <div class="card__body">
+        <h2>Bank details (synthetic)</h2>
+        <ul>
+          {% for account in bank_accounts %}
+            <li><code>{{ account }}</code></li>
+          {% endfor %}
+        </ul>
+      </div>
+    </section>
+  {% endif %}
+
+  {% if can_import %}
+    <section class="card" style="margin-bottom:18px">
+      <div class="card__body">
+        <h2>Preview statement</h2>
+        <form method="post" action="{% url 'admin_hub:native-statement-import' %}" enctype="multipart/form-data" data-d7-form="preview">
+          {% csrf_token %}
+          <input type="hidden" name="intent" value="preview">
+          <div class="field-inline">
+            <label for="d7-source">Source / account</label>
+            <select id="d7-source" name="source" required>
+              {% for key in sources %}
+                <option value="{{ key }}">{{ key }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="field-inline">
+            <label for="d7-statement">Statement XML</label>
+            <input id="d7-statement" type="file" name="statement" accept="application/xml,text/xml" required>
+          </div>
+          <button type="submit" class="btn btn-primary">Preview</button>
+        </form>
+      </div>
+    </section>
+  {% endif %}
+
+  {% if preview %}
+    <section class="card" data-d7-preview style="margin-bottom:18px">
+      <div class="card__body">
+        <h2>Preview (read-only)</h2>
+        <h3>Receipts</h3>
+        <table class="data-table">
+          <thead>
+            <tr><th>Reference</th><th>Amount</th><th>Value date</th><th>Suggestion</th></tr>
+          </thead>
+          <tbody>
+            {% for item in preview.receipts %}
+              <tr data-d7-receipt data-d7-action="{{ item.action }}">
+                <td>{{ item.reference }}</td>
+                <td>{{ item.amount_text }} {{ item.currency }}</td>
+                <td>{{ item.value_date_text }}</td>
+                <td>
+                  {% if item.suggested_document %}
+                    <span data-d7-suggestion-document="{{ item.suggested_document.pk }}">{{ item.suggested_document.number_display }}</span>
+                  {% endif %}
+                </td>
+              </tr>
+            {% empty %}
+              <tr><td colspan="4" class="muted">Nav jaunu ieņēmumu.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+
+        <h3 style="margin-top:16px">Quarantine</h3>
+        <table class="data-table">
+          <thead>
+            <tr><th>Reference</th><th>Amount</th><th>Reason</th></tr>
+          </thead>
+          <tbody>
+            {% for item in preview.quarantines %}
+              <tr data-d7-quarantine>
+                <td>{{ item.reference }}</td>
+                <td>{{ item.amount_text }} {{ item.currency }}</td>
+                <td>{{ item.reason }}</td>
+              </tr>
+            {% empty %}
+              <tr><td colspan="3" class="muted">Quarantine empty.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+
+        <form method="post" action="{% url 'admin_hub:native-statement-import' %}" data-d7-form="confirm" style="margin-top:16px">
+          {% csrf_token %}
+          <input type="hidden" name="intent" value="confirm">
+          <input type="hidden" name="preview_token" value="{{ preview.token }}">
+          <button type="submit" class="btn btn-primary">Confirm import</button>
+        </form>
+      </div>
+    </section>
+  {% endif %}
+
+  <section class="card">
+    <div class="card__body">
+      <h2>Quarantine</h2>
+      <table class="data-table">
+        <thead>
+          <tr><th>Reference</th><th>Amount</th><th>Reason</th><th>Recorded</th></tr>
+        </thead>
+        <tbody>
+          {% for row in quarantine_rows %}
+            <tr data-d7-quarantine-row data-d7-quarantine-id="{{ row.identifier }}">
+              <td>{% if row.reference %}{{ row.reference }}{% else %}—{% endif %}</td>
+              <td>{{ row.amount_text }} {{ row.currency }}</td>
+              <td>{{ row.reason }}</td>
+              <td>{{ row.created_at }}</td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="4" class="muted">Quarantine empty.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endblock %}

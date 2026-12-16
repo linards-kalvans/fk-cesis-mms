@@ -63,6 +63,7 @@ from apps.billing.models import (
     NativePaymentAllocation,
     NativePaymentAllocationReversal,
     NativePaymentReceipt,
+    NativeStatementQuarantine,
 )
 from apps.core.models import AuditEvent
 
@@ -800,6 +801,7 @@ def _load_snapshot(bounds: Bounds) -> RegisterSnapshot:
         if allocation_ids
         else []
     )
+    durable_quarantine = _durable_quarantine_rows(as_of=as_of, sources=sources)
     return compute_snapshot(
         bounds,
         receipts=[
@@ -852,8 +854,41 @@ def _load_snapshot(bounds: Bounds) -> RegisterSnapshot:
             )
             for row in reversal_rows
         ],
-        quarantine=quarantine_rows(),
+        quarantine=quarantine_rows() + durable_quarantine,
     )
+
+
+def _durable_quarantine_rows(
+    *, as_of: datetime, sources: list[str]
+) -> list[QuarantineRow]:
+    """Durable D7 statement quarantine rows, redacted and as-of bounded."""
+    if not sources:
+        return []
+    rows = NativeStatementQuarantine.objects.filter(
+        source__in=sources, created_at__lte=as_of
+    ).order_by("pk")
+    result: list[QuarantineRow] = []
+    for row in rows:
+        identifier = row.identifier
+        if not isinstance(identifier, str) or not _QUARANTINE_ID_PATTERN.match(
+            identifier
+        ):
+            continue
+        amount = _optional_money(row.amount)
+        if amount is None:
+            continue
+        currency = (row.currency or "").strip().upper()
+        if currency != CURRENCY:
+            continue
+        result.append(
+            QuarantineRow(
+                id=identifier,
+                amount=amount,
+                currency=CURRENCY,
+                recorded_at=row.created_at,
+            )
+        )
+    return result
 
 
 def build_snapshot(bounds: Bounds) -> RegisterSnapshot:

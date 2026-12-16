@@ -293,6 +293,15 @@ NATIVE_INVOICE_TEST_REGISTER_ENABLED = (
 )
 NATIVE_INVOICE_TEST_REGISTER_QUARANTINE: list[dict[str, str]] = []
 
+# W2 D7 — local TEST Swedbank Latvia camt.053.001.02 statement import.
+# Explicit TEST gate (default off) and configured synthetic source/account
+# pairs. No live account data or production activation.
+NATIVE_INVOICE_TEST_STATEMENT_IMPORT_ENABLED = (
+    os.environ.get("NATIVE_INVOICE_TEST_STATEMENT_IMPORT_ENABLED", "false").lower()
+    in {"1", "true", "yes", "on"}
+)
+NATIVE_INVOICE_TEST_STATEMENT_ACCOUNTS: dict[str, str] = {}
+
 # Localization / time zone. Datetimes are stored in UTC (USE_TZ); TIME_ZONE is
 # the project's local zone used for `timezone.localtime()` and admin rendering.
 # This also fixes the local hour interpreted by the nightly payment-sync schedule
