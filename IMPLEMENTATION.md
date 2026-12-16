@@ -333,3 +333,45 @@ Run with isolated PostgreSQL 18, `W2_STRICT_ACCEPTANCE=1` and
   `uv run --python 3.14 pytest -q tests/acceptance/w2_reconciliation tests/acceptance/w2_register`
   (earlier run during development: 106 passed; lead runs final independent
   D5/D6 and full-suite checks after this candidate).
+
+# W2 D7 review repair (candidate 506d170 review)
+
+Repair for the frozen supplemental review regressions in commit `029c946` and
+the security/review logs:
+
+- POST pre-parse boundary: a narrowly CSRF-exempt outer dispatch checks the D7
+  gate and `import_native_statement` capability, then the total
+  `Content-Length` (1 MiB multipart request cap including overhead), before any
+  Django multipart parsing. Every authorized POST then installs a bounded
+  memory-only upload handler and calls the CSRF-protected inner dispatcher.
+  Both preview and confirm forms carry CSRF tokens; unauthorized/oversized
+  requests never reach `MultiPartParser.parse` or the temporary upload handler.
+- Preview confidentiality: preview tokens are Fernet-encrypted (authenticated
+  confidential tokens derived from `SECRET_KEY`), preserving actor binding,
+  expiry, integrity, stale-state fingerprints and operation idempotency.
+  Raw/malformed identifiers are never displayed, stored in quarantine or
+  placed in decoded tokens; untrusted quarantine rows use deterministic opaque
+  `quarantine-<key-prefix>` display references. Valid synthetic `fixture:`
+  identities remain visible where trusted.
+- Durable quarantine deduplication: added unique `dedup_key` (migration
+  `billing/0025`) derived deterministically from trusted identity or, for
+  missing IDs, the stable file digest plus row index. Fresh previews, replays
+  and concurrent confirmations reuse existing rows without updating them while
+  distinct bad rows in the same file remain distinct.
+- Present invalid `ValDt` is quarantined as an invalid date instead of falling
+  back to a valid `BookgDt`.
+- Added discoverable Admin Hub navigation link gated by the same D7 boundary
+  and permissions.
+- Preview/confirm unexpected failures return a generic redacted `no-store` 500
+  after service transaction rollback; unexpected errors are not swallowed
+  inside atomic writes.
+- Unit coverage extended to 23 tests in `tests/billing/test_native_statement_import.py`.
+
+Verification on the repair candidate (isolated PostgreSQL 18 + headless Chromium):
+
+- `uv run --python 3.14 pytest -q tests/acceptance/w2_statement_import/test_security_supplement.py` → **5 passed**.
+- `uv run --python 3.14 pytest -q tests/acceptance/w2_statement_import` → **35 passed**.
+- `uv run --python 3.14 pytest -q tests/billing/test_native_statement_import.py` → **23 passed**.
+- `uv run --python 3.14 ruff check .` → **All checks passed!**
+- `uv run --python 3.14 mypy apps/billing/native_statement_import.py apps/admin_hub/statement_import_views.py apps/admin_hub/templatetags/hub_tags.py apps/billing/models.py` → **Success: no issues found**.
+- `uv run --python 3.14 python manage.py makemigrations --check --dry-run` → **No changes detected**.

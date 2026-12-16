@@ -553,3 +553,105 @@ def test_capability_checked_before_post_parsing(configured, client):
     assert response.status_code in (403, 404)
     assert not NativePaymentReceipt.objects.exists()
     assert not NativeStatementQuarantine.objects.exists()
+
+
+def _preview_form_inputs(response):
+    import re
+
+    text = response.content.decode()
+    token = re.search(r'name="preview_token" value="([^"]+)"', text).group(1)
+    csrf = re.search(r'name="csrfmiddlewaretoken" value="([^"]+)"', text).group(1)
+    return {"intent": "confirm", "preview_token": token, "csrfmiddlewaretoken": csrf}
+
+
+def test_confidential_token_and_deterministic_quarantine_dedup(configured, staff):
+    from decimal import Decimal as D
+
+    content = statement(entry("", "5.00"), entry("", "7.00"))
+    with frozen("2026-05-09T12:00:00"):
+        first = importer.preview_statement(actor=staff, source=SOURCE, raw=content)
+        assert all(
+            item.reference.startswith("quarantine-")
+            for item in first.quarantines
+        )
+        assert all(len(item.dedup_key) == 64 for item in first.quarantines)
+        importer.confirm_statement(actor=staff, token=first.token)
+        original = list(
+            NativeStatementQuarantine.objects.order_by("pk").values()
+        )
+        assert len(original) == 2
+        assert {row["amount"] for row in original} == {D("5.00"), D("7.00")}
+        fresh = importer.preview_statement(actor=staff, source=SOURCE, raw=content)
+        assert fresh.token != first.token
+        assert {item.dedup_key for item in fresh.quarantines} == {
+            item.dedup_key for item in first.quarantines
+        }
+        importer.confirm_statement(actor=staff, token=fresh.token)
+        assert (
+            list(NativeStatementQuarantine.objects.order_by("pk").values())
+            == original
+        )
+
+
+def test_unsafe_identifier_never_in_preview_token_or_quarantine(
+    configured, staff, client
+):
+    row = entry("fixture:safe-identity").replace(
+        "<NtryRef>fixture:safe-identity</NtryRef>",
+        f"<NtryRef>{ACCOUNT}</NtryRef>",
+    )
+    with frozen("2026-05-09T12:00:00"):
+        preview = importer.preview_statement(
+            actor=staff, source=SOURCE, raw=statement(row)
+        )
+        assert ACCOUNT not in preview.token
+        assert preview.quarantines[0].reference.startswith("quarantine-")
+        assert ACCOUNT not in preview.quarantines[0].reference
+        importer.confirm_statement(actor=staff, token=preview.token)
+        created = list(NativeStatementQuarantine.objects.values())
+        assert len(created) == 1
+        assert ACCOUNT not in repr(created)
+        assert "identity" in created[0]["reason"].lower()
+
+
+def test_present_invalid_value_date_is_not_replaced_by_bookgdt(configured, staff):
+    row = entry("fixture:bad-value-date", "11.00").replace(
+        "<ValDt><Dt>2026-05-08</Dt></ValDt>",
+        "<ValDt><Dt>2026-02-30</Dt></ValDt>",
+    )
+    with frozen("2026-05-09T12:00:00"):
+        preview = importer.preview_statement(
+            actor=staff, source=SOURCE, raw=statement(row)
+        )
+        assert len(preview.receipts) == 0
+        assert len(preview.quarantines) == 1
+        assert "date" in preview.quarantines[0].reason.lower()
+        importer.confirm_statement(actor=staff, token=preview.token)
+        assert not NativePaymentReceipt.objects.exists()
+        created = NativeStatementQuarantine.objects.get()
+        assert created.amount == Decimal("11.00")
+        assert "date" in created.reason.lower()
+
+
+def test_unexpected_view_failure_is_generic_and_redacted(
+    configured, staff, client, monkeypatch
+):
+    def boom(*args, **kwargs):
+        raise RuntimeError("synthetic secret-raw-detail")
+
+    monkeypatch.setattr(importer, "preview_statement", boom)
+    url = reverse("admin_hub:native-statement-import")
+    response = client.post(
+        url,
+        {
+            "intent": "preview",
+            "source": SOURCE,
+            "statement": SimpleUploadedFile(
+                "synthetic.xml", statement(entry()), content_type="application/xml"
+            ),
+        },
+    )
+    assert response.status_code == 500
+    body = response.content.decode()
+    assert "secret-raw-detail" not in body
+    assert "no-store" in response.get("Cache-Control", "")

@@ -22,11 +22,13 @@
     </div>
     {% d5_reconciliation_visible as d5_reconciliation_visible %}
     {% d6_register_visible as d6_register_visible %}
+    {% d7_statement_import_visible as d7_statement_import_visible %}
     <nav class="hub-nav">
       <a href="{% url 'admin_hub:queue' %}" class="{% if hub_section == 'queue' %}is-active{% endif %}">Pieteikumi</a>
       <a href="{% url 'admin_hub:invoices' %}" class="{% if hub_section == 'invoices' %}is-active{% endif %}">Rēķini</a>
       {% if d5_reconciliation_visible %}<a href="{% url 'admin_hub:native-reconciliation' %}">Saskaņošana</a>{% endif %}
       {% if d6_register_visible %}<a href="{% url 'admin_hub:native-register' %}">Reģistrs</a>{% endif %}
+      {% if d7_statement_import_visible %}<a href="{% url 'admin_hub:native-statement-import' %}">Izraksts</a>{% endif %}
       <a href="{% url 'admin_hub:exports' %}" class="{% if hub_section == 'exports' %}is-active{% endif %}">Eksporti</a>
       {% block hub_nav_extra %}{% endblock %}
       <a href="{% url 'admin:index' %}">Django admin</a>

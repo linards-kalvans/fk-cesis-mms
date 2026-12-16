@@ -836,6 +836,7 @@ class NativeStatementQuarantine(TimeStampedModel):
     source = models.CharField(max_length=255)
     reference = models.CharField(max_length=255, blank=True, default="")
     identifier = models.CharField(max_length=255, unique=True)
+    dedup_key = models.CharField(max_length=64, unique=True)
     amount = models.DecimalField(
         max_digits=10, decimal_places=2, default=Decimal("0.00")
     )

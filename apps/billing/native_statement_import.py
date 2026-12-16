@@ -8,18 +8,19 @@ quarantine rows with actionable reasons and redacted counts) is persisted.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from secrets import token_hex
 from typing import Any, cast
 
+from cryptography.fernet import Fernet, InvalidToken
 from django.conf import settings
-from django.core import signing
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
@@ -41,7 +42,7 @@ BANK_DETAILS_PERMISSION = "billing.view_native_statement_bank_details"
 STATEMENT_NAMESPACE = "urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"
 EXPECTED_BIC = "HABALV22"
 MAX_UPLOAD_BYTES = 1024 * 1024
-PREVIEW_SALT = "billing.native-statement-import.preview"
+PREVIEW_TOKEN_KEY_SALT = "billing.native-statement-import.token-key"
 PREVIEW_MAX_AGE_SECONDS = 24 * 60 * 60
 MAX_REFERENCE_LENGTH = 255
 
@@ -51,6 +52,8 @@ _AMOUNT_PATTERN = re.compile(r"^[0-9]{1,9}(?:\.[0-9]{1,2})?$")
 _DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _UNSAFE_XML_PATTERN = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 _QUARANTINE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$")
+_DEDUP_KEY_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+_OPAQUE_REFERENCE_PATTERN = re.compile(r"^quarantine-[0-9a-f]{16}$")
 
 REASON_IDENTITY = "Missing or mismatched bank identity"
 REASON_AMOUNT = "Malformed amount"
@@ -95,6 +98,8 @@ class PlannedQuarantine:
     amount: Decimal
     currency: str
     reason: str
+    row_index: int = 0
+    dedup_key: str = ""
 
     @property
     def amount_text(self) -> str:
@@ -126,6 +131,7 @@ class _Candidate:
     currency: str
     value_date: date
     structured_refs: tuple[str, ...]
+    row_index: int = 0
 
 
 @dataclass(frozen=True)
@@ -285,14 +291,47 @@ def _valid_reference(value: Any) -> bool:
     return value.startswith("fixture:") and len(value) > len("fixture:")
 
 
-def _safe_reference(value: Any) -> str:
+def _trusted_reference(value: Any) -> str:
+    """Only a validated synthetic fixture reference may be shown or stored."""
+    return value if _valid_reference(value) else ""
+
+
+def _valid_display_reference(value: Any) -> bool:
     if not isinstance(value, str):
-        return ""
-    if value != value.strip() or len(value) > MAX_REFERENCE_LENGTH:
-        return ""
-    if any(ord(char) < 32 for char in value):
-        return ""
-    return value
+        return False
+    return bool(_valid_reference(value) or _OPAQUE_REFERENCE_PATTERN.match(value))
+
+
+def _opaque_quarantine_reference(dedup_key: str) -> str:
+    return f"quarantine-{dedup_key[:16]}"
+
+
+def _derive_dedup_key(
+    *,
+    source: str,
+    reference: str,
+    reason: str,
+    amount: Decimal,
+    currency: str,
+    row_index: int,
+    file_digest: str,
+) -> str:
+    identity = reference if _valid_reference(reference) else ""
+    material: dict[str, Any] = {
+        "source": source,
+        "reason": reason,
+        "amount": _money_text(amount),
+        "currency": currency,
+    }
+    if identity:
+        material["identity"] = identity
+    else:
+        material["file"] = file_digest
+        material["row_index"] = row_index
+    encoded = json.dumps(
+        material, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def _lname(tag: Any) -> str:
@@ -361,14 +400,14 @@ def _currency_text(amount_node: ET.Element | None) -> str:
 
 
 def _entry_value_date(entry: ET.Element) -> date | None:
-    for parent_name in ("ValDt", "BookgDt"):
-        parent = _child(entry, parent_name)
-        if parent is None:
-            continue
-        dt_text = _child_text(parent, "Dt")
-        parsed = _parse_date_text(dt_text)
-        if parsed is not None:
-            return parsed
+    val_dt = _child(entry, "ValDt")
+    if val_dt is not None:
+        # A present ValDt is authoritative; an invalid date is quarantined
+        # instead of silently substituting BookgDt.
+        return _parse_date_text(_child_text(val_dt, "Dt"))
+    book_dt = _child(entry, "BookgDt")
+    if book_dt is not None:
+        return _parse_date_text(_child_text(book_dt, "Dt"))
     return None
 
 
@@ -401,9 +440,9 @@ def _validate_statement_account(stmt: ET.Element, expected_account: str) -> None
         raise StatementRejected("account_bic_invalid", 422)
 
 
-def _parse_credit_entry(entry: ET.Element) -> list[
-    tuple[str, Any]
-]:
+def _parse_credit_entry(
+    entry: ET.Element, row_index: int
+) -> list[tuple[str, Any]]:
     """Return [] for ignored debits or parsed credit/quarantine records."""
     parts: list[tuple[str, Any]] = []
     status = _child_text(entry, "Sts")
@@ -433,24 +472,31 @@ def _parse_credit_entry(entry: ET.Element) -> list[
             (
                 "quarantine",
                 PlannedQuarantine(
-                    reference=_safe_reference(reference),
+                    reference=_trusted_reference(reference),
                     amount=_money(amount_value) if amount_value is not None else Decimal("0.00"),
                     currency=safe_currency,
                     reason=reason,
+                    row_index=row_index,
                 ),
             )
         )
 
+    trusted_equal = (
+        ntry_ref
+        if ntry_ref and ntry_ref == acct_svcr_ref and _valid_reference(ntry_ref)
+        else ""
+    )
+
     reversal = _child_text(entry, "RvslInd").lower() in {"true", "1"}
     if reversal:
-        quarantine(REASON_REVERSAL, ntry_ref or acct_svcr_ref, amount)
+        quarantine(REASON_REVERSAL, trusted_equal, amount)
         return parts
 
     tx_details_count = 0
     for ntry_dtls in _children(entry, "NtryDtls"):
         tx_details_count += len(_children(ntry_dtls, "TxDtls"))
     if tx_details_count > 1:
-        quarantine(REASON_AMBIGUOUS, ntry_ref or acct_svcr_ref, amount)
+        quarantine(REASON_AMBIGUOUS, trusted_equal, amount)
         return parts
 
     if (
@@ -459,7 +505,8 @@ def _parse_credit_entry(entry: ET.Element) -> list[
         or ntry_ref != acct_svcr_ref
         or not _valid_reference(ntry_ref)
     ):
-        quarantine(REASON_IDENTITY, ntry_ref or acct_svcr_ref, amount)
+        # Raw/mismatched identifiers are never trusted for display or storage.
+        quarantine(REASON_IDENTITY, "", amount)
         return parts
 
     if amount is None:
@@ -481,6 +528,7 @@ def _parse_credit_entry(entry: ET.Element) -> list[
                 currency="EUR",
                 value_date=value_date,
                 structured_refs=structured_refs,
+                row_index=row_index,
             ),
         )
     )
@@ -535,14 +583,16 @@ def _parse_document(raw: bytes, expected_account: str) -> _ParsedStatement:
 
     candidates: list[_Candidate] = []
     quarantines: list[PlannedQuarantine] = []
+    row_index = 0
     for stmt in statements:
         _validate_statement_account(stmt, expected_account)
         for entry in _children(stmt, "Ntry"):
-            for kind, payload in _parse_credit_entry(entry):
+            for kind, payload in _parse_credit_entry(entry, row_index):
                 if kind == "quarantine":
                     quarantines.append(cast(PlannedQuarantine, payload))
                 else:
                     candidates.append(cast(_Candidate, payload))
+            row_index += 1
     return _ParsedStatement(candidates=candidates, quarantines=quarantines)
 
 
@@ -688,7 +738,9 @@ def preview_statement(
     if source_text not in accounts or source_text not in native_reconciliation.configured_sources():
         raise StatementRejected("source_invalid", 422)
     expected_account = accounts[source_text]
-    parsed = _parse_document(raw, expected_account)
+    raw_bytes = bytes(raw)
+    file_digest = hashlib.sha256(raw_bytes).hexdigest()
+    parsed = _parse_document(raw_bytes, expected_account)
 
     # Duplicate identities within one file: competing payloads quarantine all.
     grouped: dict[str, list[_Candidate]] = {}
@@ -715,6 +767,7 @@ def preview_statement(
                             amount=item.amount,
                             currency=item.currency,
                             reason=REASON_CONFLICT_DUPLICATE,
+                            row_index=item.row_index,
                         )
                     )
                 continue
@@ -747,6 +800,7 @@ def preview_statement(
                         amount=candidate.amount,
                         currency=candidate.currency,
                         reason=REASON_CONFLICT_KNOWN,
+                        row_index=candidate.row_index,
                     )
                 )
                 continue
@@ -762,6 +816,31 @@ def preview_statement(
                 suggested_document=_suggest_document(candidate.structured_refs),
             )
         )
+
+    finalized_quarantines: list[PlannedQuarantine] = []
+    for quarantine_item in quarantines:
+        dedup_key = quarantine_item.dedup_key or _derive_dedup_key(
+            source=source_text,
+            reference=quarantine_item.reference,
+            reason=quarantine_item.reason,
+            amount=quarantine_item.amount,
+            currency=quarantine_item.currency,
+            row_index=quarantine_item.row_index,
+            file_digest=file_digest,
+        )
+        display_reference = (
+            quarantine_item.reference
+            if _valid_reference(quarantine_item.reference)
+            else _opaque_quarantine_reference(dedup_key)
+        )
+        finalized_quarantines.append(
+            replace(
+                quarantine_item,
+                reference=display_reference,
+                dedup_key=dedup_key,
+            )
+        )
+    quarantines = finalized_quarantines
 
     involved = _involved_references(planned, quarantines)
     state = _existing_receipt_state(source_text, involved)
@@ -794,11 +873,12 @@ def preview_statement(
                 "amount": _money_text(item.amount),
                 "currency": item.currency,
                 "reason": item.reason,
+                "key": item.dedup_key,
             }
             for item in quarantines
         ],
     }
-    token = cast(str, signing.dumps(payload, salt=PREVIEW_SALT, compress=True))
+    token = _seal_token(payload)
     return StatementPreview(
         source=source_text,
         receipts=tuple(planned),
@@ -813,12 +893,30 @@ def preview_statement(
 # ---------------------------------------------------------------------------
 
 
+def _token_fernet() -> Fernet:
+    secret = str(getattr(settings, "SECRET_KEY", "") or "")
+    key = base64.urlsafe_b64encode(
+        hashlib.sha256(
+            (PREVIEW_TOKEN_KEY_SALT + ":" + secret).encode("utf-8")
+        ).digest()
+    )
+    return Fernet(key)
+
+
+def _seal_token(payload: dict[str, Any]) -> str:
+    encoded = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    return _token_fernet().encrypt(encoded).decode("ascii")
+
+
 def _load_token(token: Any) -> dict[str, Any]:
     if not isinstance(token, str) or not token:
         raise StatementRejected("preview_token", 400)
     try:
-        payload = signing.loads(token, salt=PREVIEW_SALT)
-    except signing.BadSignature:
+        raw = _token_fernet().decrypt(token.encode("ascii"))
+        payload = json.loads(raw.decode("utf-8"))
+    except (InvalidToken, UnicodeError, ValueError, TypeError):
         raise StatementRejected("preview_token", 400) from None
     if (
         not isinstance(payload, dict)
@@ -888,10 +986,11 @@ def _token_quarantine(payload: dict[str, Any]) -> list[PlannedQuarantine]:
     for entry in raw:
         if not isinstance(entry, dict):
             raise StatementRejected("preview_token", 400)
-        reference = entry.get("reference", "")
-        if not isinstance(reference, str):
+        reference = entry.get("reference")
+        if not isinstance(reference, str) or not _valid_display_reference(reference):
             raise StatementRejected("preview_token", 400)
-        if reference and not _safe_reference(reference):
+        dedup_key = entry.get("key")
+        if not isinstance(dedup_key, str) or not _DEDUP_KEY_PATTERN.match(dedup_key):
             raise StatementRejected("preview_token", 400)
         amount = _parse_quarantine_amount(entry.get("amount"))
         if amount is None:
@@ -908,6 +1007,7 @@ def _token_quarantine(payload: dict[str, Any]) -> list[PlannedQuarantine]:
                 amount=amount,
                 currency=currency,
                 reason=reason,
+                dedup_key=dedup_key,
             )
         )
     return items
@@ -1060,16 +1160,27 @@ def confirm_statement(
 
         quarantined_count = 0
         for quarantine_item in quarantines:
-            NativeStatementQuarantine.objects.create(
-                source=source_text,
-                reference=quarantine_item.reference,
-                identifier=_new_quarantine_identifier(),
-                amount=quarantine_item.amount,
-                currency=quarantine_item.currency,
-                reason=quarantine_item.reason,
-                actor=actor_or_none,
-            )
-            quarantined_count += 1
+            try:
+                with transaction.atomic():
+                    NativeStatementQuarantine.objects.create(
+                        source=source_text,
+                        reference=quarantine_item.reference,
+                        identifier=_new_quarantine_identifier(),
+                        dedup_key=quarantine_item.dedup_key,
+                        amount=quarantine_item.amount,
+                        currency=quarantine_item.currency,
+                        reason=quarantine_item.reason,
+                        actor=actor_or_none,
+                    )
+                    quarantined_count += 1
+            except IntegrityError:
+                existing = NativeStatementQuarantine.objects.filter(
+                    dedup_key=quarantine_item.dedup_key
+                ).first()
+                if existing is None:
+                    raise
+                # A fresh preview/race of the same evidence reuses the exact
+                # existing row; distinct bad rows keep distinct dedup keys.
 
         import_record.receipts_created = created_count
         import_record.existing_receipts = existing_count

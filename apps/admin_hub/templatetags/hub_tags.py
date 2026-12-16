@@ -38,3 +38,17 @@ def d6_register_visible(context):
         native_financial_register.register_enabled()
         and native_financial_register.user_can_view(getattr(request, "user", None))
     )
+
+
+@register.simple_tag(takes_context=True)
+def d7_statement_import_visible(context):
+    """Whether the Hub navigation may expose the D7 statement import link."""
+    request = context.get("request")
+    if request is None:
+        return False
+    from apps.billing import native_statement_import
+
+    return bool(
+        native_statement_import.statement_boundary_open()
+        and native_statement_import.user_can_open(getattr(request, "user", None))
+    )
