@@ -1,0 +1,155 @@
+"""Supplemental D7 security acceptance for review of candidate 506d170."""
+
+import base64
+import zlib
+
+import pytest
+from django.apps import apps
+from django.core.files.uploadhandler import TemporaryFileUploadHandler
+from django.http.multipartparser import MultiPartParser
+from django.test import Client
+from django.urls import reverse
+
+from apps.core.models import AuditEvent
+from tests.acceptance.w2_hub.test_hub_native import hub as hub
+from tests.acceptance.w2_native.test_native_issuance import scenario as scenario
+from tests.acceptance.w2_reconciliation.conftest import d5 as d5
+from tests.acceptance.w2_register.test_register import grant
+from tests.acceptance.w2_statement_import.test_statement_import import (
+    ACCOUNT,
+    confirmation,
+    entry,
+    preview,
+    setup as setup,
+    statement,
+    url,
+)
+
+pytestmark = pytest.mark.django_db(transaction=True)
+
+
+def test_upload_boundary_precedes_parsing_and_never_spools(setup, settings, monkeypatch):
+    _, staff, _, _ = setup
+    _, viewer = grant("d7-security-viewer", "view_native_statement_import")
+    denied = Client(enforce_csrf_checks=True)
+    denied.cookies.update(viewer.cookies)
+    settings.FILE_UPLOAD_MAX_MEMORY_SIZE = 1
+    assert staff.get(url()).status_code == 200
+
+    def no_parse(*args, **kwargs):
+        pytest.fail("Unauthorized or oversized upload reached multipart parsing")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(MultiPartParser, "parse", no_parse)
+        assert preview(denied, statement(entry())).status_code in (403, 404)
+        assert preview(staff, b"x" * (1024 * 1024 + 1)).status_code in (400, 413, 422)
+
+    def no_temporary_file(*args, **kwargs):
+        pytest.fail("An authorized statement reached a temporary-file upload handler")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(TemporaryFileUploadHandler, "new_file", no_temporary_file)
+        response = preview(staff, statement(entry("fixture:security-valid")))
+        data = confirmation(response)
+    assert preview(staff, statement(entry()), csrf=False).status_code == 403
+    without_csrf = {key: value for key, value in data.items() if key != "csrfmiddlewaretoken"}
+    assert staff.post(url(), without_csrf).status_code == 403
+    assert staff.post(url(), data).status_code in (200, 302, 303)
+
+
+def readable_signed_payload(token):
+    # Django signing signs a base64 payload; a leading dot means zlib compression.
+    compressed = token.startswith(".")
+    encoded = token.lstrip(".").split(":", 1)[0]
+    payload = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+    return zlib.decompress(payload) if compressed else payload
+
+
+def test_unsafe_identifier_never_disclosed_or_persisted(setup):
+    _, _, _, _ = setup
+    _, importer = grant("d7-security-importer", "import_native_statement")
+    _, viewer = grant("d7-security-reader", "view_native_statement_import")
+    quarantine = apps.get_model("billing", "NativeStatementQuarantine")
+    imports = apps.get_model("billing", "NativeStatementImport")
+    before_ids = set(quarantine.objects.values_list("pk", flat=True))
+    before_imports = set(imports.objects.values_list("pk", flat=True))
+    before_audits = set(AuditEvent.objects.values_list("pk", flat=True))
+    # An account number is printable but is not a valid fixture: transaction ID.
+    row = entry("fixture:safe-identity").replace("<NtryRef>fixture:safe-identity</NtryRef>", f"<NtryRef>{ACCOUNT}</NtryRef>")
+    response = preview(importer, statement(row))
+    assert response.status_code == 200 and ACCOUNT not in response.content.decode()
+    data = confirmation(response)
+    assert ACCOUNT.encode() not in readable_signed_payload(data["preview_token"])
+    assert importer.post(url(), data).status_code in (200, 302, 303)
+    created = list(quarantine.objects.exclude(pk__in=before_ids).values())
+    assert len(created) == 1 and ACCOUNT not in repr(created)
+    assert ACCOUNT not in repr(list(imports.objects.exclude(pk__in=before_imports).values()))
+    assert ACCOUNT not in repr(list(AuditEvent.objects.exclude(pk__in=before_audits).values()))
+    for client in (importer, viewer):
+        page = client.get(url())
+        assert page.status_code == 200 and ACCOUNT not in page.content.decode()
+
+
+def test_hub_navigation_requires_d7_role_and_open_gate(setup, settings):
+    _, _, _, _ = setup
+    link = reverse("admin_hub:native-statement-import")
+    clients = [grant("d7-nav-" + name, permission)[1] for name, permission in (
+        ("viewer", "view_native_statement_import"),
+        ("importer", "import_native_statement"),
+        ("details", "view_native_statement_bank_details"),
+    )]
+    _, unrelated = grant("d7-nav-unrelated")
+    page_url = reverse("admin_hub:queue")
+    for client in clients:
+        page = client.get(page_url)
+        assert page.status_code == 200 and f'href="{link}"' in page.content.decode()
+    page = unrelated.get(page_url)
+    assert page.status_code == 200 and f'href="{link}"' not in page.content.decode()
+    settings.NATIVE_INVOICE_TEST_STATEMENT_IMPORT_ENABLED = False
+    for client in clients:
+        page = client.get(page_url)
+        assert page.status_code == 200 and f'href="{link}"' not in page.content.decode()
+
+
+def test_fresh_replay_preserves_distinct_missing_id_quarantines(setup):
+    from decimal import Decimal
+
+    from tests.acceptance.w2_register.test_register import access, totals
+
+    _, staff, _, _ = setup
+    quarantine = apps.get_model("billing", "NativeStatementQuarantine")
+    before_ids = set(quarantine.objects.values_list("pk", flat=True))
+    content = statement(entry("", "5.00"), entry("", "7.00"))
+    first = confirmation(preview(staff, content))
+    assert staff.post(url(), first).status_code in (200, 302, 303)
+    original = list(quarantine.objects.exclude(pk__in=before_ids).order_by("pk").values())
+    assert len(original) == 2
+    assert {row["amount"] for row in original} == {Decimal("5.00"), Decimal("7.00")}
+    first_totals = totals(access(staff, "native-register"))
+    assert (first_totals["quarantine_count"], first_totals["quarantine"]) == (2, 12)
+    fresh = confirmation(preview(staff, content))
+    assert fresh["preview_token"] != first["preview_token"]
+    assert staff.post(url(), fresh).status_code in (200, 302, 303, 409)
+    assert list(quarantine.objects.exclude(pk__in=before_ids).order_by("pk").values()) == original
+    after = totals(access(staff, "native-register"))
+    assert (after["quarantine_count"], after["quarantine"]) == (2, 12)
+
+
+def test_present_invalid_value_date_is_quarantined(setup):
+    from tests.acceptance.w2_reconciliation.conftest import ledger
+    from tests.acceptance.w2_register.test_register import access, totals
+
+    _, staff, _, _ = setup
+    quarantine = apps.get_model("billing", "NativeStatementQuarantine")
+    before_ids = set(quarantine.objects.values_list("pk", flat=True))
+    row = entry("fixture:bad-value-date", "11.00").replace(
+        "<ValDt><Dt>2026-05-08</Dt></ValDt>", "<ValDt><Dt>2026-02-30</Dt></ValDt>"
+    )
+    response = preview(staff, statement(row))
+    assert response.status_code == 200 and b"date" in response.content.lower()
+    assert staff.post(url(), confirmation(response)).status_code in (200, 302, 303)
+    assert not ledger()[0].objects.filter(reference="fixture:bad-value-date").exists()
+    created = list(quarantine.objects.exclude(pk__in=before_ids).values())
+    assert len(created) == 1 and "date" in created[0]["reason"].lower()
+    numbers = totals(access(staff, "native-register"))
+    assert (numbers["quarantine_count"], numbers["quarantine"], numbers["receipts"]) == (1, 11, 0)
