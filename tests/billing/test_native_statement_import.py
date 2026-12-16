@@ -655,3 +655,69 @@ def test_unexpected_view_failure_is_generic_and_redacted(
     body = response.content.decode()
     assert "secret-raw-detail" not in body
     assert "no-store" in response.get("Cache-Control", "")
+
+
+@pytest.mark.parametrize(
+    "account",
+    [ACCOUNT, "LV15HABA0000007654321"],
+    ids=["configured", "other-fictional"],
+)
+def test_fixture_prefixed_iban_like_identity_is_quarantined_opaque(
+    configured, staff, account
+):
+    identifier = f"fixture:{account}"
+    with frozen("2026-05-09T12:00:00"):
+        preview = importer.preview_statement(
+            actor=staff,
+            source=SOURCE,
+            raw=statement(entry(identifier, "13.00")),
+        )
+        assert not preview.receipts
+        assert len(preview.quarantines) == 1
+        assert preview.quarantines[0].reference.startswith("quarantine-")
+        assert account not in preview.quarantines[0].reference
+        assert account not in preview.token
+        importer.confirm_statement(actor=staff, token=preview.token)
+        assert not NativePaymentReceipt.objects.exists()
+        created = list(NativeStatementQuarantine.objects.values())
+        assert len(created) == 1 and account not in repr(created)
+        assert created[0]["reference"].startswith("quarantine-")
+
+
+def test_debug_context_failure_after_parse_is_generic_and_redacted(
+    configured, settings, staff, client, monkeypatch, caplog
+):
+    from apps.admin_hub import statement_import_views as views
+
+    settings.DEBUG = True
+    from uuid import uuid4
+
+    marker = uuid4().hex
+    raw_marker = f"raw-{marker}"
+    error_marker = f"error-{marker}"
+    content = statement(entry("fixture:debug-safe")).replace(
+        b"</GrpHdr>", f"<!--{raw_marker}--></GrpHdr>".encode()
+    )
+
+    def fail_context(*args, **kwargs):
+        raise RuntimeError(error_marker)
+
+    monkeypatch.setattr(views, "_base_context", fail_context)
+    url = reverse("admin_hub:native-statement-import")
+    with caplog.at_level("INFO"):
+        response = client.post(
+            url,
+            {
+                "intent": "preview",
+                "source": SOURCE,
+                "statement": SimpleUploadedFile(
+                    "synthetic.xml", content, content_type="application/xml"
+                ),
+            },
+        )
+    assert response.status_code == 500
+    body = response.content.decode()
+    assert response.get("Cache-Control") == "no-store"
+    assert "Traceback" not in body and "RuntimeError" not in body
+    assert raw_marker not in body and error_marker not in body
+    assert raw_marker not in caplog.text and error_marker not in caplog.text

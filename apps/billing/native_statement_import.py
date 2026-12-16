@@ -54,6 +54,8 @@ _UNSAFE_XML_PATTERN = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 _QUARANTINE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$")
 _DEDUP_KEY_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 _OPAQUE_REFERENCE_PATTERN = re.compile(r"^quarantine-[0-9a-f]{16}$")
+_IBAN_LIKE_SEARCH = re.compile(r"[A-Za-z]{2}[0-9]{2}[A-Za-z0-9]{11,34}")
+_LONG_ACCOUNT_DIGITS_SEARCH = re.compile(r"[0-9]{11,34}")
 
 REASON_IDENTITY = "Missing or mismatched bank identity"
 REASON_AMOUNT = "Malformed amount"
@@ -288,7 +290,15 @@ def _valid_reference(value: Any) -> bool:
         return False
     if any(ord(char) < 32 for char in value):
         return False
-    return value.startswith("fixture:") and len(value) > len("fixture:")
+    if not value.startswith("fixture:") or len(value) <= len("fixture:"):
+        return False
+    suffix = value[len("fixture:") :]
+    normalized = re.sub(r"[\s-]", "", suffix)
+    if _IBAN_LIKE_SEARCH.search(normalized):
+        return False
+    if _LONG_ACCOUNT_DIGITS_SEARCH.search(normalized):
+        return False
+    return True
 
 
 def _trusted_reference(value: Any) -> str:

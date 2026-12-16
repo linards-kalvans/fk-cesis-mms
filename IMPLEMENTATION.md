@@ -375,3 +375,32 @@ Verification on the repair candidate (isolated PostgreSQL 18 + headless Chromium
 - `uv run --python 3.14 ruff check .` → **All checks passed!**
 - `uv run --python 3.14 mypy apps/billing/native_statement_import.py apps/admin_hub/statement_import_views.py apps/admin_hub/templatetags/hub_tags.py apps/billing/models.py` → **Success: no issues found**.
 - `uv run --python 3.14 python manage.py makemigrations --check --dry-run` → **No changes detected**.
+
+# W2 D7 second review repair (candidate e26dbde security follow-up)
+
+Scoped repair for the confidentiality findings:
+
+- Extended the generic redacted `no-store` 500 error boundary across the whole
+  preview/confirm view path, including successful-parse `_base_context()`
+  construction and template rendering/redirect work as well as parser
+  exceptions and the outer protected dispatcher. Unexpected errors no longer
+  propagate under `DEBUG`, so raw XML and exception strings cannot appear in
+  Django technical error pages or logs; service transaction failures still
+  roll back before the view catches them.
+- Tightened D7 `fixture:` reference validation: ordinary synthetic fixture
+  IDs remain unchanged for D5 overlap, but IBAN/account-like suffixes (including
+  configured or alternate credible synthetic IBANs and long digit account-like
+  strings) are rejected for both matching identities and disclosed/persisted
+  references. Such entries are quarantined with opaque references and never
+  copied into views, receipts, tokens or durable evidence.
+- Added focused unit coverage for fixture-prefixed IBAN-like identities and
+  DEBUG context-failure redaction (now 26 unit tests).
+
+Final verification on this repair candidate (isolated PostgreSQL 18 + headless
+Chromium):
+
+- Focused new acceptance regressions (`debug_downstream` and
+  `fixture_prefixed`) → **3 passed**.
+- Full D7 acceptance suite (`tests/acceptance/w2_statement_import`) → **38 passed**.
+- `tests/billing/test_native_statement_import.py` → **26 passed**.
+- Focused `ruff check` and migration check are recorded in the final report.

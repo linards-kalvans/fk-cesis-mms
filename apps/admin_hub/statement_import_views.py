@@ -152,6 +152,8 @@ def native_statement_import(request) -> HttpResponse:
         return _rejected(
             statement_import.StatementRejected("request_too_large", 413)
         )
+    except Exception:
+        return _generic_failure()
 
 
 def _post_dispatcher(request) -> HttpResponse:
@@ -177,18 +179,19 @@ def _preview_post(request) -> HttpResponse:
             raw=raw,
             request=request,
         )
+        context = _base_context(request)
+        # A signed preview never contains bank account details, even for users
+        # who may view them on the GET page.
+        context["bank_accounts"] = []
+        context["preview"] = preview
+        response = _no_store(
+            render(request, "admin_hub/native_statement_import.html", context)
+        )
     except statement_import.StatementRejected as exc:
         return _rejected(exc)
     except Exception:
         return _generic_failure()
-    context = _base_context(request)
-    # A signed preview never contains bank account details, even for users
-    # who may view them on the GET page.
-    context["bank_accounts"] = []
-    context["preview"] = preview
-    return _no_store(
-        render(request, "admin_hub/native_statement_import.html", context)
-    )
+    return response
 
 
 def _confirm_post(request) -> HttpResponse:
@@ -198,12 +201,13 @@ def _confirm_post(request) -> HttpResponse:
             token=request.POST.get("preview_token", ""),
             request=request,
         )
+        response = _no_store(
+            HttpResponseRedirect(reverse("admin_hub:native-statement-import"))
+        )
     except statement_import.StatementRejected as exc:
         return _rejected(exc)
     except Exception:
         # Transaction errors have already rolled back inside the service.
         # Never expose raw exception text, statement data or bank details.
         return _generic_failure()
-    return _no_store(
-        HttpResponseRedirect(reverse("admin_hub:native-statement-import"))
-    )
+    return response
