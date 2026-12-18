@@ -1,0 +1,4 @@
+interface:
+  display_name: "MMS Test"
+  short_description: "Reproduce defects and test Django boundaries"
+  default_prompt: "Use $mms-test to design regression coverage for the reported behavior."

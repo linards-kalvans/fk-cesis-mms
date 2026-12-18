@@ -1,0 +1,4 @@
+interface:
+  display_name: "MMS Review"
+  short_description: "Review permissions, privacy and financial integrity"
+  default_prompt: "Use $mms-review to review the selected changes independently and report findings."

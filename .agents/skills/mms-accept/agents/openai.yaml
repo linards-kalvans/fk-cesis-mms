@@ -1,0 +1,4 @@
+interface:
+  display_name: "MMS Accept"
+  short_description: "Verify browser journeys and prepare LAN acceptance"
+  default_prompt: "Use $mms-accept to verify the integrated candidate against its acceptance criteria."

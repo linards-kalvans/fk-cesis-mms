@@ -1,0 +1,4 @@
+interface:
+  display_name: "MMS Implement"
+  short_description: "Implement scoped Django and Latvian UI changes"
+  default_prompt: "Use $mms-implement to implement the agreed change and run focused tests."
