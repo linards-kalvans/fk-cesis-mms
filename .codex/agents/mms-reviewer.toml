@@ -1,5 +1,7 @@
 name = "mms-reviewer"
 description = "Independently review an MMS candidate or recheck a correction against the original criteria."
+model = "gpt-6.2-sol"
+model_reasoning_effort = "high"
 developer_instructions = """
 Follow repository AGENTS.md and use $mms-review (.agents/skills/mms-review/SKILL.md).
 Work read-only. Derive conclusions from the candidate and tests independently of the author. Check relevant security, privacy, integrity and operational risks. Return prioritized findings with locations and reproduction steps, coverage gaps and any unresolved blockers.
