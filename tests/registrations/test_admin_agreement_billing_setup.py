@@ -4,7 +4,6 @@ missing."""
 
 from __future__ import annotations
 
-from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -81,15 +80,12 @@ class TestAdminRendersBillingPlanPicker:
 
 class TestSetBillingSetupAction:
     def test_post_updates_agreement_and_audits(
-        self, staff_client, submitted_application, reviewer, monkeypatch
+        self, staff_client, submitted_application, reviewer
     ):
         """POST to the billing-setup endpoint updates agreement.billing_plan
         and agreement.first_billing_month, and emits BILLING_PLAN_ASSIGNED."""
-        # Pin localdate to 2026-09-01 so the fixed 2026-09 month equals the
-        # cutoff-derived default (cutoff day 20).
-        monkeypatch.setattr(
-            "apps.billing.services.timezone.localdate", lambda: date(2026, 9, 1)
-        )
+        # No cutoff floor remains: the explicit 2026-09 month is valid on any
+        # date, so no clock pin is needed.
         plan = _make_plan()
         app = approve_application(submitted_application, reviewer)
         agreement = create_agreement_for_member(
@@ -228,18 +224,14 @@ class TestP15AdminSigningRefusesNextYearLatvian:
 
 class TestP15SetBillingSetupNormalizesSkipMonth:
     def test_post_with_skip_month_persists_normalized(
-        self, staff_client, submitted_application, reviewer, monkeypatch
+        self, staff_client, submitted_application, reviewer
     ):
         """Admin set_billing_setup with raw '2026-07' (a skip month for a
         plan with skip_months='7,12') persists the normalized '2026-08'.
 
-        The billing clock is pinned to 2026-07-01 so the no-backdate guard
-        derives a July default (advancing to August), keeping the persisted
-        '2026-08' deterministic regardless of run date."""
-        monkeypatch.setattr(
-            "apps.billing.services.timezone.localdate",
-            lambda: date(2026, 7, 1),
-        )
+        No clock pin is needed: the normalized month stays inside the plan's
+        season year, so the cutoff-derived month is only a default, not a
+        floor."""
         plan = _make_plan(skip_months="7,12")
         app = approve_application(submitted_application, reviewer)
         agreement = create_agreement_for_member(

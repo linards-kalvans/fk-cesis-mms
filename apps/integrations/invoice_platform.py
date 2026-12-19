@@ -35,6 +35,12 @@ class InvoicePlatformTransientError(InvoicePlatformError):
     """5xx / timeout / connection error — retryable."""
 
 
+class InvoicePlatformConflictError(InvoicePlatformError):
+    """A recovered remote invoice disagrees with the local installment
+    (e.g. a different due date after an uncertain create attempt). Permanent:
+    retrying cannot fix it, staff must reconcile in Invoice Ninja."""
+
+
 @dataclass(frozen=True)
 class ProductResult:
     external_id: str

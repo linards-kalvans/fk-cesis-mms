@@ -151,8 +151,48 @@ def test_legacy_mark_signed_is_enabled_without_an_uploaded_artifact(
     assert "neobligāti" in body
 
 
-def test_mark_signed_is_disabled_without_a_billing_plan(
-    client, acting_reviewer, application_with_agreement
+def test_signed_record_confirmed_shows_locked_reason_not_reopen_hint(
+    client, acting_reviewer, application_with_agreement, default_plan
+):
+    """A confirmed BillingRecord is locked: the Hub must state that and must
+    not point staff at a route that cannot change it (or imply reopening)."""
+    from apps.billing.models import BillingRecord
+
+    member = application_with_agreement.approved_member
+    agreement = member.agreements.get(is_current=True)
+    agreement.billing_plan = default_plan
+    agreement.first_billing_month = "2026-09"
+    agreement.state = agreement.State.SIGNED
+    agreement.signed_at = timezone.now()
+    agreement.save(
+        update_fields=[
+            "billing_plan",
+            "first_billing_month",
+            "state",
+            "signed_at",
+        ]
+    )
+    BillingRecord.objects.create(
+        member=member,
+        plan=default_plan,
+        season=default_plan.season,
+        base_amount=default_plan.annual_amount,
+        final_amount=default_plan.annual_amount,
+        first_billing_month="2026-09",
+        scheduled_installment_count=3,
+        status=BillingRecord.Status.CONFIRMED,
+    )
+
+    client.force_login(acting_reviewer)
+    url = reverse("admin_hub:agreement", args=[application_with_agreement.pk])
+    body = client.get(url).content.decode()
+
+    assert "Maksājumu ieraksts ir apstiprināts un bloķēts" in body
+    assert "Mainīt 6. solī" not in body
+    assert "atsauciet ierakstu" not in body.lower()
+
+
+def test_mark_signed_is_disabled_without_a_billing_plan(    client, acting_reviewer, application_with_agreement
 ):
     """The signed transition materialises the BillingRecord from the
     agreement's plan, so step 6 must be done before step 5 can complete."""
@@ -491,15 +531,22 @@ def test_agreement_page_offers_the_plan_form_before_signing(
 
 
 def test_agreement_page_shows_the_plan_read_only_once_signed(
-    client, reviewer, application_with_agreement
+    client, acting_reviewer, application_with_agreement
 ):
     """After signing the plan stops being an intent on the agreement and
     becomes the BillingRecord's own data — ``set_billing_setup`` refuses it.
 
     An editable-looking select whose submit is refused is worse than no
-    control, so the value renders read-only and points at step 6, which owns
-    reassignment. The plan must still be *shown*: asserting only the select's
-    absence would pass on a card that rendered nothing at all."""
+    control, so the value renders read-only. The plan must still be *shown*:
+    asserting only the select's absence would pass on a card that rendered
+    nothing at all.
+
+    This state has no BillingRecord at all (nothing materialised the plan), so
+    there is nothing to reassign: the card must not offer a pointer to step 6
+    — invoices-only since 2026-09-10 — and instead routes an account that may
+    run review actions to the page that owns the recreate remedy. The draft-
+    record case is covered in ``test_hub_agreement_plan_change_route.py``, as
+    is the staff account that lacks the application permission."""
     agreement = application_with_agreement.approved_member.agreements.get(
         is_current=True
     )
@@ -509,7 +556,7 @@ def test_agreement_page_shows_the_plan_read_only_once_signed(
     agreement.signed_at = timezone.now()
     agreement.save(update_fields=["state", "sent_at", "signed_at"])
 
-    client.force_login(reviewer)
+    client.force_login(acting_reviewer)
     url = reverse("admin_hub:agreement", args=[application_with_agreement.pk])
     body = client.get(url).content.decode()
 
@@ -517,15 +564,13 @@ def test_agreement_page_shows_the_plan_read_only_once_signed(
     assert 'value="set_billing_setup"' not in body
     # ...but the plan itself is still on the page, as a value.
     assert plan_name in body
-    # The step-6 pointer, matched as an actual anchor carrying that label —
-    # the bare URL is on every render of this page (step rail, action bar,
-    # and the mark-signed form's hidden `next`), so a substring check would
-    # survive deleting the link this test is named for.
-    billing_url = reverse("admin_hub:billing", args=[application_with_agreement.pk])
-    assert re.search(
-        rf'<a[^>]*href="{re.escape(billing_url)}"[^>]*>[^<]*Mainīt 6\. solī',
-        body,
-    ), "the read-only plan must point at step 6, which owns reassignment"
+    # No stale pointer at a page that no longer has a plan control.
+    assert "Mainīt 6. solī" not in body
+    # The remedy that can actually work here is on the review page.
+    assert reverse(
+        "admin:registrations_registrationapplication_change",
+        args=[application_with_agreement.pk],
+    ) in body
 
 
 def _plan_form(body: str) -> tuple[str, dict[str, str]]:

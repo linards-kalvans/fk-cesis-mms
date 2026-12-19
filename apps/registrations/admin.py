@@ -676,10 +676,6 @@ class RegistrationApplicationAdmin(admin.ModelAdmin):
                     latvian = "Izvēlētais norēķinu plāns nav aktīvs."
                 elif "first billing month must use YYYY-MM" in raw:
                     latvian = "Pirmajam mēnesim jābūt formātā GGGG-MM."
-                elif "cannot be before cutoff-derived default" in raw:
-                    latvian = (
-                        "Izvēlētais mēnesis ir pirms pirmā pieejamā rēķina mēneša."
-                    )
                 else:
                     latvian = raw
                 self.message_user(request, latvian, level=messages.ERROR)

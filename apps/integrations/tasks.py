@@ -393,6 +393,7 @@ _INVOICE_ERROR_CODES: dict[type[Exception], tuple[str, bool]] = {
     invoice_platform.InvoicePlatformTransientError: ("unavailable", True),
     invoice_platform.InvoicePlatformAuthError: ("auth_failed", False),
     invoice_platform.InvoicePlatformConfigError: ("misconfigured", False),
+    invoice_platform.InvoicePlatformConflictError: ("due_date_conflict", False),
     invoice_platform.InvoicePlatformNotFoundError: ("not_found", False),
 }
 
@@ -525,35 +526,90 @@ def _ensure_client_id(guardian_id: int) -> str:
 
 def push_billing_record(record_id: int) -> None:
     from apps.billing.models import BillingRecord
-    from apps.billing.services import materialize_installments
+    from apps.billing.services import (
+        ScheduleUnavailableError,
+        materialize_installments,
+        roll_forward_past_due_installments,
+    )
 
     try:
-        record = BillingRecord.objects.select_related(
-            "plan", "member__guardian"
-        ).get(pk=record_id)
+        # Claim the record under its row lock: re-read the status, refuse a
+        # stale/unconfirmed row, and commit ``pending`` in the same atomic
+        # block. A concurrent draft reassignment therefore either finishes
+        # before this claim (and is never seen as confirmed) or is refused by
+        # its own ``pending`` fence while this push is in flight.
+        with transaction.atomic():
+            record = (
+                BillingRecord.objects.select_related("plan", "member__guardian")
+                .select_for_update()
+                .get(pk=record_id)
+            )
+            if record.status != BillingRecord.Status.CONFIRMED:
+                return
+            if record.external_status == "synced":
+                return
+
+            # P14: a 100 % tier record (final_amount == 0) is a local-only row —
+            # it must not touch the provider, the client, the product, or the
+            # invoice list. Mark it locally synced and return.
+            if record.final_amount == Decimal("0.00"):
+                record.external_status = "synced"
+                record.external_error_code = ""
+                record.save(
+                    update_fields=[
+                        "external_status",
+                        "external_error_code",
+                        "updated_at",
+                    ]
+                )
+                return
+
+            record.external_status = "pending"
+            record.external_error_code = ""
+            record.save(
+                update_fields=["external_status", "external_error_code", "updated_at"]
+            )
     except BillingRecord.DoesNotExist:
         return
-    if record.status != BillingRecord.Status.CONFIRMED:
-        return
-    if record.external_status == "synced":
-        return
 
-    # P14: a 100 % tier record (final_amount == 0) is a local-only row —
-    # it must not touch the provider, the client, the product, or the
-    # invoice list. Mark it locally synced and return.
-    if record.final_amount == Decimal("0.00"):
-        record.external_status = "synced"
-        record.external_error_code = ""
+    # Step 1: materialize the installment rows and apply the past-due catch-up.
+    #
+    # This is deliberately the FIRST provider-independent step. A plan whose
+    # every month is skipped cannot produce any date, so materialization or
+    # catch-up raises ScheduleUnavailableError before a product, a client or an
+    # invoice is touched — which is what makes the recorded failure provably
+    # local. It is permanent (a retry cannot fix a plan configuration) and it
+    # must never leave the record in ``pending``: that hides the push action and
+    # strands the record with no retry path.
+    #
+    # The code names the local schedule problem only. Earlier attempts may
+    # already have reached the provider, so nothing here claims a remote state.
+    try:
+        rows = materialize_installments(record)
+        # Catch-up policy — every still-unpushed row that is already past due is
+        # moved onto the plan's next regular billable due date BEFORE any remote
+        # invoice exists, so a push can never hand Invoice Ninja an installment
+        # that is already overdue on arrival. The rows are re-read afterwards so
+        # the creates below use the persisted (rolled-forward) dates. The
+        # covered month of each row is snapshotted at materialization and is
+        # deliberately left untouched.
+        roll_forward_past_due_installments(record)
+        rows = list(record.invoices.order_by("sequence"))
+    except ScheduleUnavailableError:
+        record.external_status = "failed"
+        record.external_error_code = "schedule_unavailable"
         record.save(
             update_fields=["external_status", "external_error_code", "updated_at"]
         )
+        record_audit_event(
+            action=str(AuditEvent.Action.INVOICE_PUSH_FAILED),
+            actor_label="system: push_billing_record",
+            target=record,
+            metadata={"error_code": "schedule_unavailable"},
+        )
         return
 
-    record.external_status = "pending"
-    record.external_error_code = ""
-    record.save(update_fields=["external_status", "external_error_code", "updated_at"])
-
-    # Steps 1-2: ensure product + client. Each is created at most once under a
+    # Steps 2-3: ensure product + client. Each is created at most once under a
     # row lock so concurrent sibling pushes (separate django-q workers, same
     # guardian/plan) reuse the shared id instead of creating duplicates. The
     # returned ids are written back onto the in-memory record so the downstream
@@ -577,10 +633,8 @@ def push_billing_record(record_id: int) -> None:
             raise RetryableInvoiceError(code) from exc
         return
 
-    # Step 3: materialize installment rows (idempotent).
-    rows = materialize_installments(record)
-
     # Step 4: create one invoice per row lacking an external id.
+
     failed_code = ""
     for billing_invoice in rows:
         if billing_invoice.cancelled_at is not None:

@@ -13,6 +13,7 @@ import datetime
 import logging
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
+from enum import Enum
 
 from django.db import transaction
 from django.db.models import Q
@@ -35,6 +36,22 @@ class BillingAmounts:
     discount_percent_applied: Decimal
     discount_amount: Decimal
     final_amount: Decimal
+
+
+class RecomputeRefusal(str, Enum):
+    """Why ``recompute_billing_record`` declined to rewrite a record's amounts.
+
+    Ordered from "the record is not editable at all" to "the record is still a
+    draft but its invoices can no longer be resynchronised with new amounts".
+    Every reason is a real, distinguishable state so staff messaging never
+    claims the wrong cause.
+    """
+
+    NOT_DRAFT = "not_draft"
+    SYNCED = "synced"
+    PUSH_IN_FLIGHT = "push_in_flight"
+    PUSHED_OR_SENT = "pushed_or_sent"
+    MISSING = "missing"
 
 
 # ---------------------------------------------------------------------------
@@ -260,6 +277,35 @@ def partial_base_amount(plan, scheduled_installment_count: int) -> Decimal:
     return _money(plan.annual_amount * Decimal(count) / Decimal(total_installments))
 
 
+class ScheduleUnavailableError(ValueError):
+    """The plan's month configuration yields no billable month at all.
+
+    A ``ValueError`` subclass so existing callers that already treat schedule
+    derivation failures as ``ValueError`` keep working, while the push worker
+    can distinguish "this plan can never produce a date" from unrelated
+    validation errors and record an honest local failure instead of stranding
+    the record in ``pending``.
+    """
+
+
+def _plan_due_day(plan) -> int:
+    """``plan.payment_due_day`` when it can produce a real day of a month.
+
+    A stored value below 1 is not a day of any month: constructing the date
+    raises a bare ``ValueError`` deep inside the schedule code, which is exactly
+    the unbounded failure that used to abort a push and strand the record in
+    ``pending``. It is classified here instead, so the push can record an honest
+    local failure. Values above the month length keep their pre-existing clamp,
+    so tolerant data behaves exactly as before.
+    """
+    due_day = int(plan.payment_due_day)
+    if due_day < 1:
+        raise ScheduleUnavailableError(
+            "plan payment_due_day is not a valid day of month"
+        )
+    return due_day
+
+
 def derive_installment_schedule(
     plan,
     total: Decimal,
@@ -278,7 +324,14 @@ def derive_installment_schedule(
     P15: ``installment_count`` caps the generated rows to the saved snapshot
     count (legacy callers omit it and the plan's full ``installment_count``
     applies). A P15 record never rolls into the next calendar year because
-    the saved count was derived from the year."""
+    the saved count was derived from the year.
+
+    A plan whose stored month configuration cannot yield a real calendar date
+    (a due day below 1, a season or first month that is not a calendar month,
+    or every month skipped) raises :class:`ScheduleUnavailableError` — a
+    ``ValueError`` subclass — instead of leaking a bare ``ValueError`` from
+    ``datetime.date``. Nothing else about the derivation changes.
+    """
     count = max(
         int(installment_count) if installment_count is not None else int(plan.installment_count),
         1,
@@ -288,15 +341,29 @@ def derive_installment_schedule(
     amounts.append(_money(total - per * (count - 1)))
 
     skip = set(plan.skip_months_list)
-    due_day = int(plan.payment_due_day)
+    due_day = _plan_due_day(plan)
 
-    parsed = parse_first_billing_month(first_billing_month)
+    try:
+        parsed = parse_first_billing_month(first_billing_month)
+    except ValueError as exc:
+        # A stored month that is not ``YYYY-MM`` is the same class of fault as
+        # an impossible due day: a plan/record value that cannot produce a
+        # calendar date. Classified, not masked — the original error is kept as
+        # the cause and this stays a ``ValueError``.
+        raise ScheduleUnavailableError("first billing month is malformed") from exc
     if parsed is None:
-        start_year = int(plan.season.split("/")[0])
+        try:
+            start_year = int(str(plan.season).split("/")[0])
+        except (TypeError, ValueError, IndexError) as exc:
+            raise ScheduleUnavailableError("plan season is malformed") from exc
         month = int(plan.first_installment_month)
         year = start_year
     else:
         year, month = parsed
+    if not (1 <= month <= 12 and 1 <= year <= 9999):
+        raise ScheduleUnavailableError(
+            "plan billing start is not a valid calendar month"
+        )
 
     schedule: list[tuple[datetime.date, Decimal]] = []
     for amount in amounts:
@@ -308,7 +375,7 @@ def derive_installment_schedule(
                 year += 1
             skipped += 1
             if skipped > 12:  # 12 consecutive skips => every month is skipped
-                raise ValueError(
+                raise ScheduleUnavailableError(
                     "derive_installment_schedule: no billing months available"
                 )
         day = min(due_day, calendar.monthrange(year, month)[1])
@@ -318,6 +385,114 @@ def derive_installment_schedule(
             month = 1
             year += 1
     return schedule
+
+
+_ROLL_FORWARD_MONTH_LIMIT = 14
+
+
+def next_regular_billable_due_date(
+    plan, today: datetime.date
+) -> datetime.date:
+    """Return the plan's next regular billable due date strictly after ``today``.
+
+    "Regular" is the plan's own calendar, exactly as
+    ``derive_installment_schedule`` uses it: months listed in
+    ``plan.skip_months_list`` are skipped, the day is ``plan.payment_due_day``
+    clamped to the month length, and December rolls into January of the next
+    year. ``today`` itself is never returned (the caller needs a strictly
+    later date); the current month is used when its (clamped) due day is still
+    ahead. Raises :class:`ScheduleUnavailableError` when the plan's skip
+    configuration leaves no billable month, or when the stored due day is not a
+    real day of a month — the same fail-loud rule the schedule derivation uses.
+    """
+    skip = set(plan.skip_months_list)
+    due_day = _plan_due_day(plan)
+    year = int(today.year)
+    month = int(today.month)
+    for _ in range(_ROLL_FORWARD_MONTH_LIMIT):
+        if month not in skip:
+            day = min(due_day, calendar.monthrange(year, month)[1])
+            candidate = datetime.date(year, month, day)
+            if candidate > today:
+                return candidate
+        month += 1
+        if month > 12:
+            month = 1
+            year += 1
+    raise ScheduleUnavailableError(
+        "no regular billable due date available on this plan"
+    )
+
+
+def roll_forward_past_due_installments(record, today: datetime.date | None = None):
+    """Move every still-unpushed past-due installment onto one catch-up date.
+
+    Catch-up policy (before a record's invoices are handed to the provider):
+    rows whose ``due_date`` is strictly before the calculation local date are
+    re-dated to the plan's next regular billable due date strictly after that
+    date (see :func:`next_regular_billable_due_date`). Every such row of one
+    record lands on the *same* date; each row keeps its own ``amount`` and
+    ``sequence``, so re-dating never changes what is owed, only when. An
+    upfront record therefore stays a single invoice. A row due *today* is not
+    past due and is left alone.
+
+    Rows with any remote footprint are never touched: an issued
+    ``external_invoice_id``, a ``sent_at`` stamp, a local
+    ``cancelled_at``/cancellation, i.e. anything already at the provider or
+    already promised to a parent.
+
+    Rows whose ``external_status`` is set but which carry no
+    ``external_invoice_id`` (``failed``) are also left alone: a provider create
+    was attempted and its remote outcome is uncertain from local state alone.
+    Re-dating such a row could leave the local due date diverged from an
+    invoice the provider actually created, so the catch-up deliberately
+    declines to guess. The push path's duplicate-number recovery reports the
+    divergence instead (see ``invoice_ninja.create_invoice``).
+
+    Idempotent: a second call over the same state changes nothing and returns
+    ``[]``.
+
+    Nothing is derived when nothing is past due: the target date is computed
+    only after a past-due row is actually found, so a record that needs no
+    catch-up can never fail on a plan whose month configuration is unusable.
+    Returns the rows this call actually re-dated, ordered by ``sequence``.
+    """
+    from apps.billing.models import BillingInvoice, BillingRecord
+
+    today = today or timezone.localdate()
+    with transaction.atomic():
+        # Same single-row lock order as every other record writer
+        # (reassign/confirm/push claim), so a concurrent reassignment cannot
+        # delete these rows from underneath the update.
+        locked = (
+            BillingRecord.objects.select_for_update()
+            .select_related("plan")
+            .filter(pk=record.pk)
+            .first()
+        )
+        if locked is None:
+            return []
+        pks = list(
+            BillingInvoice.objects.filter(
+                billing_record=locked,
+                cancelled_at__isnull=True,
+                external_invoice_id="",
+                external_status="",
+                sent_at__isnull=True,
+                due_date__lt=today,
+            )
+            .order_by("sequence")
+            .values_list("pk", flat=True)
+        )
+        if not pks:
+            return []
+        target = next_regular_billable_due_date(locked.plan, today)
+        BillingInvoice.objects.filter(pk__in=pks).update(
+            due_date=target, updated_at=timezone.now()
+        )
+    return list(
+        BillingInvoice.objects.filter(pk__in=pks).order_by("sequence")
+    )
 
 
 class DiscontinuationInvoiceError(ValueError):
@@ -616,9 +791,37 @@ def _create_draft_billing_for_member(member, agreement):
         return record, True
 
 
-def recompute_billing_record(record) -> None:
-    """Re-derive natural amounts from the record's plan for a DRAFT record.
-    No-op on a confirmed record. Honors a manual override for final_amount.
+def recompute_billing_record(record) -> RecomputeRefusal | None:
+    """Re-derive natural amounts from the record's plan for an editable draft.
+
+    Returns ``None`` when the amounts were rewritten, or the
+    :class:`RecomputeRefusal` explaining why nothing was written.
+
+    Concurrency — the caller's instance is treated as a hint only:
+      * the row is re-read under ``BillingRecord.select_for_update()`` inside
+        one transaction, so every fence below runs against committed state. A
+        concurrent confirmation (``confirm_view`` / ``push_view`` / admin
+        ``save_model`` / the ``push_billing_record`` claim) takes the same row
+        lock or an equivalent atomic UPDATE and is therefore ordered against
+        this call: a confirm that commits first is seen by the re-read and
+        refuses here, so confirmed billing can never be rewritten from a stale
+        draft snapshot;
+      * ``plan`` / ``scheduled_installment_count`` / ``first_billing_month`` /
+        ``manual_amount_override`` / ``sibling_discount_percent_applied`` are
+        all read from that locked row, so a concurrent
+        ``reassign_draft_billing_record`` that commits first supplies the new
+        plan + saved count instead of the caller's cached ones;
+      * only this function's own four columns are written, so it never
+        resurrects any other stale field. A record deleted after the caller
+        loaded it is refused (``MISSING``) instead of raising.
+    The lock is taken on the record row only — the same single-row order every
+    other record writer uses — so no lock-order inversion is introduced.
+
+    Draft fences (identical to ``reassign_draft_billing_record``): a record that
+    is still DRAFT but whose invoice rows already exist externally, were already
+    emailed, or are owned by an in-flight push claim must keep its snapshot
+    frozen. Rewriting its amounts would silently diverge the record from the
+    invoices Invoice Ninja holds (and from what a parent was already sent).
 
     P14: never recomputes the family rank — the stored
     ``sibling_discount_percent_applied`` is preserved verbatim and used as
@@ -632,31 +835,63 @@ def recompute_billing_record(record) -> None:
     invoices) still flows through naturally."""
     from apps.billing.models import BillingRecord
 
-    if record.status != BillingRecord.Status.DRAFT:
-        return
-    # Refresh plan from DB so any edits made after the record was created are picked up.
-    plan = record.plan.__class__.objects.get(pk=record.plan_id)
-    percent = record.sibling_discount_percent_applied
-    if record.scheduled_installment_count is not None:
-        record.base_amount = partial_base_amount(
-            plan, record.scheduled_installment_count
+    with transaction.atomic():
+        locked = (
+            BillingRecord.objects.select_for_update().filter(pk=record.pk).first()
         )
-    else:
-        record.base_amount = _money(plan.annual_amount)
-    record.discount_amount = _money(record.base_amount * percent / Decimal("100"))
-    record.final_amount = (
-        record.manual_amount_override
-        if record.manual_amount_override is not None
-        else _money(record.base_amount - record.discount_amount)
-    )
-    record.save(
-        update_fields=[
-            "base_amount",
-            "discount_amount",
-            "final_amount",
-            "updated_at",
-        ]
-    )
+        if locked is None:
+            return RecomputeRefusal.MISSING
+        if locked.status != BillingRecord.Status.DRAFT:
+            return RecomputeRefusal.NOT_DRAFT
+        if locked.external_status == "synced":
+            return RecomputeRefusal.SYNCED
+        if locked.external_status == "pending":
+            return RecomputeRefusal.PUSH_IN_FLIGHT
+        if (
+            locked.invoices.exclude(external_invoice_id="").exists()
+            or locked.invoices.filter(sent_at__isnull=False).exists()
+        ):
+            return RecomputeRefusal.PUSHED_OR_SENT
+        # Fresh plan row for the locked record's plan_id, so a plan edit made
+        # after the caller loaded the instance is picked up (and a concurrent
+        # reassignment's new plan is the one used).
+        plan = locked.plan
+        percent = locked.sibling_discount_percent_applied
+        if locked.scheduled_installment_count is not None:
+            locked.base_amount = partial_base_amount(
+                plan, locked.scheduled_installment_count
+            )
+        else:
+            locked.base_amount = _money(plan.annual_amount)
+        locked.discount_amount = _money(
+            locked.base_amount * percent / Decimal("100")
+        )
+        locked.final_amount = (
+            locked.manual_amount_override
+            if locked.manual_amount_override is not None
+            else _money(locked.base_amount - locked.discount_amount)
+        )
+        locked.save(
+            update_fields=[
+                "base_amount",
+                "discount_amount",
+                "final_amount",
+                "updated_at",
+            ]
+        )
+
+    # Keep the caller's instance consistent with the persisted row (callers
+    # have always observed the recomputed values on the object they passed).
+    record.plan_id = locked.plan_id
+    record.season = locked.season
+    record.first_billing_month = locked.first_billing_month
+    record.scheduled_installment_count = locked.scheduled_installment_count
+    record.manual_amount_override = locked.manual_amount_override
+    record.base_amount = locked.base_amount
+    record.discount_amount = locked.discount_amount
+    record.final_amount = locked.final_amount
+    record.updated_at = locked.updated_at
+    return None
 
 
 def roll_up_payment_status(record) -> None:
@@ -692,7 +927,13 @@ def materialize_installments(record):
 
     P15: when ``scheduled_installment_count`` is set, the saved count caps
     the schedule so partial-year rows never roll into the next calendar
-    year. Legacy NULL rows keep the plan's full installment count."""
+    year. Legacy NULL rows keep the plan's full installment count.
+
+    The covered month is snapshotted per row here, while the schedule still
+    carries the installment's own month, so a later catch-up can move the due
+    date without ever changing what the parent is paying for. Idempotent: an
+    existing row set is returned untouched, so retries never re-snapshot.
+    """
     from apps.billing.models import BillingInvoice, BillingRecord
 
     if record.final_amount == Decimal("0.00"):
@@ -718,8 +959,8 @@ def materialize_installments(record):
             billing_record=record,
             sequence=i,
             due_date=due,
-            covered_month=due.replace(day=1),
             amount=amount,
+            covered_month=due.replace(day=1),
         )
         for i, (due, amount) in enumerate(schedule, start=1)
     ]
@@ -879,9 +1120,25 @@ def reassign_draft_billing_record(
       - record is not DRAFT (confirmed / pushed / paid records must not drift);
       - any invoice already pushed to Invoice Ninja (has external_invoice_id);
       - any invoice already emailed to a parent (has sent_at);
+      - an invoice push is in flight (``external_status="pending"``) for a
+        record whose status was manually moved back to draft;
       - P15: a non-blank first_billing_month must normalize to a month in
-        the new plan's season-start year (no rollover to the next year)
-        and must not backdate before the cutoff-derived default.
+        the new plan's season-start year (no rollover to the next year).
+        A month that already started is allowed — the cutoff-derived month
+        is a preselection default, never a floor.
+
+    Concurrency: every guard, the invoice delete, the record rewrite and the
+    agreement sync run in one transaction on a ``select_for_update`` re-read
+    of the record row. The confirm writers (``confirm_view``,
+    ``confirm_and_push``, admin ``save_model``) and the push writer
+    (``enqueue_push_billing_record`` / ``push_billing_record`` claim) take the
+    same row lock or an equivalent atomic UPDATE, so:
+      * a confirm that commits first is seen by the re-read and refuses here;
+      * a reassign that commits first finishes while the record is still
+        DRAFT, before any invoice can exist.
+    The agreement row is then locked (record → agreement, the same order as
+    ``set_billing_setup``/``mark_agreement_signed`` take it alone) so a
+    concurrent signing cannot snapshot a half-written intent.
 
     P14: the stored tier snapshot is preserved verbatim — only
     ``base_amount`` / ``discount_amount`` / ``final_amount`` are re-derived
@@ -903,46 +1160,58 @@ def reassign_draft_billing_record(
     ``agreement`` is nullable (``on_delete=SET_NULL``); a record with none is
     reassigned with no agreement write.
     """
+    from apps.agreements.services import _lock_agreement
     from apps.billing.models import BillingRecord
     from apps.core.audit import record_audit_event
     from apps.core.models import AuditEvent
 
-    if record.status != BillingRecord.Status.DRAFT:
-        raise ValueError(
-            "only draft billing records can be reassigned; confirmed records must stay locked"
-        )
-    if (
-        record.invoices.exclude(external_invoice_id="").exists()
-        or record.invoices.filter(sent_at__isnull=False).exists()
-    ):
-        raise ValueError(
-            "cannot reassign a billing record with pushed or sent invoices"
-        )
-
-    # P15: validate the new plan/month before any mutation. A non-blank
-    # month is normalized, the season-start-year is checked, the no-backdate
-    # floor is enforced, and the calendar-year count is derived — all
-    # before the record is touched. Blank input keeps the legacy path
-    # (full annual / NULL count).
-    normalized_month = ""
-    new_count: int | None = None
-    if first_billing_month:
-        parse_first_billing_month(first_billing_month)
-        normalized_month = normalize_first_billing_month(plan, first_billing_month)
-        season_year = _plan_season_start_year(plan)
-        if int(normalized_month.split("-")[0]) != season_year:
-            raise ValueError("next year plan required")
-        cutoff_default = derive_first_billing_month(plan)
-        if normalized_month < cutoff_default:
-            raise ValueError(
-                "first billing month cannot be before cutoff-derived default"
-            )
-        new_count = count_calendar_year_billable_installments(plan, normalized_month)
-
-    old_plan_id = record.plan_id
-    old_month = record.first_billing_month
-
     with transaction.atomic():
+        # Re-read under the row lock: the guards below must see the committed
+        # state, not the caller's stale instance. A concurrent confirm commits
+        # an UPDATE (implicit row lock) and is therefore ordered against this.
+        record = BillingRecord.objects.select_for_update().get(pk=record.pk)
+
+        if record.status != BillingRecord.Status.DRAFT:
+            raise ValueError(
+                "only draft billing records can be reassigned; confirmed records must stay locked"
+            )
+        if (
+            record.invoices.exclude(external_invoice_id="").exists()
+            or record.invoices.filter(sent_at__isnull=False).exists()
+        ):
+            raise ValueError(
+                "cannot reassign a billing record with pushed or sent invoices"
+            )
+        # A push claim commits ``pending`` before it starts its external work.
+        # A record whose status was moved back to draft mid-push must not have
+        # its installment rows deleted underneath the worker.
+        if record.external_status == "pending":
+            raise ValueError(
+                "cannot reassign a billing record while an invoice push is in flight"
+            )
+
+        # P15: validate the new plan/month before any mutation. A non-blank
+        # month is normalized, the season-start-year is checked, and the
+        # calendar-year count is derived — all before the record is touched.
+        # A past month inside the season year is valid (no cutoff floor).
+        # Blank input keeps the legacy path (full annual / NULL count).
+        normalized_month = ""
+        new_count: int | None = None
+        if first_billing_month:
+            parse_first_billing_month(first_billing_month)
+            normalized_month = normalize_first_billing_month(
+                plan, first_billing_month
+            )
+            season_year = _plan_season_start_year(plan)
+            if int(normalized_month.split("-")[0]) != season_year:
+                raise ValueError("next year plan required")
+            new_count = count_calendar_year_billable_installments(
+                plan, normalized_month
+            )
+
+        old_plan_id = record.plan_id
+        old_month = record.first_billing_month
+
         record.invoices.all().delete()
         percent = record.sibling_discount_percent_applied
         # P15: a non-blank month always lands on the partial base + saved
@@ -986,7 +1255,10 @@ def reassign_draft_billing_record(
         # eliminate. ``agreement`` is nullable (SET_NULL): a record with no
         # agreement has nothing to sync and must still reassign cleanly.
         if record.agreement_id is not None:
-            agreement = record.agreement
+            # Lock the agreement row (after the record — the one lock order
+            # used here) before writing its intent, so a concurrent signing
+            # either commits first or waits and then snapshots this value.
+            agreement = _lock_agreement(record.agreement)
             agreement.billing_plan = plan
             agreement.first_billing_month = record.first_billing_month
             agreement.save(

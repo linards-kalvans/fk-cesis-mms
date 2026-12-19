@@ -358,6 +358,99 @@ def test_admin_confirmed_cannot_change_reason_only(active_plan, guardian, staff_
     assert rec.manual_override_reason == "Original reason"
 
 
+def test_admin_refused_save_reports_error_without_success_or_change_log(
+    active_plan, guardian, staff_client
+):
+    """A save refused under the row lock must not claim success or write an
+    admin ChangeLog entry: nothing was written.
+
+    The refusal is reached through the real change form: a CONFIRMED record is
+    posted back as DRAFT (the form accepts it because the override fields are
+    unchanged) and the locked ``save_model`` re-check refuses the downgrade.
+    """
+    from django.contrib.admin.models import LogEntry
+    from django.urls import reverse
+
+    from apps.billing.models import BillingRecord
+    from apps.members.models import Member
+
+    member = Member.objects.create(full_name="Refusal Test", guardian=guardian)
+    rec = BillingRecord.objects.create(
+        member=member,
+        plan=active_plan,
+        season=active_plan.season,
+        base_amount=active_plan.annual_amount,
+        final_amount=active_plan.annual_amount,
+        status=BillingRecord.Status.CONFIRMED,
+    )
+
+    url = reverse("admin:billing_billingrecord_change", args=[rec.pk])
+    response = staff_client.post(
+        url,
+        {
+            "manual_amount_override": "",
+            "manual_override_reason": "",
+            "status": BillingRecord.Status.DRAFT,
+            "invoices-TOTAL_FORMS": "0",
+            "invoices-INITIAL_FORMS": "0",
+            "invoices-MIN_NUM_FORMS": "0",
+            "invoices-MAX_NUM_FORMS": "0",
+        },
+        follow=True,
+    )
+
+    body = response.content.decode()
+    assert response.status_code == 200
+    assert "Apstiprinātu ierakstu nevar pārvērst melnrakstā." in body
+    assert "was changed successfully" not in body
+    assert not LogEntry.objects.filter(object_id=str(rec.pk)).exists()
+
+    rec.refresh_from_db()
+    assert rec.status == BillingRecord.Status.CONFIRMED
+
+
+def test_admin_successful_save_still_reports_and_logs(
+    active_plan, guardian, staff_client
+):
+    """Control for the refusal path: a real change keeps the normal success
+    banner and admin ChangeLog entry."""
+    from django.contrib.admin.models import LogEntry
+    from django.urls import reverse
+
+    from apps.billing.models import BillingRecord
+    from apps.members.models import Member
+
+    member = Member.objects.create(full_name="Success Test", guardian=guardian)
+    rec = BillingRecord.objects.create(
+        member=member,
+        plan=active_plan,
+        season=active_plan.season,
+        base_amount=active_plan.annual_amount,
+        final_amount=active_plan.annual_amount,
+        status=BillingRecord.Status.DRAFT,
+    )
+
+    url = reverse("admin:billing_billingrecord_change", args=[rec.pk])
+    response = staff_client.post(
+        url,
+        {
+            "manual_amount_override": "250.00",
+            "manual_override_reason": "Student discount",
+            "status": BillingRecord.Status.DRAFT,
+            "invoices-TOTAL_FORMS": "0",
+            "invoices-INITIAL_FORMS": "0",
+            "invoices-MIN_NUM_FORMS": "0",
+            "invoices-MAX_NUM_FORMS": "0",
+        },
+        follow=True,
+    )
+
+    body = response.content.decode()
+    assert response.status_code == 200
+    assert "was changed successfully" in body
+    assert LogEntry.objects.filter(object_id=str(rec.pk)).exists()
+
+
 def test_admin_override_audit_emitted(active_plan, guardian, staff_client):
     """P14: Successful admin save emits BILLING_RECORD_AMOUNT_OVERRIDDEN audit."""
     from apps.billing.models import BillingRecord

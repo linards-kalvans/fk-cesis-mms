@@ -20,6 +20,7 @@ from apps.billing.models import (
     MembershipPlan,
 )
 from apps.billing.services import (
+    RecomputeRefusal,
     parse_first_billing_month,
     reassign_draft_billing_record,
     recompute_billing_record,
@@ -279,43 +280,115 @@ class BillingRecordAdmin(admin.ModelAdmin):
         ]
 
     def save_model(self, request, obj, form, change):
-        # Capture the persisted original BEFORE super() so we can audit
-        # both the DRAFT→CONFIRMED status transition (legacy behaviour)
-        # AND the manual-override change (P14) in this single save path.
-        previous = (
-            BillingRecord.objects.only(
-                "status", "manual_amount_override", "manual_override_reason"
-            ).get(pk=obj.pk)
-            if change and obj.pk
-            else None
-        )
-        super().save_model(request, obj, form, change)
-        if previous is not None and previous.status == BillingRecord.Status.DRAFT:
-            if obj.status == BillingRecord.Status.CONFIRMED:
-                record_audit_event(
-                    action=str(AuditEvent.Action.BILLING_RECORD_CONFIRMED),
-                    actor=request.user, request=request, target=obj,
-                )
-        if previous is not None and (
-            previous.manual_amount_override != obj.manual_amount_override
-            or previous.manual_override_reason != obj.manual_override_reason
-        ):
+        # A BillingRecord change form edits exactly three fields, but the
+        # default admin save writes the WHOLE in-memory row. That can undo a
+        # concurrent draft reassignment (plan/season/month/amounts) or resurrect
+        # a stale ``external_status`` over a committed push claim. Save only the
+        # fields the form owns, on a freshly locked row.
+        if not change or not obj.pk:
+            super().save_model(request, obj, form, change)
+            return
+
+        # Per-request flag: a locked re-check can refuse an edit the form
+        # accepted. The admin must then not report success or write a
+        # LogEntry (see log_change/response_change below).
+        request._billing_record_save_refused = False
+
+        with transaction.atomic():
+            locked = BillingRecord.objects.select_for_update().get(pk=obj.pk)
+            old_status = locked.status
+            old_override = locked.manual_amount_override
+            old_reason = locked.manual_override_reason
+            new_override = obj.manual_amount_override
+            new_reason = (obj.manual_override_reason or "").strip()
+            new_status = obj.status
+
+            update_fields: list[str] = []
+            override_changed = (
+                new_override != old_override or new_reason != old_reason
+            )
+            override_applied = False
+            if override_changed:
+                # Re-check under the lock: the form's own check read a possibly
+                # stale status, and a confirmation may have committed since.
+                if old_status != BillingRecord.Status.DRAFT:
+                    self.message_user(
+                        request,
+                        "Apstiprinātiem ierakstiem pārēķins nav pieejams.",
+                        level=messages.ERROR,
+                    )
+                    request._billing_record_save_refused = True
+                else:
+                    locked.manual_amount_override = new_override
+                    locked.manual_override_reason = new_reason
+                    locked.final_amount = (
+                        new_override
+                        if new_override is not None
+                        else locked.base_amount - locked.discount_amount
+                    )
+                    update_fields += [
+                        "manual_amount_override",
+                        "manual_override_reason",
+                        "final_amount",
+                    ]
+                    override_applied = True
+            if new_status != old_status:
+                if old_status != BillingRecord.Status.DRAFT and new_status == BillingRecord.Status.DRAFT:
+                    # Never let a stale form (loaded before a concurrent
+                    # confirmation) reopen a confirmed record for reassignment.
+                    self.message_user(
+                        request,
+                        "Apstiprinātu ierakstu nevar pārvērst melnrakstā.",
+                        level=messages.ERROR,
+                    )
+                    request._billing_record_save_refused = True
+                else:
+                    locked.status = new_status
+                    update_fields.append("status")
+            if update_fields:
+                update_fields.append("updated_at")
+                locked.save(update_fields=update_fields)
+
+            # Keep the admin's instance consistent with the persisted row.
+            obj.status = locked.status
+            obj.manual_amount_override = locked.manual_amount_override
+            obj.manual_override_reason = locked.manual_override_reason
+            obj.final_amount = locked.final_amount
+            obj.updated_at = locked.updated_at
+
+        if old_status == BillingRecord.Status.DRAFT and obj.status == BillingRecord.Status.CONFIRMED:
+            record_audit_event(
+                action=str(AuditEvent.Action.BILLING_RECORD_CONFIRMED),
+                actor=request.user, request=request, target=obj,
+            )
+        if override_applied:
             record_audit_event(
                 action=str(AuditEvent.Action.BILLING_RECORD_AMOUNT_OVERRIDDEN),
                 actor=request.user, request=request, target=obj,
                 metadata={
                     "old_override": (
-                        str(previous.manual_amount_override)
-                        if previous.manual_amount_override is not None
-                        else None
+                        str(old_override) if old_override is not None else None
                     ),
                     "new_override": (
-                        str(obj.manual_amount_override)
-                        if obj.manual_amount_override is not None
-                        else None
+                        str(new_override) if new_override is not None else None
                     ),
                 },
             )
+
+    def log_change(self, request, obj, message):
+        """Suppress the admin ChangeLog for a save that was refused under the
+        lock — nothing changed, so the history must not claim otherwise."""
+        if getattr(request, "_billing_record_save_refused", False):
+            return None
+        return super().log_change(request, obj, message)
+
+    def response_change(self, request, obj):
+        """Return the normal saved redirect without the success banner when the
+        change was refused; the refusal message queued in ``save_model`` is the
+        only feedback staff should see."""
+        if getattr(request, "_billing_record_save_refused", False):
+            return self.response_post_save_change(request, obj)
+        return super().response_change(request, obj)
 
     def get_urls(self):
         custom = [
@@ -340,19 +413,27 @@ class BillingRecordAdmin(admin.ModelAdmin):
     def confirm_view(self, request, object_id):
         if not self.has_change_permission(request):
             raise PermissionDenied
-        record = get_object_or_404(BillingRecord, pk=object_id)
+        get_object_or_404(BillingRecord, pk=object_id)
         if request.method != "POST":
             return self._safe_redirect(request, object_id)
-        if record.status == BillingRecord.Status.DRAFT:
-            record.status = BillingRecord.Status.CONFIRMED
-            record.save(update_fields=["status", "updated_at"])
-            record_audit_event(
-                action=str(AuditEvent.Action.BILLING_RECORD_CONFIRMED),
-                actor=request.user, request=request, target=record,
-            )
-            self.message_user(request, "Ieraksts apstiprināts.")
-        else:
-            self.message_user(request, "Ieraksts jau ir apstiprināts.", level=messages.INFO)
+        # Same row-lock discipline as push_view: re-read and flip inside one
+        # transaction so a concurrent draft reassignment either commits first
+        # (this then confirms its new amounts) or is ordered after — it can
+        # never rewrite a record this call has already confirmed.
+        with transaction.atomic():
+            record = BillingRecord.objects.select_for_update().get(pk=object_id)
+            if record.status == BillingRecord.Status.DRAFT:
+                record.status = BillingRecord.Status.CONFIRMED
+                record.save(update_fields=["status", "updated_at"])
+                record_audit_event(
+                    action=str(AuditEvent.Action.BILLING_RECORD_CONFIRMED),
+                    actor=request.user, request=request, target=record,
+                )
+                self.message_user(request, "Ieraksts apstiprināts.")
+            else:
+                self.message_user(
+                    request, "Ieraksts jau ir apstiprināts.", level=messages.INFO
+                )
         return self._safe_redirect(request, object_id)
 
     def push_view(self, request, object_id):
@@ -398,6 +479,17 @@ class BillingRecordAdmin(admin.ModelAdmin):
                 )
             if record.external_status == "synced":
                 self.message_user(request, "Rēķini jau ir izrakstīti.")
+                return self._safe_redirect(request, object_id)
+            if record.external_status == "pending":
+                # The worker already committed its claim. Re-enqueuing is a
+                # no-op that used to report "started" — a dead end for staff.
+                # No automated retry is added: a genuinely abandoned claim is
+                # an operator decision (see docs/admin-hub.md).
+                self.message_user(
+                    request,
+                    "Rēķinu izrakstīšana jau notiek. Uzgaidiet tās pabeigšanu.",
+                    level=messages.INFO,
+                )
                 return self._safe_redirect(request, object_id)
             enqueue_push_billing_record(record.pk)
             record_audit_event(
@@ -461,9 +553,10 @@ class BillingRecordAdmin(admin.ModelAdmin):
                             latvian = "Izvēlētais norēķinu plāns nav aktīvs."
                         elif "first billing month must use YYYY-MM" in raw:
                             latvian = "Pirmajam mēnesim jābūt formātā GGGG-MM."
-                        elif "cannot be before cutoff-derived default" in raw:
+                        elif "invoice push is in flight" in raw:
                             latvian = (
-                                "Izvēlētais mēnesis ir pirms pirmā pieejamā rēķina mēneša."
+                                "Nevar pārpiešķirt ierakstu, kam notiek rēķinu "
+                                "izrakstīšana. Uzgaidiet, līdz tā beidzas."
                             )
                         else:
                             latvian = raw
@@ -474,6 +567,9 @@ class BillingRecordAdmin(admin.ModelAdmin):
             "record": record,
             "plans": plans,
             "opts": self.model._meta,
+            # Cancelling must undo the navigation that got staff here (the Hub
+            # step-5 card), using the same validated `next` the POST honours.
+            "cancel_url": self._redirect_target(request, object_id),
         }
         return TemplateResponse(
             request,
@@ -481,15 +577,23 @@ class BillingRecordAdmin(admin.ModelAdmin):
             context,
         )
 
-    def _safe_redirect(self, request, object_id):
+    def _redirect_target(self, request, object_id):
+        """The validated ``next`` or the record's own change page.
+
+        One definition of the open-redirect rule, shared by every action that
+        redirects and by the reassignment form's cancel link.
+        """
         # The one-click buttons pass `next` in the formaction query string (GET);
         # keep POST support for any direct callers.
         nxt = request.POST.get("next") or request.GET.get("next", "")
         if nxt and url_has_allowed_host_and_scheme(
             nxt, allowed_hosts={request.get_host()}, require_https=request.is_secure()
         ):
-            return redirect(nxt)
-        return redirect("admin:billing_billingrecord_change", object_id)
+            return nxt
+        return reverse("admin:billing_billingrecord_change", args=[object_id])
+
+    def _safe_redirect(self, request, object_id):
+        return redirect(self._redirect_target(request, object_id))
 
     @admin.display(description="Vecāks")
     def guardian_link(self, obj):
@@ -624,12 +728,38 @@ class BillingRecordAdmin(admin.ModelAdmin):
 
     @admin.action(description="Pārrēķināt no plāna")
     def recompute_from_plan(self, request, queryset):
-        count = 0
+        # No status pre-check on the (possibly stale) selected rows: the
+        # service re-reads each record under its row lock and refuses a record
+        # that was confirmed, assigned, pushed, emailed or claimed since the
+        # changelist rendered, so the counts below reflect real writes and the
+        # message names the actual reason instead of assuming "confirmed".
+        recomputed = 0
+        refusals: dict[RecomputeRefusal, int] = {}
         for record in queryset:
-            if record.status == BillingRecord.Status.DRAFT:
-                recompute_billing_record(record)
-                count += 1
-        self.message_user(request, f"Pārrēķināti {count} ieraksti.")
+            refusal = recompute_billing_record(record)
+            if refusal is None:
+                recomputed += 1
+            else:
+                refusals[refusal] = refusals.get(refusal, 0) + 1
+        parts = [f"Pārrēķināti {recomputed} ieraksti."]
+        for refusal, reason in (
+            (
+                RecomputeRefusal.NOT_DRAFT,
+                "apstiprināti ieraksti netiek pārrēķināti",
+            ),
+            (RecomputeRefusal.SYNCED, "rēķini jau izrakstīti Invoice Ninja"),
+            (RecomputeRefusal.PUSH_IN_FLIGHT, "notiek rēķinu izrakstīšana"),
+            (
+                RecomputeRefusal.PUSHED_OR_SENT,
+                "rēķini jau izrakstīti vai nosūtīti",
+            ),
+            (RecomputeRefusal.MISSING, "ieraksts vairs neeksistē"),
+        ):
+            skipped = refusals.get(refusal, 0)
+            if skipped:
+                parts.append(f"Izlaisti {skipped} ({reason}).")
+        level = messages.WARNING if refusals else messages.INFO
+        self.message_user(request, " ".join(parts), level=level)
 
     @admin.action(description="Izrakstīt rēķinus (Invoice Ninja)")
     def push_to_invoice_ninja(self, request, queryset):
@@ -638,12 +768,18 @@ class BillingRecordAdmin(admin.ModelAdmin):
         pushed = 0
         unconfirmed = 0
         already = 0
+        pending = 0
         for record in queryset:
             if record.status != BillingRecord.Status.CONFIRMED:
                 unconfirmed += 1
                 continue
             if record.external_status == "synced":
                 already += 1
+                continue
+            if record.external_status == "pending":
+                # A claim is already committed; enqueue would no-op, so do not
+                # count it as pushed or write a push-triggered audit row.
+                pending += 1
                 continue
             enqueue_push_billing_record(record.pk)
             record_audit_event(
@@ -654,6 +790,8 @@ class BillingRecordAdmin(admin.ModelAdmin):
         parts = [f"Izrakstīti {pushed} rēķini."]
         if already:
             parts.append(f"Jau izrakstīti: {already}.")
+        if pending:
+            parts.append(f"Jau notiek: {pending}.")
         if unconfirmed:
             parts.append(f"Izlaisti {unconfirmed} (vispirms apstipriniet).")
         level = messages.WARNING if unconfirmed else messages.INFO

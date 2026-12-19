@@ -50,7 +50,12 @@
                   {% for invoice in invoices %}
                     <tr>
                       <td class="strong">{{ invoice.sequence }}</td>
-                      <td>{{ invoice.due_date|date:"d.m.Y" }}</td>
+                      <td>
+                        {{ invoice.due_date|date:"d.m.Y" }}
+                        {% if invoice.is_due_date_rolled %}
+                          <div class="hint">par {{ invoice.covered_month|date:"F Y" }}</div>
+                        {% endif %}
+                      </td>
                       <td class="num">{{ invoice.amount }} €</td>
                       <td class="num">{{ invoice.paid_to_date }} €</td>
                       <td class="num">{{ invoice.balance|default:invoice.amount }} €</td>
@@ -79,7 +84,7 @@
             <h3 class="anton" style="margin-bottom:10px">Rēķinu priekšskatījums</h3>
             <div class="callout" style="margin-bottom:14px">
               <span class="callout__icon">i</span>
-              <span>Rēķini vēl nav izveidoti Invoice Ninja. Pēc izrakstīšanas šis priekšskatījums kļūs par rēķinu sarakstu.</span>
+              <span>Rēķini vēl nav izveidoti Invoice Ninja. Pēc izrakstīšanas šis priekšskatījums kļūs par rēķinu sarakstu. Ja kāds no šiem termiņiem jau ir pagājis, izrakstīšanas brīdī tas tiks pārcelts uz nākamo maksājuma dienu, tāpēc faktiskie termiņi var atšķirties no šeit redzamajiem.</span>
             </div>
             <div class="tablewrap">
               <table class="grid">
@@ -113,6 +118,8 @@
             <span class="card__spacer"></span>
             {% if record.external_status == "synced" %}
               <span class="hint">Rēķini jau ir izrakstīti.</span>
+            {% elif record.external_status == "pending" %}
+              <span class="hint">Rēķini tiek sinhronizēti…</span>
             {% else %}
               <form method="post" action="{% url 'admin:billing_billingrecord_push' record.pk %}?next={{ request.path|urlencode }}">
                 {% csrf_token %}

@@ -215,10 +215,21 @@ def test_duplicate_number_recovers_existing_id(active_plan, guardian):
         status_code=422, json=lambda: {},
         text='{"message":"The given data was invalid.","errors":{"number":["The number has already been taken."]}}'
     )
-    # The recovery lookup verifies the number matches and the row is active.
+    # The recovery lookup verifies the number matches, the row is active, and
+    # the recovered invoice carries the due date this attempt intended (the real
+    # provider returns it; an unverifiable row is refused — see the
+    # fail-closed test below).
     lookup_resp = SimpleNamespace(
         status_code=200,
-        json=lambda: {"data": [{"id": "inv-existing", "number": number}]},
+        json=lambda: {
+            "data": [
+                {
+                    "id": "inv-existing",
+                    "number": number,
+                    "due_date": bi.due_date.isoformat(),
+                }
+            ]
+        },
         text="",
     )
     with patch(
@@ -227,6 +238,34 @@ def test_duplicate_number_recovers_existing_id(active_plan, guardian):
     ):
         result = invoice_ninja.create_invoice(rec, bi)
     assert result.external_id == "inv-existing"
+
+
+@override_settings(**INVOICE_NINJA)
+def test_duplicate_number_without_a_verifiable_due_date_fails_closed(
+    active_plan, guardian
+):
+    """An unverifiable recovery must not be adopted: absence of a due date is
+    not evidence that the remote invoice matches this installment."""
+    from apps.integrations import invoice_ninja
+    from apps.integrations.invoice_platform import InvoicePlatformConflictError
+
+    rec, bi = _record(active_plan, guardian)
+    number = invoice_ninja._number(rec, bi.sequence)
+    post_resp = SimpleNamespace(
+        status_code=422, json=lambda: {},
+        text='{"message":"The given data was invalid.","errors":{"number":["The number has already been taken."]}}'
+    )
+    lookup_resp = SimpleNamespace(
+        status_code=200,
+        json=lambda: {"data": [{"id": "inv-blind", "number": number}]},
+        text="",
+    )
+    with patch(
+        "apps.integrations.invoice_ninja.requests.request",
+        side_effect=[post_resp, lookup_resp],
+    ):
+        with pytest.raises(InvoicePlatformConflictError):
+            invoice_ninja.create_invoice(rec, bi)
 
 
 # -- P8 rework: archive_invoice + cancel_invoice HTTP shapes (F, G) --

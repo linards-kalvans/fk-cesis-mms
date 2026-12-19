@@ -657,10 +657,6 @@ class GuardianAdmin(admin.ModelAdmin):
                 latvian = "Izvēlētais norēķinu plāns nav aktīvs."
             elif "first billing month must use YYYY-MM" in raw:
                 latvian = "Pirmajam mēnesim jābūt formātā GGGG-MM."
-            elif "cannot be before cutoff-derived default" in raw:
-                latvian = (
-                    "Izvēlētais mēnesis ir pirms pirmā pieejamā rēķina mēneša."
-                )
             else:
                 # Unmapped errors keep the existing top-level admin message
                 # behavior (out of scope for the inline-error spec).
@@ -911,18 +907,24 @@ class GuardianAdmin(admin.ModelAdmin):
         record = self._get_guardian_billing_record(
             guardian, request.POST.get("billing_record_id", "")
         )
-        if record.status == BillingRecord.Status.DRAFT:
-            record.status = BillingRecord.Status.CONFIRMED
-            record.save(update_fields=["status", "updated_at"])
-            record_audit_event(
-                action=str(AuditEvent.Action.BILLING_RECORD_CONFIRMED),
-                actor=request.user, request=request, target=record,
-            )
-            self.message_user(request, "Norēķinu ieraksts apstiprināts.")
-        else:
-            self.message_user(
-                request, "Ieraksts jau ir apstiprināts.", level=messages.INFO
-            )
+        # Same row-lock discipline as the billing admin confirm view: a
+        # concurrent draft reassignment either commits first (this confirms its
+        # new amounts) or waits. The status re-read under the lock is what
+        # makes the ordering safe.
+        with transaction.atomic():
+            locked = BillingRecord.objects.select_for_update().get(pk=record.pk)
+            if locked.status == BillingRecord.Status.DRAFT:
+                locked.status = BillingRecord.Status.CONFIRMED
+                locked.save(update_fields=["status", "updated_at"])
+                record_audit_event(
+                    action=str(AuditEvent.Action.BILLING_RECORD_CONFIRMED),
+                    actor=request.user, request=request, target=locked,
+                )
+                self.message_user(request, "Norēķinu ieraksts apstiprināts.")
+            else:
+                self.message_user(
+                    request, "Ieraksts jau ir apstiprināts.", level=messages.INFO
+                )
 
     def _family_hub_handle_push_billing(self, request, guardian):
         record = self._get_guardian_billing_record(
@@ -933,6 +935,15 @@ class GuardianAdmin(admin.ModelAdmin):
                 request,
                 "Vispirms apstipriniet ierakstu.",
                 level=messages.ERROR,
+            )
+            return
+        if record.external_status == "pending":
+            # The enqueue is a no-op while a claim is committed; do not tell
+            # staff a new push was queued.
+            self.message_user(
+                request,
+                "Rēķinu izrakstīšana jau notiek. Uzgaidiet tās pabeigšanu.",
+                level=messages.INFO,
             )
             return
         enqueue_push_billing_record(record.pk)

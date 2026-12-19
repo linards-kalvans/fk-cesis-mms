@@ -381,60 +381,71 @@ def mark_agreement_signed(
     of truth. The ``agreement_signed`` signal (billing listens) only fires
     after every guard has passed, so a refused signing creates no
     ``BillingRecord``.
-    """
-    if agreement.state not in (Agreement.State.GENERATED, Agreement.State.SENT):
-        raise ValueError(
-            f"cannot mark signed from state {agreement.state}"
-        )
-    if _is_local_agreement(agreement):
-        # Explicit staff confirmation still requires the prepared PDF and a
-        # real uploaded signed artifact; upload alone never signs.
-        _require_ready_local_pdf(agreement)
-        _require_frozen_path_matches(agreement)
-        if not agreement.signed_artifact:
-            raise ValueError("signed artifact required")
-    else:
-        # Confirming a legacy signature mutates state and bills; refuse while
-        # the provider is explicitly disabled, before any effect.
-        agreement_platform.ensure_provider_enabled()
-        if _legacy_new_session_blocked(agreement):
-            raise ValueError("docuseal creation disabled")
-    if agreement.billing_plan_id is None:
-        raise ValueError("billing plan required")
-    if not agreement.first_billing_month:
-        raise ValueError("first billing month required")
-    plan = agreement.billing_plan
-    if not plan.is_active:
-        raise ValueError("billing plan inactive")
-    from apps.billing.services import (
-        _plan_season_start_year,
-        normalize_first_billing_month,
-    )
 
-    try:
-        season_year = _plan_season_start_year(plan)
-        normalized = normalize_first_billing_month(
-            plan, agreement.first_billing_month
+    Concurrency: guards and the state write run inside one transaction on a
+    ``select_for_update`` re-read of the agreement row, matching
+    ``set_billing_setup``. A concurrent billing-setup write therefore either
+    commits before this re-read (and is snapshotted) or waits and is then
+    refused, instead of landing on a signed agreement. Email and the
+    ``agreement_signed`` signal run after the locked block, so no external
+    effect happens while the row lock is held.
+    """
+    with transaction.atomic():
+        locked = _lock_agreement(agreement)
+        if locked.state not in (Agreement.State.GENERATED, Agreement.State.SENT):
+            raise ValueError(f"cannot mark signed from state {locked.state}")
+        if _is_local_agreement(locked):
+            # Explicit staff confirmation still requires the prepared PDF and a
+            # real uploaded signed artifact; upload alone never signs.
+            _require_ready_local_pdf(locked)
+            _require_frozen_path_matches(locked)
+            if not locked.signed_artifact:
+                raise ValueError("signed artifact required")
+        else:
+            # Confirming a legacy signature mutates state and bills; refuse while
+            # the provider is explicitly disabled, before any effect.
+            agreement_platform.ensure_provider_enabled()
+            if _legacy_new_session_blocked(locked):
+                raise ValueError("docuseal creation disabled")
+        if locked.billing_plan_id is None:
+            raise ValueError("billing plan required")
+        if not locked.first_billing_month:
+            raise ValueError("first billing month required")
+        plan = locked.billing_plan
+        if not plan.is_active:
+            raise ValueError("billing plan inactive")
+        from apps.billing.services import (
+            _plan_season_start_year,
+            normalize_first_billing_month,
         )
-    except ValueError:
-        raise ValueError("next year plan required")
-    if int(normalized.split("-")[0]) != season_year:
-        raise ValueError("next year plan required")
-    agreement.state = Agreement.State.SIGNED
-    agreement.signed_at = timezone.now()
-    agreement.save(update_fields=["state", "signed_at"])
-    record_audit_event(
-        action=str(AuditEvent.Action.AGREEMENT_SIGNED),
-        actor=actor,
-        target=agreement,
-        actor_label="" if actor else "system: docuseal_webhook",
-    )
-    _render_and_send_agreement_email(agreement, template_name="signed")
+
+        try:
+            season_year = _plan_season_start_year(plan)
+            normalized = normalize_first_billing_month(
+                plan, locked.first_billing_month
+            )
+        except ValueError:
+            raise ValueError("next year plan required")
+        if int(normalized.split("-")[0]) != season_year:
+            raise ValueError("next year plan required")
+        locked.state = Agreement.State.SIGNED
+        locked.signed_at = timezone.now()
+        locked.save(update_fields=["state", "signed_at"])
+        record_audit_event(
+            action=str(AuditEvent.Action.AGREEMENT_SIGNED),
+            actor=actor,
+            target=locked,
+            actor_label="" if actor else "system: docuseal_webhook",
+        )
+        agreement.state = locked.state
+        agreement.signed_at = locked.signed_at
+
+    _render_and_send_agreement_email(locked, template_name="signed")
 
     from apps.agreements.signals import agreement_signed
 
-    agreement_signed.send(sender=Agreement, agreement=agreement)
-    return agreement
+    agreement_signed.send(sender=Agreement, agreement=locked)
+    return locked
 
 
 def void_agreement(
@@ -556,79 +567,91 @@ def set_billing_setup(
       * raw ``YYYY-MM`` parses (malformed → ValueError);
       * raw month normalizes past plan skip months (e.g. ``2026-07`` →
         ``2026-08`` for a plan that skips July+December);
-      * normalized month is not before the cutoff-derived default
-        (no backdating, but a skip-raw month that advances to the floor
-        is valid);
       * normalized month year matches the plan's season start year
         (rollover to a different calendar year is refused — staff must
         pick a next-year plan).
 
+    A month that has already started (earlier in the plan's season year) is
+    a valid staff choice — signing or approval routinely lands after the
+    billing window opened. The snapshot is derived from the chosen month,
+    never from today's date. The cutoff-derived month remains only as a
+    preselection default, not as a floor.
+
     On success, the persisted ``first_billing_month`` is the normalized
     form, not the raw input. The audit metadata carries the planned
     ``scheduled_installment_count`` (when one is supplied) so downstream
-    readers can reconstruct the partial-year snapshot."""
-    if agreement.state in (
-        Agreement.State.SIGNED,
-        Agreement.State.SUPERSEDED,
-        Agreement.State.DISCONTINUED,
-    ):
-        raise ValueError("cannot change billing setup after signing")
+    readers can reconstruct the partial-year snapshot.
 
-    new_plan_id = getattr(billing_plan, "pk", billing_plan)
-    if not first_billing_month:
-        raise ValueError("first billing month required")
-    if not getattr(billing_plan, "is_active", False):
-        raise ValueError("billing plan inactive")
-
-    normalized_month = ""
-    scheduled_count: int | None = None
+    Concurrency: the state check and the write happen inside one
+    transaction on a ``select_for_update`` re-read of the agreement row.
+    ``mark_agreement_signed`` takes the same agreement lock, so a signing
+    either commits first (this call then refuses, because the re-read sees
+    ``signed``) or waits for this write and then snapshots the new plan and
+    month. Locking only one side would let a month be written onto a
+    just-signed agreement, or let signing snapshot a stale intent."""
     from apps.billing.services import (
         _plan_season_start_year,
         count_calendar_year_billable_installments,
-        derive_first_billing_month,
         normalize_first_billing_month,
         parse_first_billing_month,
     )
 
-    parse_first_billing_month(first_billing_month)
-    normalized_month = normalize_first_billing_month(billing_plan, first_billing_month)
-    cutoff_default = derive_first_billing_month(billing_plan)
-    if normalized_month < cutoff_default:
-        raise ValueError(
-            "first billing month cannot be before cutoff-derived default"
-        )
-    season_year = _plan_season_start_year(billing_plan)
-    if int(normalized_month.split("-")[0]) != season_year:
-        raise ValueError("next year plan required")
-    scheduled_count = count_calendar_year_billable_installments(
-        billing_plan, normalized_month
-    )
+    with transaction.atomic():
+        locked = _lock_agreement(agreement)
 
-    old_plan_id = agreement.billing_plan_id
-    old_month = agreement.first_billing_month
-    persisted_month = normalized_month
-    if old_plan_id == new_plan_id and old_month == persisted_month:
-        return agreement
-    agreement.billing_plan_id = new_plan_id
-    agreement.first_billing_month = persisted_month
-    agreement.save(
-        update_fields=["billing_plan", "first_billing_month", "updated_at"]
-    )
-    audit_metadata = {
-        "old_plan_id": old_plan_id,
-        "new_plan_id": new_plan_id,
-        "old_first_billing_month": old_month,
-        "new_first_billing_month": persisted_month,
-    }
-    if scheduled_count is not None:
-        audit_metadata["scheduled_installment_count"] = scheduled_count
-    record_audit_event(
-        action=str(AuditEvent.Action.BILLING_PLAN_ASSIGNED),
-        actor=actor,
-        target=agreement,
-        metadata=audit_metadata,
-    )
-    return agreement
+        if locked.state in (
+            Agreement.State.SIGNED,
+            Agreement.State.SUPERSEDED,
+            Agreement.State.DISCONTINUED,
+        ):
+            raise ValueError("cannot change billing setup after signing")
+
+        new_plan_id = getattr(billing_plan, "pk", billing_plan)
+        if not first_billing_month:
+            raise ValueError("first billing month required")
+        if not getattr(billing_plan, "is_active", False):
+            raise ValueError("billing plan inactive")
+
+        parse_first_billing_month(first_billing_month)
+        normalized_month = normalize_first_billing_month(
+            billing_plan, first_billing_month
+        )
+        season_year = _plan_season_start_year(billing_plan)
+        if int(normalized_month.split("-")[0]) != season_year:
+            raise ValueError("next year plan required")
+        scheduled_count = count_calendar_year_billable_installments(
+            billing_plan, normalized_month
+        )
+
+        old_plan_id = locked.billing_plan_id
+        old_month = locked.first_billing_month
+        if old_plan_id == new_plan_id and old_month == normalized_month:
+            agreement.billing_plan_id = old_plan_id
+            agreement.first_billing_month = old_month
+            return locked
+        locked.billing_plan_id = new_plan_id
+        locked.first_billing_month = normalized_month
+        locked.save(
+            update_fields=["billing_plan", "first_billing_month", "updated_at"]
+        )
+        # Keep the caller's instance in step with the persisted row.
+        agreement.billing_plan_id = new_plan_id
+        agreement.first_billing_month = normalized_month
+        audit_metadata = {
+            "old_plan_id": old_plan_id,
+            "new_plan_id": new_plan_id,
+            "old_first_billing_month": old_month,
+            "new_first_billing_month": normalized_month,
+        }
+        if scheduled_count is not None:
+            audit_metadata["scheduled_installment_count"] = scheduled_count
+        record_audit_event(
+            action=str(AuditEvent.Action.BILLING_PLAN_ASSIGNED),
+            actor=actor,
+            target=locked,
+            metadata=audit_metadata,
+        )
+    return locked
 
 
 def sync_application_signing_path_to_agreement(application) -> None:

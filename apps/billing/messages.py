@@ -49,8 +49,14 @@ def _normalize_season(season: str) -> str:
 
 
 def _installment_period_line(billing_invoice) -> str:
-    due = billing_invoice.due_date
-    return f"Maksājums par {due.year}. gada {_INSTALLMENT_MONTH_ACCUSATIVE[due.month]}"
+    # The covered month is snapshotted on the row when it is materialised.
+    # Past-due catch-up moves ``due_date`` forward (several installments can
+    # share one catch-up date), so the due date must never be asked what the
+    # money is for. Rows created before the snapshot column existed fall back to
+    # their original due month — the only definition the period ever had before
+    # catch-up, and the migration backfills them anyway.
+    period = getattr(billing_invoice, "covered_month", None) or billing_invoice.due_date
+    return f"Maksājums par {period.year}. gada {_INSTALLMENT_MONTH_ACCUSATIVE[period.month]}"
 
 
 def _upfront_period_line(record) -> str:
@@ -64,9 +70,10 @@ def invoice_public_note(record, billing_invoice) -> str:
 
     Newline-separated lines:
       heading — <member full name> — <record season>
-      period line — per-installment due_date (installments) or normalized
-      season (upfront); sibling-discount line only when the record is
-      discounted.
+      period line — the installment's snapshotted ``covered_month`` (the month
+      the money is for, NOT the due date, which past-due catch-up may have
+      moved) or the normalized season (upfront); sibling-discount line only
+      when the record is discounted.
     """
     lines = [
         f"Futbola treniņu un spēļu nodrošināšana — {record.member.full_name} — {record.season}"
@@ -88,9 +95,17 @@ _INVOICE_GENERIC = "Radās kļūda saziņā ar Invoice Ninja. Mēģiniet vēlrei
 
 _INVOICE_MESSAGES: dict[str, str] = {
     "auth_failed": "Invoice Ninja autentifikācija neizdevās. Pārbaudiet API atslēgu.",
+    "due_date_conflict": (
+        "Invoice Ninja jau ir rēķins ar šo numuru, bet ar citu termiņu. "
+        "Pārbaudiet to manuāli Invoice Ninja un izlabojiet termiņu."
+    ),
     "misconfigured": "Invoice Ninja konfigurācija nav pilnīga. Sazinieties ar administratoru.",
     "not_found": "Invoice Ninja resurss nav atrasts.",
     "provider_error": _INVOICE_GENERIC,
+    "schedule_unavailable": (
+        "Nevar aprēķināt rēķina termiņu: plānā norādītie maksājumu datumi nav "
+        "derīgi. Pārbaudiet plāna maksājuma dienu un mēnešus."
+    ),
     "unavailable": "Invoice Ninja pašlaik nav pieejams. Mēģiniet vēlāk.",
 }
 
