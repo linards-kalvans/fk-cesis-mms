@@ -1,0 +1,16 @@
+# Minimal runtime-target experiment, not the production application image.
+ARG PYTHON_IMAGE=python:3.14-slim-trixie
+FROM ${PYTHON_IMAGE} AS baseline
+RUN --mount=from=ghcr.io/astral-sh/uv:0.9.9,source=/uv,target=/usr/local/bin/uv \
+    uv venv /opt/render \
+ && uv pip install --python /opt/render/bin/python --no-cache Django==6.0.8 PyMuPDF==1.28.2
+
+FROM baseline AS renderer
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-dejavu-core \
+ && rm -rf /var/lib/apt/lists/*
+RUN --mount=from=ghcr.io/astral-sh/uv:0.9.9,source=/uv,target=/usr/local/bin/uv \
+    uv pip install --python /opt/render/bin/python --no-cache weasyprint==70.0
+ENV PYTHONDONTWRITEBYTECODE=1 HOME=/tmp XDG_CACHE_HOME=/tmp/cache
+USER 10001:10001

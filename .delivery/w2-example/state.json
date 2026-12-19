@@ -1,0 +1,49 @@
+{
+  "attempts": {
+    "repair_rounds": {
+      "synthetic-example": 3
+    },
+    "transient_retries": {}
+  },
+  "blocker": "No clean committed candidate; unrelated pre-existing changes must remain intact; three repair rounds used",
+  "budgets": {
+    "max_repair_rounds_per_slice": 3,
+    "max_slices_per_run": 6,
+    "max_transient_retries_per_operation": 2,
+    "schema_version": 1
+  },
+  "contract": {
+    "approval": "authorized",
+    "digest": "sha256:31c3da1ec5176b8a001f60aff3fadb5b48f66d5046f9095458337fc4c0ea24d3",
+    "revision": 1
+  },
+  "delivered_at": null,
+  "delivery_id": "w2-example",
+  "evidence": [],
+  "git": {
+    "base_commit": "53a3fe5f241699d076b869f05127ef0895ce372d",
+    "branch": "dev",
+    "candidate_commit": null
+  },
+  "integration": null,
+  "models": {
+    "acceptance-engineer": "openai/gpt-6.1-terra",
+    "delivery-engineer": "opencode-go/deepseek-v4.1-flash",
+    "dev-lead": "openai/gpt-6.1-terra",
+    "functional-evaluator": "openai/gpt-6.2-sol"
+  },
+  "next_action": "Reconcile preserved dirty work and establish a clean candidate; ingest candidate-bound evidence, then run gate",
+  "previous_status": "discovering",
+  "resume_next_action": "Create synthetic example acceptance inputs and classify baseline",
+  "run": {
+    "id": "initial",
+    "slices_completed": 0
+  },
+  "schema_version": 1,
+  "side_effects": {},
+  "slices": [],
+  "status": "blocked",
+  "verified_at": null,
+  "verified_candidate_commit": null,
+  "verified_contract_digest": null
+}
