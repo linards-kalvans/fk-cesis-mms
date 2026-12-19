@@ -264,7 +264,9 @@ def test_parallel_confirmation_postgresql(scenario):
     assert outcomes[0][1].startswith(b"%PDF-")
 
 
-def test_migration_chain_and_legacy_backfill(scenario):
+def test_migration_chain_and_legacy_backfill():
+    from django.db import transaction
+    from uuid import uuid4
     from django.db.migrations.executor import MigrationExecutor
 
     executor = MigrationExecutor(connection)
@@ -275,10 +277,25 @@ def test_migration_chain_and_legacy_backfill(scenario):
     assert native in executor.loader.disk_migrations, "billing 0017 native migration is missing"
     assert covered in executor.loader.disk_migrations[native].dependencies
     assert old in executor.loader.disk_migrations[covered].dependencies
-    record, _, _ = scenario
-    executor.migrate([old])
-    try:
+    # DEC-6 creates a privileged role in irreversible migration 0027.
+    # Exercise a real forward upgrade without unwinding the shared test DB.
+    if connection.vendor != "postgresql":
+        pytest.skip("The isolated migration schema requires PostgreSQL")
+    schema = connection.ops.quote_name("w2_upgrade_" + uuid4().hex)
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute(f"CREATE SCHEMA {schema}")
+            cursor.execute(f"SET LOCAL search_path TO {schema}")
+            cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+        executor = MigrationExecutor(connection)
+        executor.migrate([old])
         old_apps = executor.loader.project_state([old]).apps
+        guardian = old_apps.get_model("members", "Guardian").objects.create(full_name="Legacy Guardian")
+        member = old_apps.get_model("members", "Member").objects.create(full_name="Legacy Member", guardian=guardian)
+        plan = old_apps.get_model("billing", "MembershipPlan").objects.create(name="Legacy", season="2026/2027")
+        record = old_apps.get_model("billing", "BillingRecord").objects.create(
+            member=member, plan=plan, season=plan.season, base_amount=Decimal("37.25"), final_amount=Decimal("37.25")
+        )
         invoice = old_apps.get_model("billing", "BillingInvoice").objects.create(
             billing_record_id=record.pk, sequence=99, due_date="2026-05-20", amount=Decimal("37.25")
         )
@@ -288,8 +305,13 @@ def test_migration_chain_and_legacy_backfill(scenario):
         migrated = new_apps.get_model("billing", "BillingInvoice").objects.get(pk=invoice.pk)
         assert str(migrated.covered_month)[:7] == "2026-05"
         assert migrated.amount == Decimal("37.25")
-    finally:
-        MigrationExecutor(connection).migrate(MigrationExecutor(connection).loader.graph.leaf_nodes())
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
+        from apps.billing.models import BillingInvoice, NativeReceiptReview, NativePayerLink
+        assert BillingInvoice.objects.get(pk=invoice.pk).covered_month == migrated.covered_month
+        assert not NativeReceiptReview.objects.exists()
+        assert not NativePayerLink.objects.exists()
+        transaction.set_rollback(True)
 
 
 def test_stored_covered_month_and_amount_survive_different_due_month(scenario):

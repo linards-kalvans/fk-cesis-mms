@@ -1,0 +1,7 @@
+{% if page.has_other_pages %}
+<nav aria-label="Maksājumu lapas" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0">
+  {% if page.has_previous %}<a class="btn btn-secondary" data-page="{{ page.previous_page_number }}" href="?{{ list_query }}&amp;page={{ page.previous_page_number }}">← Iepriekšējā</a>{% endif %}
+  <span>{{ page.number }} / {{ page.paginator.num_pages }}</span>
+  {% if page.has_next %}<a class="btn btn-secondary" data-page="{{ page.next_page_number }}" href="?{{ list_query }}&amp;page={{ page.next_page_number }}">Nākamā →</a>{% endif %}
+</nav>
+{% endif %}

@@ -42,6 +42,13 @@
   </nav>
 
   <div class="tablecard">
+    {% if tab == "nav_izrakstiti" and autosend_enabled %}
+      <p class="hint">
+        Pēc rēķinu izrakstīšanas piemērotie iepriekšējo mēnešu rēķini var tikt
+        automātiski izsūtīti nākamajā pārbaudes reizē, ja automātiskā izsūtīšana
+        ir ieslēgta un to apstrāde izdodas.
+      </p>
+    {% endif %}
     <div class="tablewrap">
       <table class="grid">
         <thead>

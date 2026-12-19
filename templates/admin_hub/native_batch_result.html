@@ -47,20 +47,20 @@
 
   <div class="tablecard">
     <div class="tablewrap">
-      <table class="grid">
+      <table class="grid batch-table">
         <thead>
           <tr>
             <th>Biedrs</th><th>Vecāks</th><th>Sezona</th><th>Statuss</th>
-            <th class="num">Summa</th><th>Termiņš</th><th>Numurs</th><th>Paskaidrojums</th>
+            <th class="num">Summa</th><th>Termiņš</th><th>Rēķins</th><th>Paskaidrojums</th>
           </tr>
         </thead>
         <tbody>
           {% for row in rows %}
             <tr>
-              <td><strong>{{ row.member_name }}</strong></td>
-              <td>{{ row.guardian_name|default:"—" }}</td>
-              <td>{{ row.season|default:"—" }}</td>
-              <td>
+              <td data-label="Biedrs"><strong>{{ row.member_name }}</strong></td>
+              <td data-label="Vecāks">{{ row.guardian_name|default:"—" }}</td>
+              <td data-label="Sezona">{{ row.season|default:"—" }}</td>
+              <td data-label="Statuss">
                 {% if row.status == "issued" %}
                   <span class="badge badge--sm badge--submitted">{{ row.status_label }}</span>
                 {% elif row.status == "already_issued" %}
@@ -73,12 +73,13 @@
                   <span class="badge badge--sm badge--draft">{{ row.status_label }}</span>
                 {% endif %}
               </td>
-              <td class="num">{% if row.amount_display %}{{ row.amount_display }}{% else %}—{% endif %}</td>
-              <td>{{ row.due_date_display|default:"—" }}</td>
-              <td>
+              <td data-label="Summa" class="num">{% if row.amount_display %}{{ row.amount_display }}{% else %}—{% endif %}</td>
+              <td data-label="Termiņš">{{ row.due_date_display|default:"—" }}</td>
+              <td data-label="Rēķins">
                 {% if row.number_display %}
                   {% if row.download_url %}
-                    <a href="{{ row.download_url }}">{{ row.number_display }}</a>
+                    <strong>{{ row.number_display }}</strong>
+                    <a class="batch-pdf" href="{{ row.download_url }}" aria-label="Lejupielādēt PDF {{ row.number_display }}">Lejupielādēt PDF</a>
                   {% else %}
                     {{ row.number_display }}
                   {% endif %}
@@ -86,7 +87,7 @@
                   —
                 {% endif %}
               </td>
-              <td>{% if row.reason %}<span class="muted">{{ row.reason_label }}</span>{% else %}—{% endif %}</td>
+              <td data-label="Paskaidrojums">{% if row.reason %}<span class="muted">{{ row.reason_label }}</span>{% else %}—{% endif %}</td>
             </tr>
           {% empty %}
             <tr><td colspan="8" class="muted" style="text-align:center;padding:22px">Nav rindu.</td></tr>

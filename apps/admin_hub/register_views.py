@@ -9,6 +9,7 @@ financial evidence, and neither route accepts a write.
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from typing import Any
 from urllib.parse import urlencode
 
@@ -16,6 +17,7 @@ from django.contrib.admin.views.decorators import staff_member_required
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
 from django.urls import reverse
+from django.utils import formats, translation
 from django.views.decorators.http import require_GET
 
 from apps.billing import native_financial_register as register
@@ -44,6 +46,43 @@ def _bounds(request: HttpRequest) -> register.Bounds:
         request.GET.get("end"),
         request.GET.get("as_of"),
     )
+
+
+def _period_links(bounds: register.Bounds) -> dict[str, list[dict[str, str]]]:
+    """Navigate the same snapshot using Riga calendar dates."""
+    cutoff = bounds.as_of.astimezone(register.RIGA).date()
+    first = cutoff.replace(day=1)
+    year = first.replace(month=1)
+
+    def link(label: str, start: date, end: date) -> dict[str, str]:
+        query = urlencode({"start": start, "end": end, "as_of": bounds.as_of.isoformat()})
+        return {"label": label, "url": f"?{query}"}
+
+    # The register needs one day before the period for its opening balance.
+    months = []
+    cursor = first
+    with translation.override("lv"):
+        for _ in range(12):
+            if cursor == date.min:
+                break
+            end = cursor - timedelta(days=1)
+            cursor = end.replace(day=1)
+            if cursor == date.min:
+                break
+            label = formats.date_format(cursor, "F Y").capitalize()
+            months.append(link(label, cursor, end))
+
+    periods = []
+    if first > date.min:
+        periods.append(link("Šomēnes", first, cutoff))
+    if months:
+        periods.append({**months[0], "label": "Iepriekšējais mēnesis"})
+    if year > date.min:
+        periods.append(link("Šogad", year, cutoff))
+    if year.year > 2:
+        previous = year - timedelta(days=1)
+        periods.append(link("Pagājušajā gadā", previous.replace(month=1, day=1), previous))
+    return {"periods": periods, "recent_months": months}
 
 
 @staff_member_required
@@ -76,12 +115,17 @@ def native_register(request: HttpRequest) -> HttpResponse:
         )
         export_url = f"{reverse('admin_hub:native-register-export')}?{query}"
     context: dict[str, Any] = {
-        "hub_section": "invoices",
+        "hub_section": "register",
+        **_period_links(bounds),
         "bounds": bounds,
         "start": bounds.start.isoformat(),
         "end": bounds.end.isoformat(),
         "as_of": bounds.as_of.isoformat(),
         "closing_date": bounds.closing_date.isoformat(),
+        "opening": {
+            name: register.money_text(snapshot.balances[name][0])
+            for name in register.MEASURES
+        },
         "totals": totals,
         "quarantine": register.money_text(snapshot.totals["quarantine"]),
         "quarantine_count": int(snapshot.totals["quarantine_count"]),

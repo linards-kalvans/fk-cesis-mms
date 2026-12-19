@@ -393,8 +393,8 @@ def test_omitted_dates_default_from_riga_as_of(d5):
         params = {"as_of": "2026-05-09T21:00:00Z"}
         page = client.get(url("native-register"), params)
         assert page.status_code == 200
-        assert (page.context["start"], page.context["end"]) == ("2026-05-01", "2026-05-10")
+        assert (page.context["start"], page.context["end"]) == ("2026-04-01", "2026-04-30")
         export = client.get(url("native-register-export"), params)
         assert export.status_code == 200
     event = AuditEvent.objects.filter(action="native_financial_register_exported").latest("pk")
-    assert (event.metadata["start"], event.metadata["end"]) == ("2026-05-01", "2026-05-10")
+    assert (event.metadata["start"], event.metadata["end"]) == ("2026-04-01", "2026-04-30")

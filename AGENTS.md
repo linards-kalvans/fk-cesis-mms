@@ -22,7 +22,7 @@ Keep business rules in domain services or rules modules. Views enforce request p
 
 - New agreements default to local PDF generation. Respect existing DocuSeal records and configured overrides. See [local agreement PDFs](docs/local-agreement-pdfs.md) and [legacy archives](docs/legacy-agreement-archive.md).
 - W2 native invoicing covers individual and batch TEST issuance, synthetic delivery and recovery, corrections, reconciliation, financial exports and Swedbank imports. Invoice Ninja code still exists. Keep its [installment catch-up rules](docs/billing-past-due-catch-up.md) separate from native invoicing.
-- Live billing, delivery and bank operations need separate approval. Consult the [W2 plan and owner decisions](docs/w2-native-billing-delivery-plan.md) and [DEC-6 operations](docs/w2-dec-6-operations.md) for scope, migrations, permissions, FiDAViSta and retention. The [reconciliation follow-up](docs/w2-reconciliation-intelligence-development-prompt.md) describes proposed work.
+- Live billing, delivery and bank operations need separate approval. Consult the [W2 plan and owner decisions](docs/w2-native-billing-delivery-plan.md) and [DEC-6 operations](docs/w2-dec-6-operations.md) for scope, migrations, permissions, FiDAViSta and retention. See [reconciliation intelligence](docs/w2-reconciliation-intelligence.md) for TEST payer keys, advisory review and owner acceptance. Keep payer identifiers separate from transaction identity and require explicit staff consent.
 - Check [milestones](docs/milestones.md) and the [Admin Hub guide](docs/admin-hub.md) for context. Compare dated reports and prior prompts with the current branch and working tree. Earlier approvals apply only to their recorded scope.
 
 ## Development workflow
@@ -54,6 +54,8 @@ The primary session owns scope, integration, documentation and communication. De
 Use a trusted checkout for project agents. They inherit session permissions. Enforce role limits in assignments, including read-only investigation and review. If named roles are unavailable, give a native subagent the linked role and skill instructions. Respect configured model, provider, reasoning and concurrency defaults. Report access or capacity blockers. Use Context7 for uncertain version-specific APIs.
 
 ## Verification and local operation
+
+Before every LAN walkthrough, make sure the authorised LAN TEST instance is running the current tested changes, including untracked files, migrations, templates, static assets and required TEST configuration. Compare the running instance with the working tree, preserve LAN-only fixtures and secrets, back up its data before updating, and restart affected processes. Verify the actual LAN page and unchanged ledger before giving the owner a URL. Report any mismatch or access blocker. Keep owner acceptance and live approval separate.
 
 Use `uv run` for Python commands and uv for dependencies. Settings load the project `.env` automatically. Check the target environment without printing secrets. Use an isolated database, private storage and synthetic provider settings. SQLite is the local fallback and cannot verify PostgreSQL locking behavior.
 

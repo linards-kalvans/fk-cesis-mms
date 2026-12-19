@@ -43,8 +43,18 @@ def record_audit_event(
     """Write one AuditEvent. Returns the row, or None if recording failed.
 
     Never raises — auditing must not break or roll back the audited action.
+
+    The write runs in a nested savepoint (``transaction.atomic``). A database
+    error inside the audited service's transaction would otherwise mark that
+    whole transaction for rollback even though this helper swallows the
+    exception, leaving the caller unable to run its remaining queries (for
+    example the signing email/signal after the audit write). The savepoint
+    confines the failure to the audit insert and keeps the audited
+    transaction usable.
     """
     try:
+        from django.db import transaction
+
         from apps.core.models import AuditEvent
 
         if request is not None and actor is None:
@@ -66,17 +76,18 @@ def record_audit_event(
         ip = _client_ip(request) if request is not None else None
         ua = _user_agent(request) if request is not None else ""
 
-        return AuditEvent.objects.create(
-            action=str(action)[:64],
-            actor=actor,
-            actor_label=actor_label[:255],
-            target_type=target_type[:64],
-            target_id=target_id[:64],
-            target_repr=target_repr[:255],
-            metadata=metadata or {},
-            ip_address=ip,
-            user_agent=ua,
-        )
+        with transaction.atomic():
+            return AuditEvent.objects.create(
+                action=str(action)[:64],
+                actor=actor,
+                actor_label=actor_label[:255],
+                target_type=target_type[:64],
+                target_id=target_id[:64],
+                target_repr=target_repr[:255],
+                metadata=metadata or {},
+                ip_address=ip,
+                user_agent=ua,
+            )
     except Exception:  # noqa: BLE001 — auditing must never break the audited action
         logger.warning("record_audit_event failed for action=%s", action, exc_info=True)
         return None

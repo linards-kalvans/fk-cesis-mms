@@ -131,6 +131,7 @@ class BatchRow:
     due_date_display: str = ""
     state_hash: str = ""
     existing_number: str = ""
+    existing_document_id: int | None = None
 
     @property
     def reason_label(self) -> str:
@@ -223,7 +224,7 @@ def parse_record_ids(values: Iterable[object]) -> list[int]:
     range. Anything else raises :class:`InvalidSelection` so the caller reports
     a rejected selection instead of failing on a query or an overflow.
     """
-    ids: list[int] = []
+    ids: dict[int, None] = {}
     for value in values:
         text = str(value).strip()
         if not _ID_PATTERN.match(text):
@@ -231,9 +232,8 @@ def parse_record_ids(values: Iterable[object]) -> list[int]:
         record_id = int(text)
         if record_id <= 0 or record_id > MAX_RECORD_ID:
             raise InvalidSelection("record_id")
-        if record_id not in ids:
-            ids.append(record_id)
-    return ids
+        ids[record_id] = None
+    return list(ids)
 
 
 def _record_map(record_ids: Iterable[int]) -> dict[int, Any]:
@@ -301,6 +301,7 @@ def build_preview(
                 BatchRow(
                     eligible=True,
                     existing_number=existing.number_display,
+                    existing_document_id=existing.pk,
                     state_hash="",
                     **document_facts(existing),
                 )

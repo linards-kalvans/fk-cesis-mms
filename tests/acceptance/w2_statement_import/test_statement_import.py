@@ -68,7 +68,15 @@ def preview(client, content, *, csrf=True):
 
             client.cookies["csrftoken"] = _get_new_csrf_string()
         data["csrfmiddlewaretoken"] = client.cookies["csrftoken"].value
-    return client.post(url(), data)
+    response = client.post(url(), data)
+    response.synthetic_file = content
+    return response
+
+
+class RepeatUpload(SimpleUploadedFile):
+    def read(self, *args):
+        self.seek(0)
+        return self.file.read(*args)
 
 
 class Confirm(HTMLParser):
@@ -95,6 +103,7 @@ def confirmation(response):
     form = Confirm()
     form.feed(response.content.decode())
     assert form.inputs.get("intent") == "confirm" and form.inputs.get("preview_token")
+    form.inputs["statement"] = RepeatUpload("synthetic.xml", response.synthetic_file)
     return form.inputs
 
 
@@ -202,14 +211,14 @@ def test_required_identity_conflicts_and_malformed_amount(setup):
     repeated_a = entry("fixture:duplicate", "7.00")
     repeated_b = entry("fixture:duplicate", "8.00")
     response = preview(client, statement(absent_entry, unequal, malformed, repeated_a, repeated_b))
-    assert all(word in response.content.decode().lower() for word in ("identity", "amount", "conflict"))
+    assert all(word in response.content.decode().lower() for word in ("trūkst darījuma identifikatora", "nederīgs summas formāts", "atšķirīgi darījumi"))
     data = confirmation(response)
     before = state()
     assert client.post(url(), data).status_code in (200, 302, 303)
     assert ledger()[0].objects.count() == 0
     assert state()[:3] == before[:3]
     page = client.get(url())
-    assert page.status_code == 200 and b"quarantine" in page.content.lower()
+    assert page.status_code == 200 and "Karantīna" in page.content.decode()
 
 
 def test_mixed_account_rejected_atomically(setup):
@@ -415,7 +424,7 @@ def test_separate_statement_permissions(setup):
 
     _, _, _, _ = setup
     _, viewer = grant("d7-viewer", "view_native_statement_import")
-    _, importer = grant("d7-importer", "import_native_statement")
+    _, importer = grant("d7-importer", "import_native_statement", "retain_native_statement")
     _, details = grant("d7-details", "view_native_statement_bank_details")
     assert viewer.get(url()).status_code == 200
     assert preview(viewer, statement(entry())).status_code in (403, 404)
@@ -522,11 +531,11 @@ def test_multiple_transaction_details_quarantined(setup):
     row = row.replace("</NtryDtls>", second_detail + "</NtryDtls>")
     response = preview(client, statement(entry("fixture:normal", "20.00"), row))
     assert response.status_code == 200
-    assert b"ambiguous" in response.content.lower()
+    assert "vairāki darījumi" in response.content.decode()
     assert client.post(url(), confirmation(response)).status_code in (200, 302, 303)
     assert list(ledger()[0].objects.values_list("reference", flat=True)) == ["fixture:normal"]
     assert not ledger()[1].objects.exists()
     values = totals(access(client, "native-register"))
     assert (values["receipts"], values["unallocated"]) == (20, 20)
     assert (values["quarantine"], values["quarantine_count"]) == (15, 1)
-    assert b"ambiguous" in client.get(url()).content.lower()
+    assert "vairāki darījumi" in client.get(url()).content.decode()

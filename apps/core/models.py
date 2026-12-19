@@ -143,6 +143,12 @@ class AuditEvent(models.Model):
             "native_financial_register_exported",
             "Native financial register exported (TEST only)",
         )
+        NATIVE_QUARANTINE_DECISION = "native_quarantine_decision", "Statement quarantine review"
+        NATIVE_RECEIPT_CLASSIFIED = "native_receipt_classified", "TEST receipt classification"
+        NATIVE_PAYER_MEMORY = "native_payer_memory", "TEST payer association"
+        NATIVE_RECEIPT_REVIEW = "native_receipt_review", "TEST receipt review"
+        NATIVE_STATEMENT_DOWNLOAD = "native_statement_download", "Statement original download"
+        NATIVE_STATEMENT_DETAILS = "native_statement_details", "Statement payment details viewed"
         NATIVE_STATEMENT_IMPORTED = (
             "native_statement_imported",
             "Native bank statement imported (TEST only)",

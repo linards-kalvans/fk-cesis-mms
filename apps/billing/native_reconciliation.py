@@ -26,11 +26,11 @@ import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from typing import Any, cast
+from typing import Any, Callable, cast
 
 from django.conf import settings
 from django.core import signing
-from django.db import IntegrityError, models, transaction
+from django.db import IntegrityError, connection, models, transaction
 from django.db.models import Q
 
 from apps.billing import native_corrections, native_issuance
@@ -42,6 +42,7 @@ from apps.billing.models import (
     NativePaymentAllocation,
     NativePaymentAllocationReversal,
     NativePaymentReceipt,
+    NativeStatementImport,
 )
 from apps.core.audit import record_audit_event
 from apps.core.models import AuditEvent
@@ -461,6 +462,7 @@ def _receipt_state(receipt: NativePaymentReceipt) -> dict[str, Any]:
         "amount": _money_text(receipt.amount),
         "currency": receipt.currency,
         "value_date": receipt.value_date.isoformat(),
+        "classification": receipt.classifications.values_list("pk", flat=True).first(),
         "remaining": _money_text(receipt_remaining(receipt)),
         "active_allocations": [
             [pk, document_id, _money_text(amount)]
@@ -507,6 +509,7 @@ def _document_state(
     return {
         "id": document.pk,
         "billing_record_id": document.billing_record_id,
+        "member_id": record.member_id,
         "series": document.series,
         "number": document.number,
         "covered_month": document.covered_month,
@@ -704,6 +707,31 @@ def _scope_documents(
 # ---------------------------------------------------------------------------
 
 
+def lock_statement_source(source: str) -> None:
+    """Serialise statement confirmations and manual writes within a source."""
+    if connection.vendor == "postgresql":
+        digest = hashlib.sha256(f"statement-receipt-source\0{source}".encode()).digest()
+        lock_key = int.from_bytes(digest[:8], byteorder="big", signed=True)
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(%s)", [lock_key])
+
+
+def manual_receipt_sources() -> dict[str, str]:
+    sources = configured_sources()
+    bound_sources = set(
+        NativeStatementImport.objects.filter(source__in=sources)
+        .exclude(fidavista_binding="")
+        .values_list("source", flat=True)
+        .distinct()
+    )
+    return {
+        source: label
+        for source, label in sources.items()
+        if source not in settings.NATIVE_INVOICE_TEST_FIDAVISTA_KEYS
+        and source not in bound_sources
+    }
+
+
 def record_receipt(
     *,
     actor: Any,
@@ -719,6 +747,8 @@ def record_receipt(
     sources = configured_sources()
     source_text = source.strip() if isinstance(source, str) else ""
     if not source_text or source_text != source or source_text not in sources:
+        raise ReconciliationRejected("source_invalid", 422)
+    if source_text in settings.NATIVE_INVOICE_TEST_FIDAVISTA_KEYS:
         raise ReconciliationRejected("source_invalid", 422)
     reference_text = _valid_reference(reference)
     amount_value = _parse_money(amount)
@@ -742,6 +772,11 @@ def record_receipt(
 
     try:
         with transaction.atomic():
+            lock_statement_source(source_text)
+            if NativeStatementImport.objects.filter(source=source_text).exclude(
+                fidavista_binding=""
+            ).exists():
+                raise ReconciliationRejected("source_invalid", 422)
             existing = (
                 NativePaymentReceipt.objects.select_for_update(of=("self",))
                 .filter(source=source_text, reference=reference_text)
@@ -798,6 +833,8 @@ def preview_allocation(
     _require_boundary()
     _require_permission(actor, ALLOCATE_PERMISSION, "reconciliation_forbidden")
     receipt = _receipt_in_current_scope(receipt_id)
+    if receipt.classifications.values_list("kind", flat=True).first() == "other":
+        raise ReconciliationRejected("stale_preview", 409)
     raw_document_ids = [
         _parse_pk(raw, code="selection_invalid") for raw in list(documents or [])
     ]
@@ -976,6 +1013,7 @@ def confirm_allocation(
     amounts: Any,
     operation_id: Any,
     request: Any = None,
+    verify_locked: Callable[[NativePaymentReceipt, dict[str, Any]], None] | None = None,
 ) -> tuple[NativePaymentAllocation, ...]:
     _require_boundary()
     _require_permission(actor, ALLOCATE_PERMISSION, "reconciliation_forbidden")
@@ -1033,6 +1071,8 @@ def confirm_allocation(
         doc_map = _lock_affected_documents(all_doc_ids, records)
         _lock_materialized_invoices(record_ids)
         receipt = _lock_receipt(posted_receipt)
+        if receipt.classifications.values_list("kind", flat=True).first() == "other":
+            raise ReconciliationRejected("stale_preview", 409)
         allocations, reversals = _lock_dependent_rows(
             receipt_id=receipt.pk, doc_ids=all_doc_ids
         )
@@ -1063,6 +1103,8 @@ def confirm_allocation(
         )
         if _fingerprint(state) != state_hash:
             raise ReconciliationRejected("stale_preview", 409)
+        if verify_locked is not None:
+            verify_locked(receipt, state)
         remaining = receipt_remaining(receipt)
         total = Decimal("0.00")
         for document_id, amount in posted_selection:

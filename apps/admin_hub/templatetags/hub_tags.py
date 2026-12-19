@@ -52,3 +52,10 @@ def d7_statement_import_visible(context):
         native_statement_import.statement_boundary_open()
         and native_statement_import.user_can_open(getattr(request, "user", None))
     )
+
+
+@register.simple_tag(takes_context=True)
+def open_quarantine_count(context):
+    from apps.billing.quarantine_review import queue
+
+    return queue(context["request"].user).count()

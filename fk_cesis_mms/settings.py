@@ -5,6 +5,7 @@ Task 1: minimal scaffold. Full settings will be fleshed out in later tasks.
 """
 
 import os
+from decimal import Decimal
 from urllib.parse import urlparse
 
 import dj_database_url
@@ -293,7 +294,7 @@ NATIVE_INVOICE_TEST_REGISTER_ENABLED = (
 )
 NATIVE_INVOICE_TEST_REGISTER_QUARANTINE: list[dict[str, str]] = []
 
-# W2 D7 — local TEST Swedbank Latvia camt.053.001.02 statement import.
+# W2 D7 — local TEST Swedbank Latvia statement import.
 # Explicit TEST gate (default off) and configured synthetic source/account
 # pairs. No live account data or production activation.
 NATIVE_INVOICE_TEST_STATEMENT_IMPORT_ENABLED = (
@@ -301,6 +302,9 @@ NATIVE_INVOICE_TEST_STATEMENT_IMPORT_ENABLED = (
     in {"1", "true", "yes", "on"}
 )
 NATIVE_INVOICE_TEST_STATEMENT_ACCOUNTS: dict[str, str] = {}
+# A configured source is pinned to FiDAViSta. Supply a stable, private
+# 32-byte key as lowercase hex via the TEST settings override.
+NATIVE_INVOICE_TEST_FIDAVISTA_KEYS: dict[str, str] = {}
 
 # Localization / time zone. Datetimes are stored in UTC (USE_TZ); TIME_ZONE is
 # the project's local zone used for `timezone.localtime()` and admin rendering.
@@ -414,3 +418,9 @@ Q_CLUSTER = {
     "orm": "default",
     "sync": os.environ.get("Q_CLUSTER_SYNC", "").lower() in {"1", "true", "yes"},
 }
+
+# TEST reconciliation advice. Empty key disables payer recognition.
+W2_PAYER_KEY = os.environ.get("W2_PAYER_KEY", "")
+W2_EXCESS_MIN = Decimal(os.environ.get("W2_EXCESS_MIN", "10"))
+W2_EXCESS_RATIO = Decimal(os.environ.get("W2_EXCESS_RATIO", "0.25"))
+W2_REVIEW_DAYS = int(os.environ.get("W2_REVIEW_DAYS", "14"))

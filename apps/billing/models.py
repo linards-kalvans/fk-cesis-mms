@@ -799,13 +799,19 @@ class NativePaymentAllocationReversal(TimeStampedModel):
 class NativeStatementImport(TimeStampedModel):
     """Durable, transaction-wide idempotency evidence for one TEST import (W2 D7).
 
-    Only the operation identity, the synthetic source key and result counts
-    are stored. The raw bank statement, bank account identifiers and personal
-    data are never persisted here.
+    Stores the operation identity, source key, optional keyed FiDAViSta
+    source fingerprint, actor and counts. Raw bank statements, account
+    identifiers and transaction data are never persisted here.
     """
 
     operation_id = models.CharField(max_length=64, unique=True)
+    original_digest = models.CharField(
+        max_length=64, blank=True, default="", editable=False
+    )
     source = models.CharField(max_length=255)
+    fidavista_binding = models.CharField(
+        max_length=64, blank=True, default="", editable=False
+    )
     actor = models.ForeignKey(
         "auth.User",
         on_delete=models.SET_NULL,
@@ -833,6 +839,10 @@ class NativeStatementQuarantine(TimeStampedModel):
     are never stored.
     """
 
+    value_date = models.DateField(null=True, editable=False)
+    statements = models.ManyToManyField(
+        NativeStatementImport, related_name="exceptions"
+    )
     source = models.CharField(max_length=255)
     reference = models.CharField(max_length=255, blank=True, default="")
     identifier = models.CharField(max_length=255, unique=True)
@@ -869,3 +879,150 @@ class NativeStatementQuarantine(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"statement quarantine {self.pk}"
+
+
+class NativeStatementOriginal(models.Model):
+    """Private encrypted XML. Delete independently of permanent ledger evidence."""
+
+    statement = models.OneToOneField(NativeStatementImport, on_delete=models.PROTECT)
+    ciphertext = models.BinaryField()
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        default_permissions = ()
+        permissions = [
+            (
+                "retain_native_statement",
+                "Bank importer (TEST) – retain and read originals",
+            )
+        ]
+
+
+class NativeQuarantineDecision(models.Model):
+    """Append-only staff review. Deferral keeps the exception open."""
+
+    class Action(models.TextChoices):
+        RECORD = "record", "Reģistrēt ieņēmumu"
+        LINK = "link", "Saistīt ar esošu ieņēmumu"
+        IGNORE = "ignore", "Ignorēt"
+        DEFER = "defer", "Atlikt"
+
+    quarantine = models.ForeignKey(
+        NativeStatementQuarantine, on_delete=models.PROTECT, related_name="decisions"
+    )
+    action = models.CharField(max_length=8, choices=Action.choices)
+    reason = models.CharField(max_length=300)
+    actor = models.ForeignKey("auth.User", on_delete=models.PROTECT)
+    receipt = models.ForeignKey(
+        NativePaymentReceipt, null=True, on_delete=models.PROTECT
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        default_permissions = ()
+        ordering = ["-pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["quarantine"],
+                condition=~models.Q(action="defer"),
+                name="one_final_quarantine_decision",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(action__in=["link", "record"], receipt__isnull=False)
+                    | models.Q(action__in=["defer", "ignore"], receipt__isnull=True)
+                ),
+                name="quarantine_decision_receipt_consistent",
+            ),
+        ]
+
+
+class NativeReceiptClassification(models.Model):
+    """Append-only TEST routing history. No raw bank descriptions or names."""
+
+    receipt = models.ForeignKey(
+        NativePaymentReceipt, on_delete=models.PROTECT, related_name="classifications"
+    )
+    actor = models.ForeignKey("auth.User", on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
+    action = models.CharField(max_length=12)
+    kind = models.CharField(max_length=12)
+    reason = models.CharField(max_length=255)
+    document = models.ForeignKey(
+        NativeInvoiceDocument, null=True, on_delete=models.PROTECT
+    )
+    members = models.JSONField(default=list)
+
+    class Meta:
+        ordering = ("-pk",)
+        constraints = [
+            models.UniqueConstraint(
+                fields=["receipt"],
+                condition=Q(action="import"),
+                name="unique_receipt_initial_match",
+            ),
+            models.CheckConstraint(
+                condition=Q(kind__in=["invoice", "unknown", "other"]),
+                name="valid_receipt_class",
+            ),
+        ]
+
+
+class NativeStatementEntry(models.Model):
+    """Pointer into the expiring encrypted original. No copied payment text."""
+
+    original = models.ForeignKey(NativeStatementOriginal, on_delete=models.CASCADE)
+    row_index = models.PositiveIntegerField()
+    receipt = models.OneToOneField(
+        NativePaymentReceipt, null=True, on_delete=models.PROTECT
+    )
+    quarantine = models.ForeignKey(
+        NativeStatementQuarantine, null=True, on_delete=models.PROTECT
+    )
+
+    class Meta:
+        default_permissions = ()
+        constraints = [
+            models.UniqueConstraint(
+                fields=["original", "row_index"], name="unique_original_entry"
+            ),
+            models.CheckConstraint(
+                condition=Q(receipt__isnull=False, quarantine__isnull=True)
+                | Q(receipt__isnull=True, quarantine__isnull=False),
+                name="statement_entry_one_target",
+            ),
+        ]
+
+
+class NativePayerLink(models.Model):
+    """Explicit staff association supported by a particular receipt."""
+
+    source = models.CharField(max_length=255)
+    digest = models.CharField(max_length=64)
+    receipt = models.ForeignKey(NativePaymentReceipt, on_delete=models.PROTECT)
+    member = models.ForeignKey("members.Member", on_delete=models.PROTECT)
+    actor = models.ForeignKey("auth.User", null=True, on_delete=models.SET_NULL)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        default_permissions = ()
+        constraints = [
+            models.UniqueConstraint(
+                fields=("receipt", "member"), name="payer_link_receipt_member_unique"
+            )
+        ]
+
+
+class NativeReceiptReview(models.Model):
+    """An explanation applies only to the material facts that staff reviewed."""
+
+    receipt = models.ForeignKey(NativePaymentReceipt, on_delete=models.PROTECT)
+    actor = models.ForeignKey("auth.User", on_delete=models.PROTECT)
+    fingerprint = models.CharField(max_length=64)
+    action = models.CharField(max_length=12)
+    reason = models.CharField(max_length=16)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        default_permissions = ()

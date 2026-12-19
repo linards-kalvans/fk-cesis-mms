@@ -45,8 +45,10 @@ Process the family in this order — each step lives on the hub:
    email to the parent) and paper with `send_email=False` (the club's own Latvian
    notification already informed the guardian). The agreement moves to `sent`.
 3. **Līgumi → Saglabāt norēķinu plānu** (generated/sent agreement). If the agreement
-   has no billing plan, choose **Norēķinu plāns** and optionally **Pirmais rēķina mēnesis**
-   directly in the hub. The **Atzīmēt parakstītu** button appears only after this setup.
+   has no billing plan, choose **Norēķinu plāns** and **Pirmais rēķina mēnesis** — both
+   are required before signing. Any month inside the plan's season year is accepted,
+   including one that has already started; the cutoff-derived month is only the
+   preselection default. The **Atzīmēt parakstītu** button appears only after this setup.
 4. **Līgumi → Atzīmēt parakstītu** (sent agreement). When the parent signs, the hub
    transitions the agreement to `signed`. This is the trigger that creates the draft
    `BillingRecord` for the current season.
@@ -57,6 +59,23 @@ Process the family in this order — each step lives on the hub:
    invoices become visible inside the `<details>` block.
 7. **Norēķini → Pārbaudīt maksājumus** (synced billing). The hub enqueues the payment
    read-back so Invoice Ninja payment events flow back into Django.
+
+### An invoice push that never finishes
+
+A push commits `external_status="pending"` before the worker does its external
+work, and re-enqueuing a pending record is deliberately a no-op (the Hub now
+shows *Rēķini tiek sinhronizēti…* instead of a dead push button). There is no
+automatic retry for a claim abandoned by a crashed worker, and none should be
+assumed:
+
+1. Check the member's invoices in Invoice Ninja first. If they exist, the push
+   did complete — the local claim is only stale; do not push again.
+2. If no invoices exist and the claim is genuinely stuck, an operator can clear
+   it in `uv run python manage.py shell` with
+   `BillingRecord.objects.filter(pk=<id>).update(external_status="")`, then use
+   the normal **Izrakstīt rēķinus** action. Clearing the claim is an operator
+   decision; the reference integration keeps Invoice Ninja as the source of
+   truth, so verify before repeating an external call.
 
 If DocuSeal fails on step 2, the lane shows the Latvian error tooltip plus two buttons:
 *Mēģināt vēlreiz* (re-enqueues create) and *Pārbaudīt DocuSeal statusu* (enqueues sync).
@@ -96,6 +115,33 @@ These are **separate actions in separate lanes**. The hub UI mirrors that:
 
 Voiding does **not** discontinue. Discontinuing does **not** void separately — it ends
 the agreement via its own transition.
+
+## Maksas plāns un pirmais rēķina mēnesis
+
+Step 5 (Līgums) is where the plan and the first billing month are set, because step 5
+cannot complete without them. Before signing they are an *intent* on the agreement
+(`set_billing_setup`); signing materialises them into the season's `BillingRecord`.
+
+Once the agreement is signed the plan belongs to that record, so the Hub's step-5 card
+links to the record's own **Pārpiešķirt norēķinu ierakstu** form
+(`/admin/billing/billingrecord/<id>/reassign/`) and returns to step 5 afterwards. That
+form is also where a first billing month that has already started is corrected — a past
+month inside the plan's season year is a legitimate choice, not a backdate. Step 6 is
+invoices-only and offers no plan control.
+
+The link is withheld, with the reason shown instead, when the change is genuinely
+impossible: the record is confirmed, invoices are already pushed to Invoice Ninja or
+emailed to the parent, a push is in flight, the agreement has ended its lifecycle
+(voided, superseded, discontinued), or the signed agreement has no record at all (that
+case points at the review page's *Atjaunot ierakstu* remedy). Staff without
+`change_billingrecord` see a permissions note rather than a control that would 403, and
+so do staff without the RegistrationApplication change permission when the remedy on
+offer is the review page's recreate action — the link is only rendered when the target
+surface would accept the account.
+
+The reassignment form's **Atcelt** returns to wherever staff came from — the same
+validated `next` the POST honours, so the Hub link lands back on step 5 and an
+off-site `next` falls back to the record's change page.
 
 ## Norēķini un rēķini block
 

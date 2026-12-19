@@ -70,8 +70,8 @@ BROWSER_JOURNEY = r"""
     });
     check(query("[data-d5-receipt]").textContent.includes(CONFIG.reference), "receipt result");
     amount("[data-d5-remainder]", "120.00");
-    stage = "allocation preview";
-    await submit("preview_allocate", form => {
+    stage = "allocation";
+    await submit("allocate", form => {
       const documents = [...form.querySelectorAll('[name="document"]')];
       const amounts = [...form.querySelectorAll('[name="amount"]')];
       check(documents.length === amounts.length, "unpaired allocation inputs");
@@ -86,15 +86,14 @@ BROWSER_JOURNEY = r"""
     amount("[data-d5-remainder]", "20.00");
     for (const id of CONFIG.documents) {
       const row = '[data-d5-invoice="' + id + '"]';
-      amount(row + " [data-d5-allocated]", "50.00");
+      const history = query('[data-d5-history="allocation"][data-d5-document="' + id + '"]');
+      money(history, "50.00", "saved allocation");
       amount(row + " [data-d5-outstanding]", "50.00");
     }
     const signed = kind => submit(kind, form => {
       check(form.elements.preview_token.value && form.elements.operation_id.value, "signed " + kind);
     });
-    stage = "allocation confirmation";
-    await signed("confirm_allocate");
-    amount("[data-d5-remainder]", "20.00");
+    check(!page().querySelector('[data-d5-form="confirm_allocate"]'), "unexpected confirmation step");
     const allocation = query('[data-d5-history="allocation"][data-d5-document="' + CONFIG.documents[0] + '"]');
     const allocationID = allocation.getAttribute("data-d5-allocation");
     check(allocationID, "allocation identity in history");

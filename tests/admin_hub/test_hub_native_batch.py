@@ -55,6 +55,8 @@ class _Page(HTMLParser):
     def handle_starttag(self, tag, attrs):
         attributes = dict(attrs)
         name = attributes.get("name")
+        if tag == "option" and "selected" in attributes:
+            self.inputs["month"] = attributes.get("value", "")
         if tag != "input" or not name:
             return
         self.inputs[name] = attributes.get("value", "")
@@ -191,14 +193,58 @@ def test_selection_page_lists_records_and_month_control(staff_client, records):
     assert response.status_code == 200
     parsed = page(response)
     assert parsed.inputs.get("month") == MONTH
-    # A GET form must never carry the CSRF token: it would leak into the URL.
-    assert "csrfmiddlewaretoken" not in parsed.inputs
+    assert b'<select id="batch-month"' in response.content
+    assert b'id="batch-all"' in response.content
+    assert b'<option value="2027-02"' in response.content
+    assert b'<option value="2027-03"' not in response.content
+    assert b'<form method="post"' in response.content
+    assert parsed.inputs["csrfmiddlewaretoken"]
     assert parsed.checkboxes[str(records[0].pk)] is False
     assert parsed.checkboxes[str(records[1].pk)] is False
     assert parsed.checkboxes[str(records[3].pk)] is True
     html = response.content.decode()
     for name in ("Rūdis Paraugs", "Synthetic Child 2", "Synthetic Child 4"):
         assert name in html
+
+
+def test_selection_post_requires_csrf_and_exact_ids(staff_client, records):
+    with frozen():
+        selection = page(staff_client.get(preview_url()))
+        data = {"month": MONTH, "selection": f"{records[0].pk},{records[1].pk}"}
+        assert staff_client.post(preview_url(), data).status_code == 403
+        data["csrfmiddlewaretoken"] = selection.inputs["csrfmiddlewaretoken"]
+        data["selection_limit"] = selection.inputs["selection_limit"]
+        response = staff_client.post(preview_url(), data)
+        assert response.status_code == 200
+        assert response.context["preview"].selected_count == 2
+        for invalid in (
+            dict(records=records[2].pk), dict(selection="3,,4"),
+            dict(selection_limit="invalid"), dict(selection="1,2,3,4,5"),
+        ):
+            assert staff_client.post(preview_url(), {**data, **invalid}).status_code == 400
+        assert not documents().exists()
+
+
+def test_all_selected_before_deleted_row(staff_client, records):
+    with frozen():
+        records[3].delete()
+        selection = page(staff_client.get(preview_url()))
+        ids = ",".join(str(record.pk) for record in records[:3])
+        records[2].delete()
+        response = staff_client.post(
+            preview_url(),
+            {
+                "month": MONTH,
+                "selection": ids,
+                "selection_limit": selection.inputs["selection_limit"],
+                "csrfmiddlewaretoken": selection.inputs["csrfmiddlewaretoken"],
+            },
+        )
+        assert response.status_code == 200
+        batch = response.context["preview"]
+        assert batch.issuable_count == 2
+        assert batch.rows[-1].reason == "record_missing"
+        assert not documents().exists()
 
 
 def test_preview_shows_facts_and_writes_nothing(staff_client, records):
@@ -587,6 +633,11 @@ def test_result_download_link_serves_the_issued_pdf(staff_client, records):
             reverse("billing:native-download", args=[document.pk])
         )
         assert download_url in result.content.decode()
+        assert "Lejupielādēt PDF" in result.content.decode()
+        repeat, _ = preview(staff_client, [records[0]])
+        assert download_url in repeat.content.decode()
+        assert "Lejupielādēt PDF" in repeat.content.decode()
+        assert documents().count() == 1
         download = staff_client.get(download_url)
         replay = confirm(staff_client, data)
         assert download_url in replay.content.decode()

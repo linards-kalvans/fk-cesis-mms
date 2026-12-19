@@ -24,6 +24,7 @@ from apps.billing.models import (
     NativePaymentAllocation,
     NativePaymentReceipt,
     NativeStatementImport,
+    NativeStatementOriginal,
     NativeStatementQuarantine,
 )
 from apps.core.models import AuditEvent
@@ -175,12 +176,12 @@ def test_preview_is_read_only_and_confirm_is_idempotent(configured, staff, clien
             AuditEvent.objects.count(),
         ) == before
         assert preview.receipts[0].reference == "fixture:U1"
-        result = importer.confirm_statement(actor=staff, token=preview.token)
+        result = importer.confirm_statement(data=statement(entry()), actor=staff, token=preview.token)
         assert result.receipts_created == 1
         assert NativePaymentReceipt.objects.count() == 1
         assert not NativePaymentAllocation.objects.exists()
         assert AuditEvent.objects.filter(action="native_statement_imported").count() == 1
-        replay = importer.confirm_statement(actor=staff, token=preview.token)
+        replay = importer.confirm_statement(data=statement(entry()), actor=staff, token=preview.token)
         assert replay.replayed
         assert NativePaymentReceipt.objects.count() == 1
         assert AuditEvent.objects.filter(action="native_statement_imported").count() == 1
@@ -207,7 +208,7 @@ def test_view_preview_confirm_form_and_confirm(configured, staff, client):
     csrf = re.search(r'name="csrfmiddlewaretoken" value="([^"]+)"', text).group(1)
     confirm = client.post(
         url,
-        {"intent": "confirm", "preview_token": token, "csrfmiddlewaretoken": csrf},
+        {"intent": "confirm", "preview_token": token, "csrfmiddlewaretoken": csrf, "statement": SimpleUploadedFile("test.xml", statement(entry()))},
     )
     assert confirm.status_code in (200, 302, 303)
     assert NativePaymentReceipt.objects.filter(source=SOURCE, reference="fixture:U1").count() == 1
@@ -258,7 +259,7 @@ def test_quarantine_identity_amount_conflict_and_d6_register(configured, staff):
         )
         reasons = " ".join(item.reason.lower() for item in preview.quarantines)
         assert "identity" in reasons and "amount" in reasons and "conflict" in reasons
-        importer.confirm_statement(actor=staff, token=preview.token)
+        importer.confirm_statement(data=statement(absent, unequal, malformed, repeated_a, repeated_b), actor=staff, token=preview.token)
         assert not NativePaymentReceipt.objects.exists()
         assert NativeStatementQuarantine.objects.count() == 5
 
@@ -300,7 +301,7 @@ def test_known_conflict_missing_id_and_debit_ignored(configured, staff):
         )
         assert len(preview.receipts) == 1
         assert len(preview.quarantines) == 2
-        importer.confirm_statement(actor=staff, token=preview.token)
+        importer.confirm_statement(data=statement(entry('fixture:B1', '20.00'), entry('fixture:A1', '10.00'), entry('', '5.00'), entry('fixture:debit', '7.00', indicator='DBIT')), actor=staff, token=preview.token)
         assert NativePaymentReceipt.objects.filter(source=SOURCE).count() == 2
         assert NativePaymentReceipt.objects.get(reference="fixture:A1").amount == Decimal("9.00")
         assert NativeStatementQuarantine.objects.count() == 2
@@ -333,7 +334,7 @@ def test_reversal_and_multiple_details_quarantined(configured, staff):
         reasons = [item.reason.lower() for item in preview.quarantines]
         assert any("reversal" in reason for reason in reasons)
         assert any("ambiguous" in reason for reason in reasons)
-        importer.confirm_statement(actor=staff, token=preview.token)
+        importer.confirm_statement(data=statement(entry('fixture:normal'), reversal, row), actor=staff, token=preview.token)
         assert list(
             NativePaymentReceipt.objects.values_list("reference", flat=True)
         ) == ["fixture:normal"]
@@ -384,6 +385,7 @@ def test_exact_suggestion_only_eligible_and_unique(configured, staff):
             raw=statement(entry("fixture:new", reference=document.number_display)),
         )
         assert paid_preview.receipts[0].suggested_document is None
+        assert paid_preview.receipts[0].overpayment
         assert not NativePaymentAllocation.objects.filter(
             receipt__reference__startswith="fixture:matched"
         ).exists()
@@ -403,7 +405,7 @@ def test_manual_overlap_stale_preview_and_conflict(configured, staff):
             value_date="2026-05-08",
         )
         with pytest.raises(importer.StatementRejected) as excinfo:
-            importer.confirm_statement(actor=staff, token=preview.token)
+            importer.confirm_statement(data=statement(entry('fixture:B1')), actor=staff, token=preview.token)
         assert excinfo.value.status == 409
         assert NativePaymentReceipt.objects.filter(source=SOURCE).count() == 1
 
@@ -412,7 +414,7 @@ def test_manual_overlap_stale_preview_and_conflict(configured, staff):
         )
         assert len(fresh.quarantines) == 1
         assert "conflict" in fresh.quarantines[0].reason.lower()
-        importer.confirm_statement(actor=staff, token=fresh.token)
+        importer.confirm_statement(data=statement(entry('fixture:B1')), actor=staff, token=fresh.token)
         original.refresh_from_db()
         assert original.amount == Decimal("9.00")
         assert NativePaymentReceipt.objects.filter(source=SOURCE).count() == 1
@@ -421,7 +423,7 @@ def test_manual_overlap_stale_preview_and_conflict(configured, staff):
             actor=staff, source=SOURCE, raw=statement(entry("fixture:B1", "9.00"))
         )
         assert matching.receipts[0].action == "existing"
-        result = importer.confirm_statement(actor=staff, token=matching.token)
+        result = importer.confirm_statement(data=statement(entry('fixture:B1', '9.00')), actor=staff, token=matching.token)
         assert result.existing_receipts == 1
         assert NativePaymentReceipt.objects.filter(source=SOURCE).count() == 1
 
@@ -433,11 +435,11 @@ def test_expired_tampered_and_size_limits(configured, staff):
             actor=staff, source=SOURCE, raw=statement(entry())
         )
         with pytest.raises(importer.StatementRejected) as excinfo:
-            importer.confirm_statement(actor=staff, token=preview.token + "x")
+            importer.confirm_statement(data=statement(entry()), actor=staff, token=preview.token + "x")
         assert excinfo.value.status == 400
     with frozen("2026-05-11T12:00:00"):
         with pytest.raises(importer.StatementRejected) as excinfo:
-            importer.confirm_statement(actor=staff, token=preview.token)
+            importer.confirm_statement(data=statement(entry()), actor=staff, token=preview.token)
         assert excinfo.value.status == 409
     with pytest.raises(importer.StatementRejected) as excinfo:
         importer.preview_statement(
@@ -459,19 +461,20 @@ def test_confirm_audit_failure_rolls_back_and_retry_succeeds(
         with monkeypatch.context() as patch_ctx:
             patch_ctx.setattr(importer, "append_statement_import_audit", fail_audit)
             with pytest.raises(RuntimeError):
-                importer.confirm_statement(actor=staff, token=preview.token)
+                importer.confirm_statement(data=statement(entry('fixture:rollback'), entry('', '5.00')), actor=staff, token=preview.token)
         assert not NativePaymentReceipt.objects.exists()
         assert not NativeStatementQuarantine.objects.exists()
         assert not NativeStatementImport.objects.exists()
+        assert not NativeStatementOriginal.objects.exists()
         assert not AuditEvent.objects.filter(action="native_statement_imported").exists()
-        result = importer.confirm_statement(actor=staff, token=preview.token)
+        result = importer.confirm_statement(data=statement(entry('fixture:rollback'), entry('', '5.00')), actor=staff, token=preview.token)
         assert result.receipts_created == 1 and result.quarantined == 1
 
 
 def test_permissions_gate_and_bank_details(configured, settings, staff, client):
     url = reverse("admin_hub:native-statement-import")
     _, viewer = grant("d7-unit-viewer", "view_native_statement_import")
-    _, importer_client = grant("d7-unit-importer", "import_native_statement")
+    _, importer_client = grant("d7-unit-importer", "import_native_statement", "retain_native_statement")
     _, details = grant("d7-unit-details", "view_native_statement_bank_details")
 
     assert viewer.get(url).status_code == 200
@@ -481,6 +484,9 @@ def test_permissions_gate_and_bank_details(configured, settings, staff, client):
     details_page = details.get(url)
     assert details_page.status_code == 200
     assert ACCOUNT in details_page.content.decode()
+    assert "Karantīna".encode() not in details_page.content
+    assert "Karantīna".encode() in viewer.get(url).content
+    assert b"data-d7-form" not in viewer.get(url).content
     assert "no-store" in details_page.get("Cache-Control", "")
 
     preview_response = client.post(
@@ -529,7 +535,7 @@ def test_non_eur_quarantine_not_counted_as_eur_in_d6(configured, staff):
             actor=staff, source=SOURCE, raw=statement(row)
         )
         assert preview.quarantines[0].currency == "USD"
-        importer.confirm_statement(actor=staff, token=preview.token)
+        importer.confirm_statement(data=statement(row), actor=staff, token=preview.token)
         assert NativeStatementQuarantine.objects.get().currency == "USD"
         bounds = register.parse_bounds(
             start="2026-05-01", end="2026-05-31", as_of="2026-05-09T09:00:00Z"
@@ -575,7 +581,7 @@ def test_confidential_token_and_deterministic_quarantine_dedup(configured, staff
             for item in first.quarantines
         )
         assert all(len(item.dedup_key) == 64 for item in first.quarantines)
-        importer.confirm_statement(actor=staff, token=first.token)
+        importer.confirm_statement(data=content, actor=staff, token=first.token)
         original = list(
             NativeStatementQuarantine.objects.order_by("pk").values()
         )
@@ -586,7 +592,7 @@ def test_confidential_token_and_deterministic_quarantine_dedup(configured, staff
         assert {item.dedup_key for item in fresh.quarantines} == {
             item.dedup_key for item in first.quarantines
         }
-        importer.confirm_statement(actor=staff, token=fresh.token)
+        importer.confirm_statement(data=content, actor=staff, token=fresh.token)
         assert (
             list(NativeStatementQuarantine.objects.order_by("pk").values())
             == original
@@ -607,7 +613,7 @@ def test_unsafe_identifier_never_in_preview_token_or_quarantine(
         assert ACCOUNT not in preview.token
         assert preview.quarantines[0].reference.startswith("quarantine-")
         assert ACCOUNT not in preview.quarantines[0].reference
-        importer.confirm_statement(actor=staff, token=preview.token)
+        importer.confirm_statement(data=statement(row), actor=staff, token=preview.token)
         created = list(NativeStatementQuarantine.objects.values())
         assert len(created) == 1
         assert ACCOUNT not in repr(created)
@@ -626,7 +632,7 @@ def test_present_invalid_value_date_is_not_replaced_by_bookgdt(configured, staff
         assert len(preview.receipts) == 0
         assert len(preview.quarantines) == 1
         assert "date" in preview.quarantines[0].reason.lower()
-        importer.confirm_statement(actor=staff, token=preview.token)
+        importer.confirm_statement(data=statement(row), actor=staff, token=preview.token)
         assert not NativePaymentReceipt.objects.exists()
         created = NativeStatementQuarantine.objects.get()
         assert created.amount == Decimal("11.00")
@@ -677,7 +683,7 @@ def test_fixture_prefixed_iban_like_identity_is_quarantined_opaque(
         assert preview.quarantines[0].reference.startswith("quarantine-")
         assert account not in preview.quarantines[0].reference
         assert account not in preview.token
-        importer.confirm_statement(actor=staff, token=preview.token)
+        importer.confirm_statement(data=statement(entry(identifier, '13.00')), actor=staff, token=preview.token)
         assert not NativePaymentReceipt.objects.exists()
         created = list(NativeStatementQuarantine.objects.values())
         assert len(created) == 1 and account not in repr(created)
@@ -721,3 +727,47 @@ def test_debug_context_failure_after_parse_is_generic_and_redacted(
     assert "Traceback" not in body and "RuntimeError" not in body
     assert raw_marker not in body and error_marker not in body
     assert raw_marker not in caplog.text and error_marker not in caplog.text
+
+
+def test_camt_debtor_and_purpose_are_used_for_advice(configured, staff):
+    guardian = make_guardian(full_name="Synthetic Parent", email="matching@example.invalid")
+    member = Member.objects.create(full_name="Synthetic Junior", guardian=guardian)
+    raw_entry = entry().replace(
+        "<TxDtls/>",
+        "<TxDtls><RltdPties><Cdtr><Nm>Wrong Person</Nm></Cdtr>"
+        "<Dbtr><Nm>Synthetic Parent</Nm></Dbtr></RltdPties>"
+        "<RmtInf><Ustrd>Treniņi Synthetic Junior</Ustrd></RmtInf></TxDtls>",
+    )
+    raw = statement(raw_entry)
+    preview = importer.preview_statement(actor=staff, source=SOURCE, raw=raw)
+    assert preview.receipts[0].match["kind"] == "invoice"
+    assert preview.receipts[0].match["members"] == [member.pk]
+    assert "Synthetic Parent" not in str(preview.receipts[0].match)
+
+
+def test_matching_change_invalidates_confirmation(configured, staff):
+    guardian = make_guardian(full_name="Synthetic Parent", email="matching2@example.invalid")
+    Member.objects.create(full_name="Synthetic Junior", guardian=guardian)
+    raw_entry = entry().replace(
+        "<TxDtls/>",
+        "<TxDtls><RltdPties><Dbtr><Nm>Synthetic Parent</Nm></Dbtr></RltdPties>"
+        "<RmtInf><Ustrd>Treniņi</Ustrd></RmtInf></TxDtls>",
+    )
+    raw = statement(raw_entry)
+    preview = importer.preview_statement(actor=staff, source=SOURCE, raw=raw)
+    Member.objects.create(full_name="Synthetic Sibling", guardian=guardian)
+    with pytest.raises(importer.StatementRejected, match="stale_preview"):
+        importer.confirm_statement(actor=staff, token=preview.token, data=raw)
+    assert not NativePaymentReceipt.objects.exists()
+
+
+def test_tournament_conflicts_with_membership_reference(configured, staff):
+    make_document()
+    incoming = entry(reference="TEST-W2-0001").replace(
+        "<RmtInf>", "<RmtInf><Ustrd>Turnīra maksa</Ustrd>"
+    )
+    row = importer.preview_statement(actor=staff, source=SOURCE, raw=statement(incoming)).receipts[0]
+    assert row.referenced_document is not None
+    assert row.suggested_document is None
+    assert row.match["kind"] == "unknown"
+    assert row.match["members"] == []

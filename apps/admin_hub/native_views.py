@@ -26,6 +26,8 @@ from collections.abc import Callable
 from typing import cast
 
 from django.contrib.admin.views.decorators import staff_member_required
+from django.core import signing
+from django.db.models import Min
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
@@ -281,9 +283,49 @@ def _batch_context(*, series: str, month: str = "") -> dict:
     }
 
 
+def _batch_months(rows: list[dict]) -> list[tuple[str, str]]:
+    """Include older schedules and issued PDFs through the next Riga month."""
+    today = timezone.localdate()
+    first_year = today.year
+    for row in rows:
+        record = row["record"]
+        start = record.first_billing_month or record.plan.season
+        if start[:4].isascii() and start[:4].isdigit() and len(start) >= 4:
+            first_year = min(first_year, int(start[:4]) or first_year)
+    dates = BillingInvoice.objects.aggregate(
+        covered=Min("covered_month"), due=Min("due_date")
+    )
+    for date in dates.values():
+        if date:
+            first_year = min(first_year, date.year)
+    names = (
+        "Janvāris", "Februāris", "Marts", "Aprīlis", "Maijs", "Jūnijs",
+        "Jūlijs", "Augusts", "Septembris", "Oktobris", "Novembris", "Decembris",
+    )
+    months = {
+        f"{year:04d}-{month:02d}"
+        for year in range(first_year, today.year + 1)
+        for month in range(1, 13)
+        if (year, month) <= (today.year, today.month)
+    }
+    months.add(native_issuance._next_month_start(today).strftime("%Y-%m"))
+    months.update(NativeInvoiceDocument.objects.order_by().values_list("covered_month", flat=True).distinct())
+    return [
+        (value, f"{names[int(value[5:]) - 1]} {value[:4]}")
+        for value in sorted(months, reverse=True)
+        if native_issuance.MONTH_PATTERN.fullmatch(value)
+    ]
+
+
 def _selection_context(*, series: str, month: str = "", error: str = "") -> dict:
     context = _batch_context(series=series, month=month)
     context["selection_rows"] = _selection_rows()
+    context["month_options"] = _batch_months(context["selection_rows"])
+    # Bound packed submissions by the displayed list, even if a record
+    # disappears before preview. Eligibility is checked separately.
+    context["selection_limit"] = signing.dumps(
+        len(context["selection_rows"]), salt="hub.batch.selection-size"
+    )
     context["batch_error"] = error
     return context
 
@@ -302,7 +344,7 @@ def _selection_form(
 
 
 @staff_member_required
-@require_GET
+@require_http_methods(["GET", "POST"])
 def native_batch_preview(request) -> HttpResponse:
     """Selection form, or a read-only preview of the selected rows.
 
@@ -313,9 +355,24 @@ def native_batch_preview(request) -> HttpResponse:
     """
     _require_issue(request)
     series = native_views.required_series()
-    month_raw = (request.GET.get("month") or "").strip()
+    data = request.POST if request.method == "POST" else request.GET
+    month_raw = (data.get("month") or "").strip()
     try:
-        record_ids = native_batch.parse_record_ids(request.GET.getlist("records"))
+        values = data.getlist("records")
+        if request.method == "POST" and "selection" in data:
+            # Browser submissions pack the checked IDs into one field. Keep
+            # plain checkbox submissions working when JavaScript is disabled.
+            packed = data["selection"]
+            if values or len(data.getlist("selection")) != 1:
+                raise native_batch.InvalidSelection("record_id")
+            try:
+                limit = signing.loads(data.get("selection_limit", ""), salt="hub.batch.selection-size")
+            except signing.BadSignature as exc:
+                raise native_batch.InvalidSelection("record_id") from exc
+            if packed.count(",") >= limit:
+                raise native_batch.InvalidSelection("record_id")
+            values = packed.split(",")
+        record_ids = native_batch.parse_record_ids(values)
     except native_batch.InvalidSelection:
         return _selection_form(
             request,

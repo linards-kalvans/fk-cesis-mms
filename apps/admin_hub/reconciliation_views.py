@@ -10,13 +10,22 @@ from __future__ import annotations
 
 from decimal import Decimal
 from typing import Any
+from urllib.parse import urlencode
 
 from django.contrib.admin.views.decorators import staff_member_required
-from django.http import HttpResponse, HttpResponseRedirect
+from django.db.models import Q, Value
+from django.db.models.functions import Concat
+from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.views.decorators.http import require_http_methods
 
+from apps.admin_hub.receipt_list import SORTS, list_context
+from apps.billing import direct_allocation, payer_memory
+from apps.billing import receipt_review
+from apps.billing import statement_details
+from apps.billing import receipt_classification
+from apps.billing import native_statement_import as bank
 from apps.billing import native_corrections
 from apps.billing import native_reconciliation as reconciliation
 from apps.billing.models import (
@@ -25,6 +34,7 @@ from apps.billing.models import (
     NativePaymentAllocation,
     NativePaymentAllocationReversal,
     NativePaymentReceipt,
+    NativePayerLink,
 )
 
 
@@ -83,18 +93,14 @@ def _receipt_has_hidden_active_allocation(receipt: NativePaymentReceipt) -> bool
     with only reversed hidden allocations still renders useful visible detail.
     """
     active = (
-        NativePaymentAllocation.objects.filter(
-            receipt=receipt, reversal__isnull=True
-        )
+        NativePaymentAllocation.objects.filter(receipt=receipt, reversal__isnull=True)
         .select_related("document__billing_record")
         .order_by("pk")
     )
     for allocation in active:
         document = allocation.document
         record: BillingRecord = document.billing_record
-        if not reconciliation.document_eligible_for_receipt(
-            document, record, receipt
-        ):
+        if not reconciliation.document_eligible_for_receipt(document, record, receipt):
             return True
     return False
 
@@ -109,7 +115,12 @@ def _scope_not_found_response() -> HttpResponse:
     )
 
 
-_ALLOCATION_INTENTS = {"preview_allocate", "confirm_allocate"}
+_ALLOCATION_INTENTS = {
+    "preview_allocate",
+    "confirm_allocate",
+    "allocate",
+    "quick_allocate",
+}
 _REVERSAL_INTENTS = {"preview_reverse", "confirm_reverse"}
 
 
@@ -182,9 +193,7 @@ def _post_scope_refused(request, intent: str) -> HttpResponse | None:
         except reconciliation.ReconciliationRejected:
             return None
         allocation = (
-            NativePaymentAllocation.objects.select_related(
-                "document__billing_record"
-            )
+            NativePaymentAllocation.objects.select_related("document__billing_record")
             .filter(pk=allocation_pk)
             .first()
         )
@@ -192,9 +201,7 @@ def _post_scope_refused(request, intent: str) -> HttpResponse | None:
             return _scope_not_found_response()
         document = allocation.document
         record = document.billing_record
-        if not reconciliation.document_eligible_for_receipt(
-            document, record, receipt
-        ):
+        if not reconciliation.document_eligible_for_receipt(document, record, receipt):
             return _scope_not_found_response()
 
     if _receipt_has_hidden_active_allocation(receipt):
@@ -226,12 +233,13 @@ def _invoice_rows(
                 }
             )
         else:
+            outstanding = _outstanding_text(document)
             rows.append(
                 {
                     "document": document,
-                    "eligible": True,
+                    "eligible": bool(outstanding and Decimal(outstanding) > 0),
                     "selected": False,
-                    "outstanding_text": _outstanding_text(document),
+                    "outstanding_text": outstanding,
                     "allocated_text": "",
                 }
             )
@@ -247,7 +255,11 @@ def _receipt_context(
 ) -> dict[str, Any]:
     gate_open = _gate_open()
     sources = reconciliation.configured_sources()
-    can_record = gate_open and reconciliation.user_can_record(request.user)
+    manual_sources = (
+        reconciliation.manual_receipt_sources()
+        if gate_open and reconciliation.user_can_record(request.user)
+        else {}
+    )
     can_allocate = gate_open and reconciliation.user_can_allocate(request.user)
     can_reverse = gate_open and reconciliation.user_can_reverse(request.user)
 
@@ -257,9 +269,7 @@ def _receipt_context(
     active_allocations = []
     if receipt is not None and visible_ids:
         allocations = list(
-            NativePaymentAllocation.objects.select_related(
-                "document", "actor"
-            )
+            NativePaymentAllocation.objects.select_related("document", "actor")
             .filter(receipt=receipt, document_id__in=visible_ids)
             .order_by("pk")
         )
@@ -278,9 +288,7 @@ def _receipt_context(
         }
         for allocation in allocations:
             reversal = reversal_by_allocation.get(allocation.pk)
-            allocation_rows.append(
-                {"allocation": allocation, "reversal": reversal}
-            )
+            allocation_rows.append({"allocation": allocation, "reversal": reversal})
             if reversal is None:
                 active_allocations.append(allocation)
 
@@ -294,22 +302,91 @@ def _receipt_context(
     rows = raw_rows
     planned_hidden = []
     if preview_allocate is not None:
+        can_allocate = False
+        rows = [row for row in rows if row["selected"]]
         planned_hidden = [
             (item.document.pk, item.amount_text) for item in preview_allocate.planned
         ]
 
+    if receipt is not None:
+        statement_details.attach(request.user, [receipt])
+    insight = receipt_review.inspect_receipt(request.user, receipt) if receipt else None
+    classification = receipt_classification.describe(receipt) if receipt else None
+    if classification and insight and classification.get("kind") != "other":
+        suggested = insight.get("classification", {})
+        if (
+            suggested["kind"] == "invoice"
+            or suggested.get("conflict")
+            or insight.get("changed_from")
+        ):
+            classification = {**classification, "document": None, **suggested}
+    if classification and classification["kind"] == "other":
+        can_allocate = False
+        rows = []
+    if classification and can_allocate and preview_allocate is None:
+        suggested = set(classification.get("members", []))
+        for row in rows:
+            row["suggested"] = row["eligible"] and (
+                row["document"].pk == classification["document"]
+                if classification["document"]
+                else row["document"].billing_record.member_id in suggested
+            )
+        rows.sort(key=lambda row: not row.get("suggested", False))
+        classification["has_candidates"] = any(row["suggested"] for row in rows)
+    listing = list_context(request, sources) if receipt is None else {}
+    receipts = listing.get("receipts", [])
+    allocation_token = ""
+    if can_allocate and receipt and not preview_reverse:
+        allocation_token = direct_allocation.manual_token(
+            request.user, receipt, rows, remainder_text
+        )
+    if can_allocate:
+        for item in receipts:
+            direct_allocation.prepare_quick(request.user, item)
+    can_remember = (
+        can_allocate
+        and bank.statement_boundary_open()
+        and bank.user_can_import(request.user)
+        and (receipt is None or bool(getattr(receipt, "payer_digest", None)))
+    )
+    payer_links = (
+        NativePayerLink.objects.filter(
+            source__in=set(sources) & set(bank.configured_accounts()),
+            revoked_at__isnull=True,
+        )
+        .select_related("member", "receipt")
+        .order_by("-created_at")
+        if can_remember and receipt is None
+        else []
+    )
+    for link in payer_links:
+        link.revoke_token = payer_memory.revoke_token(request.user, link)
     return {
-        "hub_section": "invoices",
-        "receipts": list(
-            NativePaymentReceipt.objects.filter(
-                source__in=sorted(sources)
-            ).order_by("-pk")
+        **listing,
+        "allocation_token": allocation_token,
+        "insight": insight,
+        "payer_links": payer_links,
+        "can_remember": can_remember,
+        "can_review": receipt_review.allowed(request.user),
+        "classification": classification,
+        "imported": receipt is not None
+        and (
+            receipt.classifications.filter(action="import").exists()
+            or hasattr(receipt, "nativestatemententry")
         ),
+        "hub_section": "reconciliation",
+        "receipts": receipts,
         "receipt": receipt,
         "remainder_text": remainder_text,
-        "sources": sources,
+        "sources": manual_sources,
         "gate_open": gate_open,
-        "can_record": can_record,
+        "can_record": bool(manual_sources),
+        "can_classify": gate_open and reconciliation.user_can_record(request.user),
+        "has_other": any(r.classification["kind"] == "other" for r in receipts),
+        "has_editable": any(
+            r.classification["can_change"] and r.classification["kind"] != "other"
+            for r in receipts
+        ),
         "can_allocate": can_allocate,
         "can_reverse": can_reverse,
         "invoice_rows": rows,
@@ -342,9 +419,7 @@ def native_reconciliation(request) -> HttpResponse:
                 )
             except reconciliation.ReconciliationRejected as exc:
                 return _no_store(
-                    HttpResponse(
-                        exc.code, status=exc.status, content_type="text/plain"
-                    )
+                    HttpResponse(exc.code, status=exc.status, content_type="text/plain")
                 )
             receipt = NativePaymentReceipt.objects.filter(
                 pk=receipt_pk, source__in=sorted(sources)
@@ -359,6 +434,164 @@ def native_reconciliation(request) -> HttpResponse:
         )
 
     intent = (request.POST.get("intent") or "").strip().lower()
+    if intent in {"allocate", "quick_allocate"}:
+        if not _gate_open() or not reconciliation.user_can_allocate(request.user):
+            return _scope_not_found_response()
+        refused = _post_scope_refused(request, intent)
+        if refused is not None:
+            return refused
+        try:
+            if request.POST.getlist("remember") not in ([], ["1"]):
+                return _no_store(HttpResponse(status=400))
+            receipt = direct_allocation.allocate(
+                actor=request.user,
+                receipt_id=request.POST.get("receipt"),
+                documents=request.POST.getlist("document"),
+                amounts=request.POST.getlist("amount"),
+                token=request.POST.get("allocation_token"),
+                quick=intent == "quick_allocate",
+                remember="remember" in request.POST,
+                request=request,
+            )
+        except (reconciliation.ReconciliationRejected, payer_memory.Rejected):
+            return _no_store(
+                HttpResponse(
+                    "Sadalījums nav saglabāts. Atjaunojiet lapu un pārbaudiet atlikumus un maksātāju.",
+                    status=409,
+                )
+            )
+        except Exception:
+            return _no_store(HttpResponse("Sadalījumu neizdevās saglabāt.", status=503))
+        return _no_store(HttpResponseRedirect(_receipt_url(receipt)))
+    if intent == "payer_revoke":
+        try:
+            payer_memory.revoke(
+                request.user,
+                reconciliation.parse_primary_key(request.POST.get("link")),
+                token=request.POST.get("token", ""),
+            )
+        except (reconciliation.ReconciliationRejected, payer_memory.Rejected):
+            return _no_store(HttpResponse("Darbību neizdevās saglabāt.", status=409))
+        except Exception:
+            # Do not expose private evidence or ORM parameters in DEBUG.
+            return _no_store(HttpResponse("Darbību neizdevās saglabāt.", status=503))
+        return _no_store(
+            HttpResponseRedirect(reverse("admin_hub:native-reconciliation"))
+        )
+    if intent in {"review_refresh", "review_decide"}:
+        try:
+            if intent == "review_refresh":
+                receipt_review.refresh(request.user)
+            else:
+                receipt_review.decide(
+                    request.user,
+                    request.POST.get("receipt", ""),
+                    request.POST.get("token", ""),
+                    request.POST.get("action", ""),
+                    request.POST.get("reason", ""),
+                )
+        except receipt_review.Rejected:
+            return _no_store(
+                HttpResponse("Lēmumu neizdevās saglabāt. Atjaunojiet lapu.", status=409)
+            )
+        except Exception:
+            return _no_store(HttpResponse("Izvērtējums nav pieejams.", status=503))
+        return _no_store(
+            HttpResponseRedirect(
+                reverse("admin_hub:native-reconciliation") + "?tab=review"
+            )
+        )
+    if intent == "filter_receipts":
+        if not _gate_open():
+            return _scope_not_found_response()
+        context = _receipt_context(request, receipt=None)
+        return _no_store(render(request, "admin_hub/_receipt_results.html", context))
+    if intent == "classify":
+        if not _gate_open() or not reconciliation.user_can_record(request.user):
+            return _scope_not_found_response()
+        try:
+            selections = {}
+            for value in request.POST.getlist("selection"):
+                receipt_id, version = value.split(":", 1)
+                key = int(receipt_id)
+                if not 0 < key < 2**63 or key in selections:
+                    raise ValueError
+                selections[key] = int(version)
+            if not selections or len(selections) > 100:
+                raise ValueError("invalid selection")
+            receipt_classification.change(
+                request.user, selections, request.POST.get("action", "")
+            )
+        except (ValueError, receipt_classification.Rejected):
+            return _no_store(
+                HttpResponse("Lēmumu neizdevās saglabāt. Atjaunojiet lapu.", status=409)
+            )
+        tab = request.POST.get("tab", "all")
+        if tab not in ("open", "other", "invoice", "unknown", "all"):
+            tab = "all"
+        return_filters = {"tab": tab}
+        for field in ("start", "end", "page"):
+            value = request.POST.get("return_" + field, "")
+            if value and len(value) <= 10 and all(c in "0123456789-" for c in value):
+                return_filters[field] = value
+        if request.POST.get("return_sort") in SORTS:
+            return_filters["sort"] = request.POST["return_sort"]
+        return _no_store(
+            HttpResponseRedirect(
+                reverse("admin_hub:native-reconciliation")
+                + "?"
+                + urlencode(return_filters)
+            )
+        )
+    if intent == "search_invoices":
+        if not _gate_open() or not reconciliation.user_can_allocate(request.user):
+            return _scope_not_found_response()
+        try:
+            receipt_pk = reconciliation.parse_primary_key(
+                request.POST.get("receipt", ""), code="receipt_invalid"
+            )
+        except reconciliation.ReconciliationRejected:
+            return _scope_not_found_response()
+        receipt = NativePaymentReceipt.objects.filter(
+            pk=receipt_pk, source__in=sorted(reconciliation.configured_sources())
+        ).first()
+        if receipt is None or _receipt_has_hidden_active_allocation(receipt):
+            return _scope_not_found_response()
+        query = (request.POST.get("query") or "").strip()
+        if len(query) < 2 or len(query) > 100:
+            return _no_store(JsonResponse({"matches": {}}))
+        name_match = Q(billing_record__member__full_name__icontains=query) | Q(
+            guardian_full_name__icontains=query
+        )
+        series, separator, number = query.rpartition("-")
+        if separator and number.isascii() and number.isdigit() and len(number) <= 10:
+            name_match |= Q(series__iexact=series, number=int(number))
+        candidates = (
+            NativeInvoiceDocument.objects.select_related(
+                "billing_record__member", "billing_record__plan"
+            )
+            .annotate(
+                guardian_full_name=Concat(
+                    "billing_record__member__guardian__first_name",
+                    Value(" "),
+                    "billing_record__member__guardian__family_name",
+                )
+            )
+            .filter(name_match)
+            .order_by("pk")
+        )
+        matches = {}
+        for document in candidates.iterator(chunk_size=200):
+            if (
+                reconciliation.document_eligible_for_receipt(
+                    document, document.billing_record, receipt
+                )
+                and native_corrections.outstanding(document) > 0
+            ):
+                matches[document.pk] = document.billing_record.member.full_name
+                if len(matches) == 25:
+                    break
+        return _no_store(JsonResponse({"matches": matches}))
     if intent in {
         "preview_allocate",
         "confirm_allocate",

@@ -1,15 +1,14 @@
-"""Local TEST-only Swedbank Latvia camt.053 statement import (W2 D7).
+"""Local TEST-only Swedbank Latvia statement import (W2 D7).
 
-The parser is deliberately bounded and in-memory: raw statement bytes are
-never stored, never logged and never copied into audit metadata. Only the
-minimum structured synthetic evidence (the existing D5 receipts, durable
-quarantine rows with actionable reasons and redacted counts) is persisted.
+Preview stays in memory. Confirmed originals are encrypted separately
+from ledger evidence and expire after six calendar months.
 """
 
 from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -31,8 +30,12 @@ from apps.billing.models import (
     NativeInvoiceDocument,
     NativePaymentReceipt,
     NativeStatementImport,
+    NativeStatementEntry,
     NativeStatementQuarantine,
 )
+from apps.billing import statement_retention
+from apps.billing.receipt_matching import matching_session
+from apps.billing.receipt_classification import save_initial
 from apps.core.models import AuditEvent
 
 VIEW_PERMISSION = "billing.view_native_statement_import"
@@ -40,6 +43,8 @@ IMPORT_PERMISSION = "billing.import_native_statement"
 BANK_DETAILS_PERMISSION = "billing.view_native_statement_bank_details"
 
 STATEMENT_NAMESPACE = "urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"
+FIDAVISTA_NAMESPACE = "http://www.bankasoc.lv/fidavista/fidavista0101.xsd"
+SWEDBANK_LEGAL_ID = "40003074764"
 EXPECTED_BIC = "HABALV22"
 MAX_UPLOAD_BYTES = 1024 * 1024
 PREVIEW_TOKEN_KEY_SALT = "billing.native-statement-import.token-key"
@@ -53,6 +58,12 @@ _DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _UNSAFE_XML_PATTERN = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 _QUARANTINE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$")
 _DEDUP_KEY_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+_FIDAVISTA_REFERENCE = re.compile(r"fidavista:[0-9a-f]{64}")
+_FIDAVISTA_BANK_REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,24}")
+_WINDOWS_1257_DECLARATION = re.compile(
+    rb"""^(<\?xml\s+[^?]*?\bencoding\s*=\s*['"])windows-1257(?=['"])""",
+    re.IGNORECASE,
+)
 _OPAQUE_REFERENCE_PATTERN = re.compile(r"^quarantine-[0-9a-f]{16}$")
 _IBAN_LIKE_SEARCH = re.compile(r"[A-Za-z]{2}[0-9]{2}[A-Za-z0-9]{11,34}")
 _LONG_ACCOUNT_DIGITS_SEARCH = re.compile(r"[0-9]{11,34}")
@@ -65,6 +76,7 @@ REASON_AMBIGUOUS = "Ambiguous entry with multiple transaction details"
 REASON_REVERSAL = "Reversal entry is not an ordinary receipt"
 REASON_DATE = "Invalid value date"
 REASON_CURRENCY = "Unsupported currency"
+REASON_FIDAVISTA_CREDIT_TYPE = "Unsupported FiDAViSta credit type"
 
 
 class StatementRejected(Exception):
@@ -83,7 +95,19 @@ class PlannedReceipt:
     amount: Decimal
     currency: str
     value_date: date
-    suggested_document: NativeInvoiceDocument | None = None
+    referenced_document: NativeInvoiceDocument | None = None
+
+    outstanding_balance: Decimal | None = None
+    overpayment: bool = False
+    manual_overlap_count: int = 0
+    match: dict | None = None
+    row_index: int = 0
+
+    @property
+    def suggested_document(self) -> NativeInvoiceDocument | None:
+        if self.match and self.match["kind"] != "invoice":
+            return None
+        return self.referenced_document if self.outstanding_balance else None
 
     @property
     def amount_text(self) -> str:
@@ -102,6 +126,7 @@ class PlannedQuarantine:
     reason: str
     row_index: int = 0
     dedup_key: str = ""
+    value_date: date | None = None
 
     @property
     def amount_text(self) -> str:
@@ -134,6 +159,8 @@ class _Candidate:
     value_date: date
     structured_refs: tuple[str, ...]
     row_index: int = 0
+    payer: str = ""
+    purpose: str = ""
 
 
 @dataclass(frozen=True)
@@ -149,6 +176,7 @@ class _TokenReceipt:
 class _ParsedStatement:
     candidates: list[_Candidate]
     quarantines: list[PlannedQuarantine]
+    entries: list[ET.Element]
 
 
 # ---------------------------------------------------------------------------
@@ -210,7 +238,7 @@ def user_can_view(user: Any) -> bool:
 
 
 def user_can_import(user: Any) -> bool:
-    return _staff_capability(user, IMPORT_PERMISSION)
+    return _staff_capability(user, IMPORT_PERMISSION) and user.has_perm("billing.retain_native_statement")
 
 
 def user_can_view_bank_details(user: Any) -> bool:
@@ -224,7 +252,7 @@ def user_can_open(user: Any) -> bool:
 
 
 def _require_import_permission(actor: Any) -> None:
-    if not _staff_capability(actor, IMPORT_PERMISSION):
+    if not user_can_import(actor):
         raise StatementRejected("statement_import_forbidden", 403)
 
 
@@ -309,7 +337,11 @@ def _trusted_reference(value: Any) -> str:
 def _valid_display_reference(value: Any) -> bool:
     if not isinstance(value, str):
         return False
-    return bool(_valid_reference(value) or _OPAQUE_REFERENCE_PATTERN.match(value))
+    return bool(
+        _valid_reference(value)
+        or _FIDAVISTA_REFERENCE.fullmatch(value)
+        or _OPAQUE_REFERENCE_PATTERN.fullmatch(value)
+    )
 
 
 def _opaque_quarantine_reference(dedup_key: str) -> str:
@@ -326,7 +358,11 @@ def _derive_dedup_key(
     row_index: int,
     file_digest: str,
 ) -> str:
-    identity = reference if _valid_reference(reference) else ""
+    identity = (
+        reference
+        if (_valid_reference(reference) or _FIDAVISTA_REFERENCE.fullmatch(reference))
+        else ""
+    )
     material: dict[str, Any] = {
         "source": source,
         "reason": reason,
@@ -366,6 +402,15 @@ def _node_text(node: ET.Element | None) -> str:
     if node is None or node.text is None:
         return ""
     return node.text.strip()
+
+
+def _unique_path(node: ET.Element, *path: str) -> str:
+    for name in path:
+        children = _children(node, name)
+        if len(children) != 1:
+            return ""
+        node = children[0]
+    return _node_text(node) if not len(node) else ""
 
 
 def _child_text(node: ET.Element | None, *path: str) -> str:
@@ -426,8 +471,8 @@ def _entry_value_date(entry: ET.Element) -> date | None:
 # ---------------------------------------------------------------------------
 
 
-def _validate_namespace(root: ET.Element) -> None:
-    expected_prefix = "{" + STATEMENT_NAMESPACE + "}"
+def _validate_namespace(root: ET.Element, namespace: str = STATEMENT_NAMESPACE) -> None:
+    expected_prefix = "{" + namespace + "}"
     if not isinstance(root.tag, str) or not root.tag.startswith(expected_prefix):
         raise StatementRejected("namespace_invalid", 400)
     for node in root.iter():
@@ -450,9 +495,7 @@ def _validate_statement_account(stmt: ET.Element, expected_account: str) -> None
         raise StatementRejected("account_bic_invalid", 422)
 
 
-def _parse_credit_entry(
-    entry: ET.Element, row_index: int
-) -> list[tuple[str, Any]]:
+def _parse_credit_entry(entry: ET.Element, row_index: int) -> list[tuple[str, Any]]:
     """Return [] for ignored debits or parsed credit/quarantine records."""
     parts: list[tuple[str, Any]] = []
     status = _child_text(entry, "Sts")
@@ -483,8 +526,11 @@ def _parse_credit_entry(
                 "quarantine",
                 PlannedQuarantine(
                     reference=_trusted_reference(reference),
-                    amount=_money(amount_value) if amount_value is not None else Decimal("0.00"),
+                    amount=_money(amount_value)
+                    if amount_value is not None
+                    else Decimal("0.00"),
                     currency=safe_currency,
+                    value_date=value_date,
                     reason=reason,
                     row_index=row_index,
                 ),
@@ -539,6 +585,8 @@ def _parse_credit_entry(
                 value_date=value_date,
                 structured_refs=structured_refs,
                 row_index=row_index,
+                payer=_unique_path(entry, "NtryDtls", "TxDtls", "RltdPties", "Dbtr", "Nm"),
+                purpose=" ".join(_node_text(n) for n in _children(_child(_child(_child(entry, "NtryDtls"), "TxDtls"), "RmtInf"), "Ustrd")),
             ),
         )
     )
@@ -568,7 +616,110 @@ def _decode_strict_utf8(data: bytes) -> bytes:
     return text.lstrip("\ufeff").encode("utf-8")
 
 
-def _parse_document(raw: bytes, expected_account: str) -> _ParsedStatement:
+def _fidavista_key(source: str) -> bytes | None:
+    keys = settings.NATIVE_INVOICE_TEST_FIDAVISTA_KEYS
+    if source not in keys:
+        return None
+    key = keys[source]
+    if not isinstance(key, str) or not _DEDUP_KEY_PATTERN.fullmatch(key):
+        raise StatementRejected("fidavista_key_invalid", 403)
+    return bytes.fromhex(key)
+
+
+def _fidavista_binding(key: bytes | None, account: str) -> str | None:
+    if key is None:
+        return None
+    return hmac.digest(
+        key, b"fidavista-config\0" + account.encode("utf-8"), "sha256"
+    ).hex()
+
+
+def _check_fidavista_source_history(source: str, binding: str | None) -> None:
+    imports = NativeStatementImport.objects.filter(source=source)
+    if imports.exclude(fidavista_binding=binding or "").exists():
+        raise StatementRejected("fidavista_source_conflict", 409)
+    if (
+        binding is not None
+        and not imports.exists()
+        and (NativePaymentReceipt.objects.filter(source=source).exists())
+    ):
+        raise StatementRejected("fidavista_source_conflict", 409)
+
+
+def _single_text(parent: ET.Element, name: str) -> str:
+    nodes = _children(parent, name)
+    if len(nodes) > 1 or (nodes and len(nodes[0])):
+        raise StatementRejected("envelope_invalid", 400)
+    return _node_text(nodes[0]) if nodes else ""
+
+
+def _parse_fidavista(
+    root: ET.Element, expected_account: str, key: bytes
+) -> _ParsedStatement:
+    _validate_namespace(root, FIDAVISTA_NAMESPACE)
+    statements = _children(root, "Statement")
+    if root.tag != f"{{{FIDAVISTA_NAMESPACE}}}FIDAVISTA" or len(statements) != 1:
+        raise StatementRejected("envelope_invalid", 400)
+    statement = statements[0]
+    banks = _children(statement, "BankSet")
+    if len(banks) != 1 or _single_text(banks[0], "LegalId") != SWEDBANK_LEGAL_ID:
+        raise StatementRejected("account_bic_invalid", 422)
+    accounts = _children(statement, "AccountSet")
+    if len(accounts) != 1 or _single_text(accounts[0], "AccNo") != expected_account:
+        raise StatementRejected("account_mismatch", 422)
+    currencies = _children(accounts[0], "CcyStmt")
+    if len(currencies) != 1 or _single_text(currencies[0], "Ccy") != "EUR":
+        raise StatementRejected("statement_currency_invalid", 422)
+
+    entries = _children(currencies[0], "TrxSet")
+    if len(entries) != sum(1 for _ in root.iter(f"{{{FIDAVISTA_NAMESPACE}}}TrxSet")):
+        raise StatementRejected("envelope_invalid", 400)
+    candidates: list[_Candidate] = []
+    quarantines: list[PlannedQuarantine] = []
+    for row_index, entry in enumerate(entries):
+        direction = _single_text(entry, "CorD")
+        if direction == "D":
+            continue
+        if direction != "C":
+            raise StatementRejected("entry_indicator_invalid", 422)
+        bank_ref = _single_text(entry, "BankRef")
+        reference = ""
+        if _FIDAVISTA_BANK_REFERENCE.fullmatch(bank_ref):
+            identity = (
+                "fidavista-receipt\0" + expected_account + "\0" + bank_ref
+            ).encode()
+            reference = "fidavista:" + hmac.digest(key, identity, "sha256").hex()
+        amount = _parse_amount_text(_single_text(entry, "AccAmt"))
+        date_field = "ValueDate" if _children(entry, "ValueDate") else "BookDate"
+        value_date = _parse_date_text(_single_text(entry, date_field))
+        if _single_text(entry, "TypeCode") != "INP":
+            reason = REASON_FIDAVISTA_CREDIT_TYPE
+        elif not reference:
+            reason = REASON_IDENTITY
+        elif amount is None:
+            reason = REASON_AMOUNT
+        elif value_date is None:
+            reason = REASON_DATE
+        else:
+            # Only an entire, exact invoice number may identify a review target.
+            # Never persist arbitrary purpose text or match substrings.
+            purposes = _children(entry, "PmtInfo")
+            refs = (_node_text(purposes[0]),) if len(purposes) == 1 else ()
+            candidates.append(
+                _Candidate(reference, amount, "EUR", value_date, refs, row_index, _unique_path(entry,"CPartySet","AccHolder","Name"), " ".join(refs))
+            )
+            continue
+        quarantines.append(
+            PlannedQuarantine(
+                reference, amount or Decimal("0.00"), "EUR", reason, row_index, value_date=value_date
+            )
+        )
+    return _ParsedStatement(candidates, quarantines, entries)
+
+
+def _parse_document(
+    raw: bytes, expected_account: str, fidavista_key: bytes | None = None
+) -> _ParsedStatement:
     if not isinstance(raw, (bytes, bytearray)):
         raise StatementRejected("statement_invalid", 400)
     data = bytes(raw)
@@ -576,13 +727,24 @@ def _parse_document(raw: bytes, expected_account: str) -> _ParsedStatement:
         raise StatementRejected("statement_empty", 400)
     if len(data) > MAX_UPLOAD_BYTES:
         raise StatementRejected("file_too_large", 413)
-    data = _decode_strict_utf8(data)
+    if fidavista_key is not None and _WINDOWS_1257_DECLARATION.match(data):
+        if b"\x00" in data:
+            raise StatementRejected("statement_encoding_invalid", 400)
+        try:
+            data = _WINDOWS_1257_DECLARATION.sub(rb"\g<1>UTF-8", data, count=1)
+            data = data.decode("cp1257").encode("utf-8")
+        except UnicodeDecodeError:
+            raise StatementRejected("statement_encoding_invalid", 400) from None
+    else:
+        data = _decode_strict_utf8(data)
     if _UNSAFE_XML_PATTERN.search(data):
         raise StatementRejected("unsafe_xml", 400)
     try:
         root = ET.fromstring(data)
     except ET.ParseError:
         raise StatementRejected("malformed_xml", 400) from None
+    if fidavista_key is not None:
+        return _parse_fidavista(root, expected_account, fidavista_key)
     _validate_namespace(root)
     bucket = _child(root, "BkToCstmrStmt")
     if bucket is None or len(_children(root, "BkToCstmrStmt")) != 1:
@@ -593,17 +755,19 @@ def _parse_document(raw: bytes, expected_account: str) -> _ParsedStatement:
 
     candidates: list[_Candidate] = []
     quarantines: list[PlannedQuarantine] = []
+    entries = []
     row_index = 0
     for stmt in statements:
         _validate_statement_account(stmt, expected_account)
         for entry in _children(stmt, "Ntry"):
+            entries.append(entry)
             for kind, payload in _parse_credit_entry(entry, row_index):
                 if kind == "quarantine":
                     quarantines.append(cast(PlannedQuarantine, payload))
                 else:
                     candidates.append(cast(_Candidate, payload))
             row_index += 1
-    return _ParsedStatement(candidates=candidates, quarantines=quarantines)
+    return _ParsedStatement(candidates, quarantines, entries)
 
 
 # ---------------------------------------------------------------------------
@@ -611,7 +775,7 @@ def _parse_document(raw: bytes, expected_account: str) -> _ParsedStatement:
 # ---------------------------------------------------------------------------
 
 
-def _document_eligible_for_suggestion(document: NativeInvoiceDocument) -> bool:
+def _document_eligible_for_review(document: NativeInvoiceDocument) -> bool:
     try:
         series = native_issuance.configured_series()
         if not series or document.series != series:
@@ -630,12 +794,12 @@ def _document_eligible_for_suggestion(document: NativeInvoiceDocument) -> bool:
             kind=NativeInvoiceCorrection.Kind.VOID,
         ).exists():
             return False
-        return native_corrections.outstanding(document) > Decimal("0.00")
+        return True
     except Exception:
         return False
 
 
-def _suggest_document(
+def _referenced_document(
     structured_refs: tuple[str, ...],
 ) -> NativeInvoiceDocument | None:
     unique_refs = {ref for ref in structured_refs if ref}
@@ -645,17 +809,25 @@ def _suggest_document(
     series = native_issuance.configured_series()
     if not series:
         return None
+    if not re.fullmatch(re.escape(series) + r"-[0-9]{4,18}", reference):
+        return None
     matches: list[NativeInvoiceDocument] = [
         document
         for document in NativeInvoiceDocument.objects.select_related(
             "billing_record"
-        ).filter(series=series)
+        ).filter(series=series, number=int(reference.rsplit("-", 1)[1]))
         if document.number_display == reference
-        and _document_eligible_for_suggestion(document)
+        and _document_eligible_for_review(document)
     ]
     if len(matches) != 1:
         return None
     return cast(NativeInvoiceDocument, matches[0])
+
+
+def _match_candidate(candidate: _Candidate) -> dict:
+    from .receipt_intelligence import match
+
+    return match(candidate.payer, candidate.purpose, candidate.structured_refs)
 
 
 # ---------------------------------------------------------------------------
@@ -732,6 +904,21 @@ def _involved_references(
 # ---------------------------------------------------------------------------
 
 
+def _manual_overlap_count(source: str, item: Any) -> int:
+    if item.action != "create":
+        return 0
+    return int(
+        NativePaymentReceipt.objects.filter(
+            source__in=native_reconciliation.manual_receipt_sources(),
+            amount=item.amount,
+            currency=item.currency,
+            value_date=item.value_date,
+        )
+        .exclude(source=source)
+        .count()
+    )
+
+
 def preview_statement(
     *,
     actor: Any,
@@ -745,12 +932,18 @@ def preview_statement(
     if not source_text or source_text != source:
         raise StatementRejected("source_invalid", 422)
     accounts = configured_accounts()
-    if source_text not in accounts or source_text not in native_reconciliation.configured_sources():
+    if (
+        source_text not in accounts
+        or source_text not in native_reconciliation.configured_sources()
+    ):
         raise StatementRejected("source_invalid", 422)
     expected_account = accounts[source_text]
     raw_bytes = bytes(raw)
     file_digest = hashlib.sha256(raw_bytes).hexdigest()
-    parsed = _parse_document(raw_bytes, expected_account)
+    fidavista_key = _fidavista_key(source_text)
+    parsed = _parse_document(raw_bytes, expected_account, fidavista_key)
+    fidavista_binding = _fidavista_binding(fidavista_key, expected_account)
+    _check_fidavista_source_history(source_text, fidavista_binding)
 
     # Duplicate identities within one file: competing payloads quarantine all.
     grouped: dict[str, list[_Candidate]] = {}
@@ -766,9 +959,7 @@ def preview_statement(
     for ref in order:
         group = grouped[ref]
         if len(group) > 1:
-            payloads = {
-                (item.amount, item.currency, item.value_date) for item in group
-            }
+            payloads = {(item.amount, item.currency, item.value_date, item.payer, item.purpose, item.structured_refs) for item in group}
             if len(payloads) > 1:
                 for item in group:
                     quarantines.append(
@@ -777,6 +968,7 @@ def preview_statement(
                             amount=item.amount,
                             currency=item.currency,
                             reason=REASON_CONFLICT_DUPLICATE,
+                            value_date=item.value_date,
                             row_index=item.row_index,
                         )
                     )
@@ -792,6 +984,9 @@ def preview_statement(
             reference__in=[item.reference for item in resolved_candidates],
         )
     }
+    with matching_session():
+        candidate_matches = {item.reference: _match_candidate(item) for item in resolved_candidates}
+
     planned: list[PlannedReceipt] = []
     for candidate in resolved_candidates:
         existing = existing_map.get(candidate.reference)
@@ -810,12 +1005,15 @@ def preview_statement(
                         amount=candidate.amount,
                         currency=candidate.currency,
                         reason=REASON_CONFLICT_KNOWN,
+                        value_date=candidate.value_date,
                         row_index=candidate.row_index,
                     )
                 )
                 continue
         else:
             action = "create"
+        match = candidate_matches[candidate.reference]
+        document = _referenced_document(candidate.structured_refs or (candidate.purpose.strip(),))
         planned.append(
             PlannedReceipt(
                 action=action,
@@ -823,9 +1021,39 @@ def preview_statement(
                 amount=candidate.amount,
                 currency=candidate.currency,
                 value_date=candidate.value_date,
-                suggested_document=_suggest_document(candidate.structured_refs),
+                referenced_document=document,
+                match=match,
+                row_index=candidate.row_index,
             )
         )
+
+    proposed: dict[int, Decimal] = {}
+    for plan_row in planned:
+        if plan_row.action == "create" and plan_row.referenced_document:
+            pk = plan_row.referenced_document.pk
+            proposed[pk] = proposed.get(pk, Decimal("0")) + plan_row.amount
+
+    reviewed_plans = []
+    for plan_row in planned:
+        balance = (
+            native_corrections.outstanding(plan_row.referenced_document)
+            if plan_row.referenced_document
+            else None
+        )
+        reviewed_plans.append(
+            replace(
+                plan_row,
+                outstanding_balance=balance,
+                overpayment=bool(
+                    plan_row.action == "create"
+                    and balance is not None
+                    and plan_row.referenced_document is not None
+                    and proposed[plan_row.referenced_document.pk] > balance
+                ),
+                manual_overlap_count=_manual_overlap_count(source_text, plan_row),
+            )
+        )
+    planned = reviewed_plans
 
     finalized_quarantines: list[PlannedQuarantine] = []
     for quarantine_item in quarantines:
@@ -863,10 +1091,26 @@ def preview_statement(
         "scope": "statement-import",
         "actor": getattr(actor, "pk", None),
         "operation_id": operation_id,
+        "file_digest": file_digest,
         "source": source_text,
+        "fidavista_binding": fidavista_binding,
         "issued_at": now.isoformat(),
         "expires_at": expires_at.isoformat(),
         "state_hash": state_hash,
+        "review_state": [
+            {
+                "document_id": item.referenced_document.pk
+                if item.referenced_document
+                else None,
+                "balance": _money_text(item.outstanding_balance)
+                if item.outstanding_balance is not None
+                else None,
+                "manual_overlap_count": item.manual_overlap_count,
+                "overpayment": item.overpayment,
+                "match": item.match,
+            }
+            for item in planned
+        ],
         "receipts": [
             {
                 "action": item.action,
@@ -884,6 +1128,8 @@ def preview_statement(
                 "currency": item.currency,
                 "reason": item.reason,
                 "key": item.dedup_key,
+                "row_index": item.row_index,
+                "value_date": item.value_date.isoformat() if item.value_date else None,
             }
             for item in quarantines
         ],
@@ -906,9 +1152,7 @@ def preview_statement(
 def _token_fernet() -> Fernet:
     secret = str(getattr(settings, "SECRET_KEY", "") or "")
     key = base64.urlsafe_b64encode(
-        hashlib.sha256(
-            (PREVIEW_TOKEN_KEY_SALT + ":" + secret).encode("utf-8")
-        ).digest()
+        hashlib.sha256((PREVIEW_TOKEN_KEY_SALT + ":" + secret).encode("utf-8")).digest()
     )
     return Fernet(key)
 
@@ -920,7 +1164,7 @@ def _seal_token(payload: dict[str, Any]) -> str:
     return _token_fernet().encrypt(encoded).decode("ascii")
 
 
-def _load_token(token: Any) -> dict[str, Any]:
+def _load_token(token: Any, *, scope: str = "statement-import") -> dict[str, Any]:
     if not isinstance(token, str) or not token:
         raise StatementRejected("preview_token", 400)
     try:
@@ -931,7 +1175,7 @@ def _load_token(token: Any) -> dict[str, Any]:
     if (
         not isinstance(payload, dict)
         or payload.get("version") != 1
-        or payload.get("scope") != "statement-import"
+        or payload.get("scope") != scope
     ):
         raise StatementRejected("preview_token", 400)
     return payload
@@ -964,7 +1208,13 @@ def _token_receipts(payload: dict[str, Any]) -> list[_TokenReceipt]:
         if not isinstance(action, str) or action not in ("create", "existing"):
             raise StatementRejected("preview_token", 400)
         reference = entry.get("reference")
-        if not isinstance(reference, str) or not _valid_reference(reference) or reference in seen:
+        if (
+            not isinstance(reference, str)
+            or not (
+                _valid_reference(reference) or _FIDAVISTA_REFERENCE.fullmatch(reference)
+            )
+            or reference in seen
+        ):
             raise StatementRejected("preview_token", 400)
         seen.add(reference)
         amount = _parse_amount_text(entry.get("amount"))
@@ -1011,12 +1261,16 @@ def _token_quarantine(payload: dict[str, Any]) -> list[PlannedQuarantine]:
         reason = entry.get("reason")
         if not isinstance(reason, str) or not reason or len(reason) > 500:
             raise StatementRejected("preview_token", 400)
+        if not isinstance(entry.get("row_index"), int):
+            raise StatementRejected("stale_preview", 409)
         items.append(
             PlannedQuarantine(
+                row_index=entry["row_index"],
                 reference=reference,
                 amount=amount,
                 currency=currency,
                 reason=reason,
+                value_date=_parse_date_text(entry.get("value_date")),
                 dedup_key=dedup_key,
             )
         )
@@ -1067,7 +1321,9 @@ def confirm_statement(
     *,
     actor: Any,
     token: Any,
+    data: bytes,
     request: Any = None,
+    reviewed: bool = False,
 ) -> StatementConfirmResult:
     _require_boundary()
     _require_import_permission(actor)
@@ -1075,12 +1331,25 @@ def confirm_statement(
     if payload.get("actor") != getattr(actor, "pk", None):
         raise StatementRejected("preview_actor_mismatch", 409)
     _validate_expiry(payload)
+    if not data or len(data) > MAX_UPLOAD_BYTES:
+        raise StatementRejected("statement_required", 400)
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != payload.get("file_digest"):
+        raise StatementRejected("statement_mismatch", 409)
     source_text = payload.get("source")
     if not isinstance(source_text, str) or not source_text:
         raise StatementRejected("preview_token", 400)
     accounts = configured_accounts()
-    if source_text not in accounts or source_text not in native_reconciliation.configured_sources():
+    if (
+        source_text not in accounts
+        or source_text not in native_reconciliation.configured_sources()
+    ):
         raise StatementRejected("source_invalid", 422)
+    fidavista_binding = _fidavista_binding(
+        _fidavista_key(source_text), accounts[source_text]
+    )
+    if payload.get("fidavista_binding") != fidavista_binding:
+        raise StatementRejected("stale_preview", 409)
     operation_id = payload.get("operation_id")
     if not isinstance(operation_id, str) or not operation_id or len(operation_id) > 64:
         raise StatementRejected("preview_token", 400)
@@ -1093,8 +1362,11 @@ def confirm_statement(
     with transaction.atomic():
         _require_boundary()
         _require_import_permission(actor)
+        for lock_source in sorted(native_reconciliation.configured_sources()):
+            native_reconciliation.lock_statement_source(lock_source)
+        _check_fidavista_source_history(source_text, fidavista_binding)
 
-        if NativeStatementImport.objects.filter(operation_id=operation_id).exists():
+        if NativeStatementImport.objects.filter(source=source_text, original_digest=digest).exists():
             return StatementConfirmResult(
                 import_pk=None,
                 receipts_created=0,
@@ -1102,6 +1374,51 @@ def confirm_statement(
                 quarantined=0,
                 replayed=True,
             )
+
+        review_state = payload.get("review_state")
+        if (
+            not isinstance(review_state, list)
+            or len(review_state) != len(receipts)
+            or any(not isinstance(state, dict) for state in review_state)
+        ):
+            raise StatementRejected("preview_token", 400)
+        reparsed = _parse_document(data, accounts[source_text], _fidavista_key(source_text))
+        with matching_session():
+            matches = {item.reference: _match_candidate(item) for item in reparsed.candidates}
+        if any(matches.get(item.reference) != state.get("match") for item, state in zip(receipts, review_state, strict=True)):
+            raise StatementRejected("stale_preview", 409)
+        document_ids = {
+            state["document_id"]
+            for state in review_state
+            if state.get("document_id") is not None
+        }
+        pointers = NativeInvoiceDocument.objects.filter(pk__in=document_ids).order_by(
+            "billing_record_id", "pk"
+        )
+        locked_documents = {}
+        for pointer in pointers:
+            _, locked_document = native_corrections._lock_record_and_document(pointer.pk)
+            locked_documents[locked_document.pk] = locked_document
+        if len(locked_documents) != len(document_ids):
+            raise StatementRejected("stale_preview", 409)
+        for item, state in zip(receipts, review_state, strict=True):
+            document_id = state.get("document_id")
+            document = locked_documents.get(document_id)
+            if document_id is not None and (
+                document is None
+                or not _document_eligible_for_review(document)
+                or _money_text(native_corrections.outstanding(document))
+                != state.get("balance")
+            ):
+                raise StatementRejected("stale_preview", 409)
+            if _manual_overlap_count(source_text, item) != state.get(
+                "manual_overlap_count"
+            ):
+                raise StatementRejected("stale_preview", 409)
+            if (
+                state.get("overpayment") or state.get("manual_overlap_count")
+            ) and not reviewed:
+                raise StatementRejected("review_required", 422)
 
         involved = _involved_references(receipts, quarantines)
         current_state = _existing_receipt_state(source_text, involved)
@@ -1113,12 +1430,16 @@ def confirm_statement(
             with transaction.atomic():
                 import_record = NativeStatementImport.objects.create(
                     operation_id=operation_id,
+                    original_digest=digest,
                     source=source_text,
+                    fidavista_binding=fidavista_binding or "",
                     actor=actor_or_none,
                 )
         except IntegrityError:
-            # A concurrent confirmation of the same signed preview already
-            # committed its transaction-wide idempotency row.
+            if not NativeStatementImport.objects.filter(
+                operation_id=operation_id, source=source_text, original_digest=digest
+            ).exists():
+                raise
             return StatementConfirmResult(
                 import_pk=None,
                 receipts_created=0,
@@ -1127,9 +1448,11 @@ def confirm_statement(
                 replayed=True,
             )
 
+        pointers_by_row = []
+        source_rows = {candidate.reference: candidate.row_index for candidate in reparsed.candidates}
         created_count = 0
         existing_count = 0
-        for receipt_item in receipts:
+        for receipt_item, receipt_review in zip(receipts, review_state, strict=True):
             existing = NativePaymentReceipt.objects.filter(
                 source=source_text, reference=receipt_item.reference
             ).first()
@@ -1145,7 +1468,7 @@ def confirm_statement(
                 continue
             try:
                 with transaction.atomic():
-                    NativePaymentReceipt.objects.create(
+                    receipt = NativePaymentReceipt.objects.create(
                         source=source_text,
                         reference=receipt_item.reference,
                         amount=receipt_item.amount,
@@ -1153,6 +1476,8 @@ def confirm_statement(
                         value_date=receipt_item.value_date,
                         actor=actor_or_none,
                     )
+                    save_initial(receipt, actor, receipt_review["match"])
+                    pointers_by_row.append(NativeStatementEntry(receipt=receipt, row_index=source_rows[receipt.reference]))
                     created_count += 1
             except IntegrityError:
                 existing = NativePaymentReceipt.objects.filter(
@@ -1172,7 +1497,7 @@ def confirm_statement(
         for quarantine_item in quarantines:
             try:
                 with transaction.atomic():
-                    NativeStatementQuarantine.objects.create(
+                    evidence = NativeStatementQuarantine.objects.create(
                         source=source_text,
                         reference=quarantine_item.reference,
                         identifier=_new_quarantine_identifier(),
@@ -1180,6 +1505,7 @@ def confirm_statement(
                         amount=quarantine_item.amount,
                         currency=quarantine_item.currency,
                         reason=quarantine_item.reason,
+                        value_date=quarantine_item.value_date,
                         actor=actor_or_none,
                     )
                     quarantined_count += 1
@@ -1191,6 +1517,9 @@ def confirm_statement(
                     raise
                 # A fresh preview/race of the same evidence reuses the exact
                 # existing row; distinct bad rows keep distinct dedup keys.
+                evidence = existing
+            evidence.statements.add(import_record)
+            pointers_by_row.append(NativeStatementEntry(quarantine=evidence, row_index=quarantine_item.row_index))
 
         import_record.receipts_created = created_count
         import_record.existing_receipts = existing_count
@@ -1203,6 +1532,10 @@ def confirm_statement(
                 "updated_at",
             ]
         )
+        original = statement_retention.retain(import_record, data)
+        for pointer in pointers_by_row:
+            pointer.original = original
+        NativeStatementEntry.objects.bulk_create(pointers_by_row)
         append_statement_import_audit(
             actor=actor,
             request=request,
@@ -1223,26 +1556,6 @@ def confirm_statement(
 # ---------------------------------------------------------------------------
 # Display and upload helpers
 # ---------------------------------------------------------------------------
-
-
-def durable_quarantine_rows() -> list[dict[str, Any]]:
-    sources = sorted(configured_accounts())
-    if not sources:
-        return []
-    rows = NativeStatementQuarantine.objects.filter(source__in=sources).order_by(
-        "-pk"
-    )
-    return [
-        {
-            "identifier": row.identifier,
-            "reference": row.reference,
-            "amount_text": _money_text(row.amount),
-            "currency": row.currency,
-            "reason": row.reason,
-            "created_at": row.created_at,
-        }
-        for row in rows
-    ]
 
 
 def read_upload_bytes(upload: Any) -> bytes:

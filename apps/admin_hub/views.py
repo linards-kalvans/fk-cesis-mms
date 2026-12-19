@@ -28,6 +28,26 @@ def _application_admin_has_change_permission(request, application) -> bool:
     return bool(model_admin.has_change_permission(request, application))
 
 
+def _billing_record_admin_has_change_permission(request) -> bool:
+    """Delegate the plan-change link's writer capability to the registered
+    admin.
+
+    The route ``_billing_change_route`` hands out is ``BillingRecordAdmin``'s
+    own ``reassign_view``, which raises ``PermissionDenied`` without
+    ``change_billingrecord``. Asking the registered admin — rather than
+    restating the rule here — keeps a view-only staff account from being
+    offered a link that would 403.
+    """
+    from django.contrib import admin
+
+    from apps.billing.models import BillingRecord
+
+    model_admin = admin.site._registry.get(BillingRecord)
+    if model_admin is None:
+        return False
+    return bool(model_admin.has_change_permission(request))
+
+
 def _document_viewer_panel(panel: dict[str, object]) -> dict[str, object]:
     """Add the authorized private proxy URLs to a ``build_doc_panel`` dict.
 
@@ -104,16 +124,34 @@ def _billing_is_locked(agreement) -> bool:
 
 
 def _plan_preview(agreement, record):
-    """The plan, first billing month and installment schedule to display.
+    """The plan, first billing month and installment rows to display.
 
     Once a BillingRecord exists it IS the billing, so a preview must reflect
     its own plan and month rather than the agreement's intent. Shared by the
     agreement page (step 5, where the plan must be set before signing can
     materialise the record) and the billing page (step 6) so the two cannot
     show different numbers for the same member.
+
+    Two distinct states, and they must never be confused:
+
+    * **No materialised rows** — nothing exists yet, so the grid is the
+      schedule the worker would materialise. Labelled as a calculation, and the
+      template says the dates shown can move: a grid entry that is already past
+      due will be rolled forward to the plan's next billable date at push time.
+    * **Rows exist** — the derived grid would be a restatement that past-due
+      catch-up has already made untrue (a stored installment may now be due in
+      a later month than the plan's grid says). The rows are therefore the
+      persisted ``BillingInvoice`` records themselves: real due dates, real
+      amounts, and the snapshotted covered month so a rolled-forward impact is
+      visible rather than invented.
+
+    Returns ``(plan, first_billing_month, schedule_rows, schedule_is_actual,
+    schedule_has_cancelled)``. ``schedule_rows`` renders identically in the
+    template for either state (``due_date`` / ``amount`` / ``covered_month`` /
+    ``is_due_date_rolled``). Locally cancelled installments are no longer a
+    payment schedule, so they are left out of the rows and merely counted so
+    the card can say they were excluded instead of silently dropping them.
     """
-    import datetime
-    from decimal import Decimal
 
     from apps.billing.services import derive_installment_schedule
 
@@ -123,7 +161,20 @@ def _plan_preview(agreement, record):
         if record is not None
         else agreement.first_billing_month
     )
-    schedule: list[tuple[datetime.date, Decimal]] = []
+
+    if record is not None:
+        stored = list(record.invoices.order_by("sequence"))
+        active_rows = [row for row in stored if row.cancelled_at is None]
+        if active_rows:
+            return (
+                plan,
+                first_billing_month,
+                active_rows,
+                True,
+                len(active_rows) != len(stored),
+            )
+
+    schedule: list[dict] = []
     # A blank month is NOT a preview-able state, even though
     # derive_installment_schedule will happily fall back to the plan's own
     # first_installment_month and the season start year. Signing refuses a
@@ -134,19 +185,34 @@ def _plan_preview(agreement, record):
         total_amount = (
             record.final_amount if record is not None else plan.annual_amount
         )
-        schedule = derive_installment_schedule(
+        derived = derive_installment_schedule(
             plan,
             total_amount,
             first_billing_month=first_billing_month,
         )
-    return plan, first_billing_month, schedule
+        schedule = [
+            {
+                "due_date": due_date,
+                "amount": amount,
+                "covered_month": due_date.replace(day=1),
+                "is_due_date_rolled": False,
+            }
+            for due_date, amount in derived
+        ]
+    return plan, first_billing_month, schedule, False, False
 
 
 def _billing_change_route(
     application, agreement, member, record, invoices, mismatched_record=None
 ) -> tuple[str, str, bool]:
-    """Where the step-6 plan form should POST, why it cannot, and whether the
-    Hub should instead offer the record-recreation remedy.
+    """Where the plan can be changed now, why it cannot, and whether the Hub
+    should instead offer the record-recreation remedy.
+
+    The caller is the step-5 agreement card: its read-only branch renders this
+    answer for a signed agreement. Step 6 is invoices-only since
+    2026-09-10 (``feat(admin-hub): make billing page invoices only``), so a
+    pointer there for a locked plan is a dead end and this helper — not a
+    second restatement of the rule in the template — decides the destination.
 
     Two endpoints own the plan, at different points in the pipeline:
 
@@ -169,13 +235,19 @@ def _billing_change_route(
 
     1. Agreement not signed/superseded/discontinued → (``set_billing_setup``
        URL, "", False) — the plan is still an intent, unconditionally,
-       regardless of whether a record happens to exist.
+       regardless of whether a record happens to exist. That URL is a form
+       ACTION target (the review endpoint is POST-only); it must never be
+       rendered as a link, which is why the step-5 card only asks this helper
+       for a locked plan and renders its own form while the plan is editable.
     2. Agreement signed/superseded/discontinued, record found, reassignable
-       (draft, no invoice pushed to Invoice Ninja, none e-mailed to a
-       parent) → (``reassign`` URL, "", False).
+       (draft, no invoice pushed to Invoice Ninja, none e-mailed to a parent,
+       no push claim in flight) → (``reassign`` URL, "", False).
     3. Same, record found, NOT reassignable → ("", <reason>, False) — the
        reviewer is told which guard bit rather than being allowed to submit
-       into it.
+       into it. The in-flight clause matters because a record can be DRAFT
+       while the worker still owns its invoices (a push claim commits
+       ``external_status="pending"`` first), which is the service's own
+       "cannot reassign ... while an invoice push is in flight" refusal.
     4. Agreement signed/superseded/discontinued, NO record found → neither
        plan endpoint can work. When the agreement is strictly SIGNED (not
        superseded/discontinued), carries a billing plan, and the member is
@@ -225,10 +297,12 @@ def _billing_change_route(
 
     if record is not None:
         if str(record.status) != str(BillingRecord.Status.DRAFT):
+            # The single wording for a confirmed record: the Hub renders this
+            # string directly, so there is no second copy to drift from it.
             return "", (
-                "Maksājumu ieraksts ir apstiprināts, tāpēc plāns tagad ir "
-                "fiksēts ierakstā. Lai to mainītu, vispirms atsauciet "
-                "ierakstu pilnajā administrācijā."
+                "Maksājumu ieraksts ir apstiprināts un bloķēts — plānu mainīt "
+                "nevar. Ja plāns ir nepareizs, neizrakstiet rēķinus un "
+                "vērsieties pie sistēmas uzturētāja."
             ), False
         if any(invoice.external_invoice_id for invoice in invoices):
             return "", (
@@ -239,6 +313,15 @@ def _billing_change_route(
             return "", (
                 "Rēķini jau ir nosūtīti vecākam — plānu vairs nevar mainīt, "
                 "neatsaucot tos."
+            ), False
+        # A committed push claim is the service's own refusal ("cannot reassign
+        # ... while an invoice push is in flight"): a record can be draft while
+        # the worker still owns its invoices, so draft status alone is not
+        # enough to offer the form.
+        if record.external_status == "pending":
+            return "", (
+                "Rēķinu izrakstīšana jau notiek, tāpēc plānu pagaidām mainīt "
+                "nevar. Uzgaidiet tās pabeigšanu."
             ), False
         return (
             reverse("admin:billing_billingrecord_reassign", args=[record.pk]),
@@ -588,6 +671,7 @@ def cockpit_view(request, pk: int):
 def agreement_view(request, pk: int):
     from django.http import Http404
     from django.shortcuts import get_object_or_404
+    from django.urls import reverse
 
     from apps.agreements.models import Agreement
     from apps.admin_hub.pipeline import (
@@ -664,9 +748,105 @@ def agreement_view(request, pk: int):
         not _billing_is_locked(agreement)
         and agreement_state not in terminal_agreement_states
     )
-    plan, first_billing_month, schedule = _plan_preview(
-        agreement, objects.billing_record
-    )
+    (
+        plan,
+        first_billing_month,
+        schedule,
+        schedule_is_actual,
+        schedule_has_cancelled,
+    ) = _plan_preview(agreement, objects.billing_record)
+    # A confirmed record's plan is fixed in it and reopening it is not
+    # supported: `_billing_change_route` returns that reason — the single copy
+    # of that wording — so the card needs no separate confirmed flag.
+    # Step 6 is invoices-only since 2026-09-10, so a locked plan cannot be
+    # changed there. For that branch ``_billing_change_route`` decides which
+    # endpoint owns it now (the record's own reassignment form), why it cannot
+    # be changed, and whether the recreate remedy applies; the read-only card
+    # below renders exactly that instead of a pointer to a page with no plan
+    # control. While the plan is still an intent the card renders its own
+    # editable form, so none of these values apply.
+    plan_change_url = ""
+    plan_change_blocked_reason = ""
+    plan_change_recreate_url = ""
+    if not plan_editable and agreement_state != Agreement.State.SIGNED:
+        # Void / superseded / discontinued: the plan answers to a lifecycle that
+        # has ended, and none of the plan endpoints applies. Falling through to
+        # ``_billing_change_route`` here was the review's blocker — its
+        # "not locked yet" case returns the POST-only review-action endpoint,
+        # which then rendered as a GET anchor under a sentence claiming the
+        # agreement was signed. State the truth and offer nothing.
+        plan_change_blocked_reason = {
+            Agreement.State.VOID: (
+                "Līgums ir atcelts, tāpēc plānu mainīt nevar. Ja nepieciešams "
+                "jauns līgums, sagatavojiet to no jauna."
+            ),
+            Agreement.State.SUPERSEDED: (
+                "Šis līgums ir aizstāts ar jaunāku līgumu, tāpēc tā plānu "
+                "mainīt nevar. Plānu mainiet aktuālajā līgumā."
+            ),
+            Agreement.State.DISCONTINUED: (
+                "Dalība ir pārtraukta, tāpēc plānu mainīt nevar."
+            ),
+        }[agreement_state]
+    elif not plan_editable:
+        (
+            plan_change_url,
+            plan_change_blocked_reason,
+            plan_change_recreate_offer,
+        ) = _billing_change_route(
+            application,
+            agreement,
+            objects.member,
+            objects.billing_record,
+            objects.invoices,
+            objects.mismatched_record,
+        )
+        if plan_change_url:
+            if _billing_record_admin_has_change_permission(request):
+                # The reassignment form has no action attribute, so the
+                # browser reposts to this URL including the query string — the
+                # endpoint's own ``_safe_redirect`` then returns the reviewer
+                # to step 5.
+                from django.utils.http import urlencode
+
+                plan_change_url = "{}{}".format(
+                    plan_change_url,
+                    "?" + urlencode(
+                        {
+                            "next": request.build_absolute_uri(
+                                reverse(
+                                    "admin_hub:agreement", args=[application.pk]
+                                )
+                            )
+                        }
+                    ),
+                )
+            else:
+                # ``reassign_view`` raises PermissionDenied for this account,
+                # so the skin must not render a control it would refuse.
+                plan_change_url = ""
+                plan_change_blocked_reason = (
+                    "Jums nav tiesību mainīt norēķinu ierakstu, tāpēc plānu "
+                    "šeit mainīt nevar. Lūdziet administratoru ar norēķinu "
+                    "tiesībām."
+                )
+        elif plan_change_recreate_offer:
+            # The recreate control lives on the review page; nothing exists to
+            # reassign, so send staff to the surface that can rebuild it — but
+            # only when that surface would accept them. ``recreate_current_billing``
+            # is a review action gated on the RegistrationApplication's own
+            # change permission, so a staff account without it must see the
+            # reason instead of a link into a refusal.
+            if can_change:
+                plan_change_recreate_url = reverse(
+                    "admin:registrations_registrationapplication_change",
+                    args=[application.pk],
+                )
+            else:
+                plan_change_blocked_reason = (
+                    "Jums nav tiesību atjaunot norēķinu ierakstu, tāpēc to "
+                    "jāveic administratoram ar pieteikuma labošanas tiesībām."
+                )
 
     # Local generation status is read-only here; every mutation stays on the
     # registered admin review-action endpoint (the Hub is a skin, not a second
@@ -754,12 +934,20 @@ def agreement_view(request, pk: int):
             "can_confirm_signed": can_confirm_signed,
             # Step 6's controls, surfaced here because signing needs them.
             # Editable only while the plan is still an intent on the
-            # agreement; once locked, the BillingRecord owns it and step 6
-            # is where it gets reassigned.
+            # agreement; once locked, the record owns it and its reassignment
+            # form is the control — see plan_change_url below.
             "plan_editable": plan_editable,
+            # Where a locked plan can still be changed (the record's own
+            # reassignment form), or why it cannot, or where the recreate
+            # remedy lives when no record exists at all.
+            "plan_change_url": plan_change_url,
+            "plan_change_blocked_reason": plan_change_blocked_reason,
+            "plan_change_recreate_url": plan_change_recreate_url,
             "plan": plan,
             "first_billing_month": first_billing_month,
             "schedule": schedule,
+            "schedule_is_actual": schedule_is_actual,
+            "schedule_has_cancelled": schedule_has_cancelled,
             "can_void_document": can_void_document,
             "can_discontinue": can_discontinue,
             "can_regenerate": can_regenerate,
@@ -913,6 +1101,8 @@ def billing_view(request, pk: int):
 
 @staff_member_required
 def invoices_view(request):
+    from django.conf import settings
+
     from django.urls import reverse
 
     from apps.admin_hub import invoices as invoice_queries
@@ -944,6 +1134,14 @@ def invoices_view(request):
             "rows": rows,
             "page_obj": page_obj,
             "payment_badge_classes": invoice_queries.PAYMENT_BADGE_CLASSES,
+            # Drives the conditional Latvian note on the "Nav izrakstīti" tab.
+            # It is NOT a promise: autosend only considers invoices that were
+            # already pushed (external_status="created"), only while enabled,
+            # and a past-month invoice is emailed by a later sweep only if its
+            # processing succeeds.
+            "autosend_enabled": bool(
+                getattr(settings, "BILLING_AUTOSEND_ENABLED", False)
+            ),
             "native_batch_url": native_batch_url,
         },
     )

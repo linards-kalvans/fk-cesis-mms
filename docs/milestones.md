@@ -17,13 +17,15 @@ Do **not** use archived implementation plans for current planning unless user ex
 
 ## 2. Current implemented baseline
 
-### W2 native billing — local Hub and parent portal UAT signed off (dev `730f05c`)
+### W2 native billing — local TEST acceptance
+
+- DEC-6 development signed off for local TEST on 2026-12-18 at `07273d4`. The owner accepted the [reconciliation worklist](w2-dec-6-operations.md#lan-acceptance), including payment inspection, classification and paginated search. Local D4–D7 workflows are available in TEST. Batch issuance still needs its separate owner walkthrough.
 
 - Owner-confirmed scope: Invoice Ninja was never used in production, so no Invoice Ninja data migration is required. The owner approved the synthetic sample invoice (contract revision 3) on 2026-12-13; that approval covers a presentation sample only, not legal, tax or VAT content, numbering or live issuance. The owner also recorded a bounded read-only production inventory authorization on 2026-12-11; it has not been performed and implies no production writes or deployment.
 - D1–D3 partial local progress merged to `dev`: a closed financial-operation gate, additive immutable native evidence (billing `0016`–`0018`, core `0014`–`0015`), staff preview → one numbered, immutable PDF issued under a row lock, private no-store staff and parent retrieval, and one synthetic delivery attempt to the owning verified `.invalid` guardian through `locmem`, behind a default-off gate.
 - The owner signed off the single-invoice TEST flow and both UAT fixes on 2026-12-14. Hub staff can preview, issue and simulate delivery. The native Hub payment page hides the Invoice Ninja panel, and the parent portal shows issued details with payment status unverified. Independent PostgreSQL 18 and Chromium acceptance passed **2,214 tests**, zero failures or skips. See `730f05c:VERDICT.md`; the earlier D3 evidence remains at `3300849:VERDICT.md` and `3300849:TEST-REPORT.md`.
-- Limits: test-only, synthetic parties, `TEST` series, in-memory mail sink, no real sending, no production issuance, no deployment, no accountant answers, D4–D9 not started. Local automated suites satisfy no F1/F2/F3 or rollout gate.
-- Plan: `docs/w2-native-billing-delivery-plan.md`. Next D2 increment: `docs/w2-native-invoice-batch-prompt.md`. Accountant questions: `docs/w2-accounting-alignment.md`.
+- Limits: test-only, synthetic parties, `TEST` series, in-memory mail sink, no real sending, no production issuance, no deployment, accountant validation and D8–D9 pending. Local automated suites satisfy no F1/F2/F3 or rollout gate.
+- Plan: `docs/w2-native-billing-delivery-plan.md`. D2 batch walkthrough brief: `docs/w2-native-invoice-batch-prompt.md`. Accountant questions: `docs/w2-accounting-alignment.md`.
 
 ### DocuSeal offline mode — code-only implementation, operational gates open
 
@@ -135,7 +137,7 @@ Open items requiring attention:
 5. **P22 digest:** local PostgreSQL verification passed; GitHub CI rerun and LAN/email acceptance pending.
 6. **M6:** production env / second-host, scheduled off-host backups, integration config docs, final security checklist.
 7. **P23 medical permits:** DEV complete + LAN acceptance COMPLETE — signed off 2026-09-18. Automated gate: 2632 passed, ruff/mypy/makemigrations clean. P16-A integration gate resolved; audit migration `core/0012` cleanly depends on `core/0009`.
-8. **W2 native billing:** the owner signed off the single-invoice TEST Hub and parent workflow on local `dev` through `730f05c`. Next D2 increment: staff-confirmed TEST batch issuance. The bounded read-only production inventory is pending; DEC-1–8 records, accountant validation, live delivery and D4–D9 remain open.
+8. **W2 native billing.** The current reconciliation worklist passed LAN acceptance. The owner accepted [reassessment and excess detection](w2-reconciliation-intelligence.md#owner-lan-walkthrough) on 2026-12-18. The one-click allocation and payer consent walkthrough passed on 2026-12-19. The owner accepted [TEST batch invoicing](w2-native-billing-delivery-plan.md#staff-workflow-in-admin-hub) on 2026-12-19. The owner accepted the remaining reconciliation walkthrough on 2026-12-19. For launch, complete the read-only inventory and accountant decisions, then verify native recovery (D8) and integrated rehearsal (D9). Monthly automation (D10) follows separately.
 
 ---
 
@@ -580,13 +582,19 @@ The dated evidence below preserves earlier automated totals and then-pending bro
 
 **Target outcome**
 - new agreements only: existing billing records and invoices are not affected
-- staff derives default first billing month from plan cutoff; may choose that month or a later month, never backdate
+- staff derives default first billing month from plan cutoff; may choose any month inside the plan's season year, including one that already started (2026-12 revision removed the cutoff-derived floor)
 - partial total = annual amount × remaining scheduled billable installments ÷ total plan installment count (skip months excluded from count)
 - family discount applied after partial calculation
 - staff may override total with a reason; system splits it across remaining scheduled installments
 - if no billable month remains in the calendar year, staff must explicitly select an active next-year plan before signing (never silently reuse current-year price)
 
 **Delivery state:** DEV COMPLETE. Implementation landed on `dev`. Deterministic test-only clock pin applied; full suite 1956 passed; `ruff`, `mypy`, and `makemigrations --check` green. Not yet LAN-signed-off. Design spec: `docs/superpowers/specs/2026-07-21-p15-calendar-year-partial-billing-design.md`.
+
+**Revision 2026-12-09:** the cutoff-derived first billing month is now a preselection default only. `set_billing_setup` and `reassign_draft_billing_record` accept any month inside the plan's season start year, including one that already started; the season-year refusal, skip-month normalization, snapshot count/base derivation, draft/confirmed/pushed/sent fences, and audits are unchanged. Retired the Latvian "pirms pirmā pieejamā rēķina mēneša" refusal from all three admin surfaces. This intentionally supersedes the "never backdate" line above.
+
+**Concurrency hardening 2026-12-09:** after review found TOCTOU races, `reassign_draft_billing_record` now locks the `BillingRecord` row and re-reads status/invoices/push-claim inside one transaction before deleting or rewriting installments, and then locks the agreement row before syncing its intent. Both confirm writers (billing admin confirm/confirm-and-push, family-hub confirm), `enqueue_push_billing_record`, the `push_billing_record` claim, `set_billing_setup` and `mark_agreement_signed` take or are ordered by the same locks, so confirmed/pushed billing can no longer be reassigned and a month can no longer be written onto a just-signed agreement. Lock order is record → agreement; no path takes agreement → record. Focused regression tests (including a real PostgreSQL lock test) are in `tests/billing/test_billing_lock_coordination.py`.
+
+**Safety follow-ups 2026-12-09 (review BLOCKED fixes):** `record_audit_event` now writes inside a nested savepoint, so a database error in the audit insert can no longer abort the service transaction (proof: the PostgreSQL regression shows signing still persists, emails and signals while only the audit row is lost). The billing admin change form now locks the row and writes only the three fields it owns (override, reason, status), so a stale form can no longer undo a reassignment or a committed push claim, and a stale draft must not reopen a confirmed record. A committed push claim is reported honestly (`Rēķinu izrakstīšana jau notiek`) instead of promising a new push; there is no automated retry for an abandoned claim — operator guidance lives in `docs/admin-hub.md`. Bulk and family-hub push actions skip a pending claim without counting or auditing it, and a refused admin save now suppresses both the success banner and the admin ChangeLog entry. The Hub's confirmed-record reason states that the plan is locked and must not be reopened, and the autosend note is conditional (already-pushed invoices, enabled sweep, successful processing).
 
 ### P19 — Custom invoices
 **Why nineteenth**
@@ -1166,7 +1174,7 @@ P14 is complete when all of the following are true:
 P15 is complete when all of the following are true:
 
 1. New agreements only: existing billing records and invoices untouched. ✅
-2. Staff derives default first billing month from plan cutoff; may choose later, never backdate. ✅
+2. Staff derives default first billing month from plan cutoff; may choose later — or earlier inside the season year, since 2026-12 the cutoff month is a default, not a floor. ✅
 3. Partial total = annual amount × remaining billable installments ÷ total installment count (skip months excluded). ✅
 4. Family discount applied after partial calculation. ✅
 5. Staff override splits across remaining scheduled installments. ✅
@@ -1375,13 +1383,13 @@ Planned / blocked extension:
 - P16-B eParaksts verification is Blocked pending test credentials.
 
 ### M4 — Billing completion
+- W2 native billing (local, test-only): D1–D3 partial progress merged through `3300849`; no production issuance or real delivery, accounting decisions open.
 - Membership-plan lifecycle fixes (delivered 2026-09-05): default-plan atomic handover (`MembershipPlan.save` clears the prior default in one transaction; `clean()` still refuses inactive defaults), Invoice Ninja product IDs hidden from plan admin forms, individual signed-application next-season records (one DRAFT BillingRecord under the same signed agreement, distinct season + staff-chosen first billing month), staff-confirmed current-season recreate (explicit `external_invoice_confirmed_absent`; no Invoice Ninja lookup; redacted `billing_record_recreated` audit), and BillingRecord admin deletion disabled. Bulk renewal, Invoice Ninja lookup, invoice cancellation/credit, and signed-history mutation remain out of scope.
 - P15 LAN signoff (calendar-year partial billing, dev complete, LAN pending)
 - P19 custom one-off invoices (planned)
 
 ### M5 — Admin operations completion
 - P17 configurable member export (delivered 2026-08-26)
-- W2 native billing (local, test-only): D1–D3 partial progress merged through `3300849`; no production issuance or real delivery, accounting decisions open.
 - P18 unfinished-application lifecycle (planned)
 - P20 coaches linked to training groups (planned)
 - P22 daily submitted-registration digest (local Postgres green, CI rerun + LAN pending)

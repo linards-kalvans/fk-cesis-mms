@@ -88,6 +88,12 @@ urlpatterns = [
         register_views.native_register_export,
         name="native-register-export",
     ),
+    path(
+        "registrs/izraksts/<int:pk>/",
+        statement_import_views.original_download,
+        name="native-statement-original",
+    ),
+    path("registrs/izraksts/karantina/<int:pk>/", statement_import_views.quarantine_review, name="quarantine-review"),
     # W2 D7 — local TEST Swedbank Latvia camt.053 statement import.
     path(
         "registrs/izraksts/",

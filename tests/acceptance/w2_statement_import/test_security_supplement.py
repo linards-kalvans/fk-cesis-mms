@@ -67,7 +67,7 @@ def readable_signed_payload(token):
 
 def test_unsafe_identifier_never_disclosed_or_persisted(setup):
     _, _, _, _ = setup
-    _, importer = grant("d7-security-importer", "import_native_statement")
+    _, importer = grant("d7-security-importer", "import_native_statement", "retain_native_statement")
     _, viewer = grant("d7-security-reader", "view_native_statement_import")
     quarantine = apps.get_model("billing", "NativeStatementQuarantine")
     imports = apps.get_model("billing", "NativeStatementImport")
@@ -93,9 +93,9 @@ def test_unsafe_identifier_never_disclosed_or_persisted(setup):
 def test_hub_navigation_requires_d7_role_and_open_gate(setup, settings):
     _, _, _, _ = setup
     link = reverse("admin_hub:native-statement-import")
-    clients = [grant("d7-nav-" + name, permission)[1] for name, permission in (
+    clients = [grant("d7-nav-" + name, *permissions)[1] for name, *permissions in (
         ("viewer", "view_native_statement_import"),
-        ("importer", "import_native_statement"),
+        ("importer", "import_native_statement", "retain_native_statement"),
         ("details", "view_native_statement_bank_details"),
     )]
     _, unrelated = grant("d7-nav-unrelated")
@@ -203,7 +203,7 @@ def test_fixture_prefixed_bank_identifier_is_quarantined_privately(setup, accoun
     from tests.acceptance.w2_register.test_register import access, totals
 
     _, staff, _, _ = setup
-    _, importer = grant("d7-fixture-account-importer", "import_native_statement")
+    _, importer = grant("d7-fixture-account-importer", "import_native_statement", "retain_native_statement")
     _, viewer = grant("d7-fixture-account-viewer", "view_native_statement_import")
     quarantine = apps.get_model("billing", "NativeStatementQuarantine")
     imports = apps.get_model("billing", "NativeStatementImport")

@@ -30,8 +30,8 @@ Owner-approved local decisions (D6, synthetic TEST only):
   for credits, voids and allocation reversals. ``opening_balance`` and
   ``closing_balance`` rows carry a measure name in ``evidence_id`` so a reader
   can reconstruct the balances without trusting the UI.
-* Quarantine rows come exclusively from the process-owned
-  ``NATIVE_INVOICE_TEST_REGISTER_QUARANTINE`` setting. They never contribute
+* Quarantine rows include configured TEST fixtures and statement exceptions
+  still open at the as-of instant. They never contribute
   to any ledger balance and are shown/exported separately.
 * The report/export are private and never include names, personal
   identifiers, bank references, account numbers or free text.
@@ -55,6 +55,7 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.db import connection, transaction
+from django.db.models import Exists, OuterRef
 from django.utils import dateparse, timezone
 
 from apps.billing.models import (
@@ -63,6 +64,7 @@ from apps.billing.models import (
     NativePaymentAllocation,
     NativePaymentAllocationReversal,
     NativePaymentReceipt,
+    NativeQuarantineDecision,
     NativeStatementQuarantine,
 )
 from apps.core.models import AuditEvent
@@ -255,18 +257,22 @@ def parse_bounds(start: Any = None, end: Any = None, as_of: Any = None) -> Bound
     """Parse and validate the inclusive period and exact as-of instant.
 
     Omitted bounds are anchored to the *as-of* Riga date, never the wall clock:
-    a report rendered for a historical as-of must default to that as-of's month
-    and date even when the request is made later.
+    a historical as-of defaults to the preceding completed Riga month.
     """
     start_date = _parse_date(start, "invalid_start") if start else None
     end_date = _parse_date(end, "invalid_end") if end else None
     instant = _parse_instant(as_of) if as_of else timezone.now()
     as_of_date = _riga_date(instant)
 
-    if start_date is None:
-        start_date = as_of_date.replace(day=1)
-    if end_date is None:
-        end_date = as_of_date
+    if start_date is None or end_date is None:
+        try:
+            previous_month_end = as_of_date.replace(day=1) - timedelta(days=1)
+        except OverflowError:
+            raise RegisterRejected("invalid_start") from None
+        if start_date is None:
+            start_date = previous_month_end.replace(day=1)
+        if end_date is None:
+            end_date = previous_month_end
     if start_date == date.min:
         # ``Bounds.opening_boundary`` subtracts one day; a start on
         # ``date.min`` (explicit or derived from a January year-1 as-of) would
@@ -864,9 +870,19 @@ def _durable_quarantine_rows(
     """Durable D7 statement quarantine rows, redacted and as-of bounded."""
     if not sources:
         return []
-    rows = NativeStatementQuarantine.objects.filter(
-        source__in=sources, created_at__lte=as_of
-    ).order_by("pk")
+    terminal = NativeQuarantineDecision.objects.filter(
+        quarantine_id=OuterRef("pk"),
+        action__in=("link", "record", "ignore"),
+        created_at__lte=as_of,
+    )
+    rows = (
+        NativeStatementQuarantine.objects.filter(
+            source__in=sources, created_at__lte=as_of
+        )
+        .annotate(resolved=Exists(terminal))
+        .filter(resolved=False)
+        .order_by("pk")
+    )
     result: list[QuarantineRow] = []
     for row in rows:
         identifier = row.identifier

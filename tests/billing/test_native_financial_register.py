@@ -713,13 +713,14 @@ def test_register_excludes_non_test_non_synthetic_and_non_eur_evidence(
         ("allocation", str(evidence["in_scope_allocation"].pk)),
         ("allocation_reversal", str(evidence["reversal"].pk)),
     }
-    excluded_ids = {
-        str(evidence["foreign_document"].pk),
-        str(evidence["currency_document"].pk),
-        str(evidence["foreign_source_receipt"].pk),
-        str(evidence["foreign_currency_receipt"].pk),
+    # PostgreSQL sequences are independent across evidence tables.
+    excluded = {
+        ("invoice", str(evidence["foreign_document"].pk)),
+        ("invoice", str(evidence["currency_document"].pk)),
+        ("receipt", str(evidence["foreign_source_receipt"].pk)),
+        ("receipt", str(evidence["foreign_currency_receipt"].pk)),
     }
-    assert not any(row["evidence_id"] in excluded_ids for row in rows)
+    assert not any((row["type"], row["evidence_id"]) in excluded for row in rows)
     # The reversed allocation is reported, so closing allocations must be zero.
     closing = [
         Decimal(row["amount"])
@@ -773,8 +774,8 @@ def test_omitted_dates_use_the_as_of_riga_date_not_the_wall_clock():
     ):
         late_as_of = register.parse_bounds(as_of="2026-05-09T21:00:00Z")
         early_as_of = register.parse_bounds(as_of="2026-05-09T20:59:59Z")
-    assert (late_as_of.start, late_as_of.end) == (date(2026, 5, 1), date(2026, 5, 10))
-    assert (early_as_of.start, early_as_of.end) == (date(2026, 5, 1), date(2026, 5, 9))
+    assert (late_as_of.start, late_as_of.end) == (date(2026, 4, 1), date(2026, 4, 30))
+    assert (early_as_of.start, early_as_of.end) == (date(2026, 4, 1), date(2026, 4, 30))
 
 
 def test_explicit_start_is_checked_against_the_as_of_riga_date():
@@ -843,11 +844,11 @@ def test_omitted_dates_anchor_page_and_audit_to_as_of(enabled):
     ):
         page = client.get(url("native-register"), {"as_of": "2026-05-09T21:00:00Z"})
         assert page.status_code == 200
-        assert (page.context["start"], page.context["end"]) == ("2026-05-01", "2026-05-10")
+        assert (page.context["start"], page.context["end"]) == ("2026-04-01", "2026-04-30")
         export = client.get(url("native-register-export"), {"as_of": "2026-05-09T21:00:00Z"})
         assert export.status_code == 200
     event = AuditEvent.objects.filter(action="native_financial_register_exported").latest("pk")
-    assert (event.metadata["start"], event.metadata["end"]) == ("2026-05-01", "2026-05-10")
+    assert (event.metadata["start"], event.metadata["end"]) == ("2026-04-01", "2026-04-30")
 
 
 @pytest.mark.django_db
@@ -938,3 +939,52 @@ def test_derived_date_min_cutoff_is_refused_by_both_endpoints_without_audit(enab
     assert response.status_code == 400
     assert not response.get("Content-Type", "").startswith("text/csv")
     assert audits.count() == 0
+
+
+def test_previous_month_default_changes_at_riga_midnight():
+    before = register.parse_bounds(as_of="2026-05-31T20:59:59Z")
+    after = register.parse_bounds(as_of="2026-05-31T21:00:00Z")
+    assert (before.start, before.end) == (date(2026, 4, 1), date(2026, 4, 30))
+    assert (after.start, after.end) == (date(2026, 5, 1), date(2026, 5, 31))
+
+
+@pytest.mark.django_db
+def test_register_period_shortcuts_use_the_riga_cutoff_and_preserve_csv(enabled):
+    from urllib.parse import parse_qs, urlsplit
+
+    _, client = make_staff("period-reader", VIEW, EXPORT)
+    cutoff = "2024-12-31T22:15:00.123456+00:00"
+    response = client.get(url("native-register"), {"as_of": cutoff})
+    choices = response.context["periods"]
+    months = response.context["recent_months"]
+    assert len(months) == 12
+    assert months[0]["label"] == "Decembris 2024"
+    assert months[-1]["label"] == "Janvāris 2024"
+    expected = {
+        "Šomēnes": ("2025-01-01", "2025-01-01"),
+        "Iepriekšējais mēnesis": ("2024-12-01", "2024-12-31"),
+        "Šogad": ("2025-01-01", "2025-01-01"),
+        "Pagājušajā gadā": ("2024-01-01", "2024-12-31"),
+        "Februāris 2024": ("2024-02-01", "2024-02-29"),
+    }
+    for choice in [*choices, months[-2]]:
+        label = choice["label"]
+        assert label in response.content.decode()
+        start, end = expected.pop(label)
+        report = client.get(url("native-register") + choice["url"])
+        assert report.status_code == 200
+        assert report.context["start"] == start and report.context["end"] == end
+        query = parse_qs(urlsplit(report.context["export_url"]).query)
+        assert query == {"start": [start], "end": [end], "as_of": [cutoff]}
+    assert not expected
+
+
+@pytest.mark.django_db
+def test_register_periods_do_not_underflow_or_grant_export(enabled):
+    _, client = make_staff("period-viewer", VIEW)
+    response = client.get(url("native-register"), {
+        "start": "0001-01-02", "end": "0001-01-05", "as_of": "0001-01-05T12:00:00+02:00"
+    })
+    assert response.status_code == 200
+    assert not response.context["export_url"]
+    assert not response.context["recent_months"]
