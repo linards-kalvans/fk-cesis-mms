@@ -59,7 +59,7 @@ urlpatterns = [
         native_views.native_termination_correction,
         name="native-termination-correction",
     ),
-    # Staff-confirmed native TEST batch: one covered month, explicitly selected
+    # Staff-confirmed native TEST batch: covered period, explicitly selected
     # billing records. The preview is read-only; the confirmation revalidates
     # every row and delegates to the existing single writer.
     path(

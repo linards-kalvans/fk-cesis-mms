@@ -433,6 +433,128 @@ def test_confirmation_uses_only_the_signed_selection(staff_client, records):
     assert documents().get().covered_month == MONTH
 
 
+def test_catch_up_previews_and_issues_each_eligible_month_once(staff_client, records):
+    from apps.billing.models import NativeInvoiceDeliveryAttempt
+    from apps.core.models import AuditEvent
+
+    record = records[0]
+    record.first_billing_month = "2026-11"
+    record.save(update_fields=["first_billing_month"])
+
+    with frozen():
+        _, issued_before = preview(staff_client, [record], "2026-11")
+        assert confirm(staff_client, issued_before).status_code == 200
+        original = documents().get()
+        selection = page(staff_client.get(preview_url()))
+        response = staff_client.post(
+            preview_url(),
+            {
+                "csrfmiddlewaretoken": selection.inputs["csrfmiddlewaretoken"],
+                "month": "2026-11",
+                "through_month": "2027-02",
+                "records": [str(record.pk)],
+            },
+        )
+        assert response.status_code == 200
+        assert response.context["preview"].issuable_count == 2
+        assert sum(total.amount for total in response.context["preview"].totals) == Decimal("200")
+        assert list(documents()) == [original]
+        assert AuditEvent.objects.filter(action="native_invoice_issued").count() == 1
+        data = page(response).inputs
+        assert data.get("preview_token")
+        result = confirm(
+            staff_client,
+            {
+                **data,
+                "month": "2026-10",
+                "through_month": "2027-03",
+                "records": [str(records[1].pk)],
+            },
+        )
+        replay = confirm(staff_client, data)
+
+    assert result.status_code == replay.status_code == 200
+    assert result.context["issued_count"] == 2
+    assert result.context["already_count"] == 1
+    assert result.context["skipped_count"] == 1
+    assert replay.context["issued_count"] == 0
+    assert replay.context["already_count"] == 3
+    assert replay.context["skipped_count"] == 1
+    issued = list(documents().order_by("covered_month"))
+    assert [(document.billing_record_id, document.covered_month) for document in issued] == [
+        (record.pk, "2026-11"),
+        (record.pk, "2027-01"),
+        (record.pk, "2027-02"),
+    ]
+    assert issued[0].number_display == original.number_display
+    assert bytes(issued[0].pdf_bytes) == bytes(original.pdf_bytes)
+    assert all(hashlib.sha256(document.pdf_bytes).hexdigest() == document.sha256 for document in issued)
+    assert AuditEvent.objects.filter(action="native_invoice_issued").count() == 3
+    assert not NativeInvoiceDeliveryAttempt.objects.exists()
+
+
+def test_catch_up_stale_record_does_not_block_unchanged_record(staff_client, records):
+    with frozen():
+        response = staff_client.get(
+            preview_url(),
+            {
+                "month": MONTH,
+                "through_month": "2027-02",
+                "records": [records[0].pk, records[1].pk],
+            },
+        )
+        assert response.status_code == 200
+        assert response.context["preview"].issuable_count == 4
+        records[0].final_amount = Decimal("900")
+        records[0].save(update_fields=["final_amount"])
+        result = confirm(staff_client, page(response).inputs)
+
+    assert result.status_code == 200
+    assert result.context["stale_count"] == 2
+    assert result.context["issued_count"] == 2
+    assert list(documents().order_by("covered_month").values_list("billing_record_id", "covered_month")) == [
+        (records[1].pk, MONTH),
+        (records[1].pk, "2027-02"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("month", "through_month"),
+    [
+        ("2027-01", "2026-12"),
+        ("2027-01", "2027-13"),
+        ("201６-12", "2027-01"),
+        ("2026-12", "202６-12"),
+        ("2027-01", "2027-03"),
+        ("2026-02", "2027-02"),
+    ],
+)
+def test_catch_up_rejects_invalid_range(staff_client, records, month, through_month):
+    with frozen():
+        response = staff_client.get(
+            preview_url(),
+            {"month": month, "through_month": through_month, "records": [records[0].pk]},
+        )
+    assert response.status_code == 400
+    assert "preview_token" not in page(response).inputs
+    assert not documents().exists()
+
+
+def test_catch_up_accepts_twelve_months_at_riga_month_boundary(staff_client, records):
+    with patch(
+        "django.utils.timezone.now",
+        return_value=datetime.datetime(2026, 12, 31, 22, 30, tzinfo=datetime.UTC),
+    ):
+        response = staff_client.get(
+            preview_url(),
+            {"month": "2026-03", "through_month": "2027-02", "records": [records[0].pk]},
+        )
+    assert response.status_code == 200
+    assert response.context["preview"].issuable_count == 2
+    assert page(response).inputs.get("preview_token")
+    assert not documents().exists()
+
+
 def test_preview_and_replay_describe_the_immutable_document(staff_client, records):
     """Issued evidence wins over live rows, in the preview and on replay."""
     from apps.billing.models import NativeInvoiceDocument
@@ -676,3 +798,60 @@ def test_batch_touches_no_delivery_provider_or_queue_boundary(
         assert confirm(staff_client, data).status_code == 200
     assert documents().count() == 1
     assert not NativeInvoiceDeliveryAttempt.objects.exists()
+
+
+def test_catch_up_large_selection_continues_without_reissuing(staff_client, records):
+    for record in records[:3]:
+        record.first_billing_month = "2026-03"
+        record.save(update_fields=["first_billing_month"])
+    with frozen():
+        response = staff_client.get(
+            preview_url(),
+            {
+                "month": "2026-03",
+                "through_month": "2027-02",
+                "records": [record.pk for record in records[:3]],
+            },
+        )
+        assert response.context["preview"].issuable_count == 30
+        data = page(response).inputs
+        assert confirm(staff_client, dict(data, part="3")).status_code == 400
+        assert not documents().exists()
+        first = confirm(staff_client, data)
+        assert first.context["issued_count"] == 20
+        assert confirm(staff_client, data).context["already_count"] == 20
+        continuation = page(first).inputs
+        assert continuation["part"] == "2"
+        assert continuation["preview_token"] == data["preview_token"]
+        last = confirm(staff_client, continuation)
+        assert last.context["issued_count"] == 10
+        assert "preview_token" not in page(last).inputs
+        assert documents().count() == 30
+
+
+def test_catch_up_individual_issue_during_revalidation(staff_client, records):
+    from itertools import chain, repeat
+    from unittest.mock import DEFAULT
+
+    from apps.billing import native_issuance
+
+    with frozen():
+        response = staff_client.get(
+            preview_url(),
+            {"month": MONTH, "through_month": "2027-02", "records": [records[0].pk]},
+        )
+        _, single = preview(staff_client, [records[0]])
+        confirm(staff_client, single)
+        original = documents().get()
+        # The first evidence read preceded the other commit. Revalidation sees it.
+        with patch.object(
+            native_issuance,
+            "issued_document",
+            wraps=native_issuance.issued_document,
+            side_effect=chain([None], repeat(DEFAULT)),
+        ):
+            result = confirm(staff_client, page(response).inputs)
+        assert result.context["already_count"] == 1
+        assert result.context["rows"][0].document_id == original.pk
+        assert result.context["issued_count"] == 1
+        assert documents().count() == 2

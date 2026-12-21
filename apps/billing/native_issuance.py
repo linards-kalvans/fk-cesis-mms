@@ -77,7 +77,7 @@ _BASE_DIR = Path(__file__).resolve().parents[2]
 # date.
 DUE_DAY = 10
 
-MONTH_PATTERN = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+MONTH_PATTERN = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")
 # Enabling this local slice requires an explicitly non-legal TEST series. A
 # normal legal-looking series (for example MMS-2026 or FKC) is rejected so the
 # workflow cannot be switched on as if it were production invoicing.

@@ -19,7 +19,12 @@ from tests.admin_hub.test_hub_native_batch import (
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("width", (390, 1440))
-def test_batch_controls(live_server, staff_client, records, width):
+@pytest.mark.parametrize(("end_month", "count"), [("", 3), ("2027-02", 6)])
+def test_batch_controls(live_server, staff_client, records, width, end_month, count, monkeypatch):
+    # Exercise the continuation controls on a phone with a small synthetic cohort.
+    split = width == 390 and bool(end_month)
+    if split:
+        monkeypatch.setattr("apps.billing.native_batch.CATCH_UP_PDF_LIMIT", 3)
     playwright = pytest.importorskip(
         "playwright.sync_api", reason="Optional Python Playwright browser checks"
     )
@@ -41,6 +46,7 @@ def test_batch_controls(live_server, staff_client, records, width):
         page.add_style_tag(path="static/admin_hub/hub.css")
         assert page.evaluate("document.documentElement.scrollWidth") <= width
         page.locator("select#batch-month").select_option(MONTH)
+        page.locator("#batch-through-month").select_option(end_month)
         all_box = page.locator("#batch-all")
         checked = page.locator("input[name=records]:checked")
         assert checked.count() == 0
@@ -75,21 +81,31 @@ def test_batch_controls(live_server, staff_client, records, width):
         page.add_style_tag(path="static/admin_hub/hub.css")
         assert page.evaluate("document.documentElement.scrollWidth") <= width
         page.get_by_role(
-            "button", name="Apstiprināt un izsniegt 3 TEST rēķinus"
+            "button", name=f"Apstiprināt un izsniegt {3 if split else count} TEST rēķinus"
         ).click()
+        if split:
+            page.add_style_tag(path="static/admin_hub/hub.css")
+            assert page.evaluate("document.documentElement.scrollWidth") <= width
+            assert page.locator("a.invoice-pdf.btn-primary").count() == 3
+            page.get_by_role("button", name="Apstiprināt nākamo daļu (2 no 2)").click()
         for attempt in range(2):
             if attempt:
                 page.goto(url)
                 page.locator("select#batch-month").select_option(MONTH)
+                page.locator("#batch-through-month").select_option(end_month)
                 page.locator("#batch-all").check()
                 page.get_by_text("Priekšskatīt izvēli").click()
                 assert page.get_by_text("Nav jaunu izsniedzamu rēķinu.").is_visible()
             page.add_style_tag(path="static/admin_hub/hub.css")
             assert page.evaluate("document.documentElement.scrollWidth") <= width
             links = page.locator("a.invoice-pdf.btn-primary")
-            assert links.count() == 3
+            partial = split and not attempt
+            assert links.count() == (3 if partial else count)
+            if end_month:
+                months = [end_month] * 3 if partial else [MONTH] * 3 + [end_month] * 3
+                assert page.locator('td[data-label="Mēnesis"]').all_text_contents() == months
             with page.expect_download() as download:
-                links.first.click()
+                links.last.click()
             pdf = download.value.path().read_bytes()
             assert pdf.startswith(b"%PDF-")
             if not attempt:
@@ -97,5 +113,5 @@ def test_batch_controls(live_server, staff_client, records, width):
             assert original == pdf
         context.close()
         browser.close()
-    assert documents().count() == 3
+    assert documents().count() == count
     assert documents().filter(sha256=hashlib.sha256(pdf).hexdigest()).exists()

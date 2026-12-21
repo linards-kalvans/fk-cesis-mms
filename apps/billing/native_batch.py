@@ -1,6 +1,6 @@
 """Staff-confirmed batch issuance for the local TEST-only native workflow.
 
-A batch is one covered month plus an explicit list of billing records chosen by
+A batch is a covered period plus an explicit list of billing records chosen by
 staff. It is deliberately *not* a second issuance path: every row that is still
 issuable goes through :func:`apps.billing.native_issuance.issue_native_invoice`,
 so the explicit TEST series fence, the preview-state fingerprint, the row lock,
@@ -45,9 +45,11 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
+from itertools import product
 from typing import Any, cast
 
 from django.core import signing
+from django.utils import timezone
 
 from apps.billing import native_issuance
 from apps.billing.controls import SAFETY_LABELS
@@ -56,6 +58,7 @@ logger = logging.getLogger(__name__)
 
 BATCH_PREVIEW_SALT = "billing.native-invoice.batch-preview"
 STATE_VERSION = 1
+CATCH_UP_PDF_LIMIT = 20
 
 _CENTS = Decimal("0.01")
 _HASH_PATTERN = re.compile(r"^[0-9a-f]{64}$")
@@ -140,6 +143,7 @@ class BatchRow:
 
     record_id: int
     member_name: str
+    month: str = ""
     guardian_name: str = ""
     season: str = ""
     status_label: str = ""
@@ -179,6 +183,16 @@ class BatchPreview:
     issuable_count: int
 
     @property
+    def through_month(self) -> str:
+        return self.rows[-1].month if self.rows else self.month
+
+    @property
+    def first_issue_count(self) -> int:
+        if self.through_month != self.month:
+            return min(self.issuable_count, CATCH_UP_PDF_LIMIT)
+        return self.issuable_count
+
+    @property
     def selected_count(self) -> int:
         return len(self.rows)
 
@@ -193,6 +207,7 @@ class SelectedRow:
 
     record_id: int
     state_hash: str
+    month: str = ""
 
 
 @dataclass(frozen=True)
@@ -203,6 +218,26 @@ class PreviewSelection:
     series: str
     rows: tuple[SelectedRow, ...]
 
+    def confirmation_parts(self) -> list[PreviewSelection]:
+        """Bound synchronous PDF rendering using only the signed preview.
+
+        Splitting on live eligibility would shift the boundary on replay.
+        Excluded rows and existing documents have no hash and cannot issue.
+        """
+        if self.rows[-1].month == self.month:
+            return [self]
+        parts = []
+        start = count = 0
+        for index, row in enumerate(self.rows):
+            if not row.state_hash:
+                continue
+            if count == CATCH_UP_PDF_LIMIT:
+                parts.append(replace(self, rows=self.rows[start:index]))
+                start, count = index, 0
+            count += 1
+        parts.append(replace(self, rows=self.rows[start:]))
+        return parts
+
 
 @dataclass(frozen=True)
 class BatchOutcome:
@@ -211,6 +246,7 @@ class BatchOutcome:
     record_id: int
     member_name: str
     status: str
+    month: str = ""
     guardian_name: str = ""
     season: str = ""
     amount: Decimal | None = None
@@ -297,8 +333,25 @@ def document_facts(document: Any) -> dict[str, Any]:
     }
 
 
+def _covered_months(start: str, through_month: str) -> list[str]:
+    """Preserve the single-month preview, including its exclusion reasons."""
+    if not through_month:
+        return [start]
+    end = native_issuance.parse_month(through_month)
+    latest = native_issuance._next_month_start(timezone.localdate()).isoformat()[:7]
+    if end < start or end > latest:
+        raise native_issuance.InvalidMonth("through_month")
+    months = [start]
+    while months[-1] < end:
+        if len(months) >= 12:
+            raise native_issuance.InvalidMonth("through_month")
+        current = date.fromisoformat(f"{months[-1]}-01")
+        months.append(native_issuance._next_month_start(current).isoformat()[:7])
+    return months
+
+
 def build_preview(
-    *, month: object, record_ids: Iterable[int], series: str
+    *, month: object, record_ids: Iterable[int], series: str, through_month: str = ""
 ) -> BatchPreview:
     """Describe every selected record for ``month`` without writing anything.
 
@@ -308,18 +361,20 @@ def build_preview(
     preview can only offer rows the single writer would accept. Totals are kept
     per currency; amounts in different currencies are never added together.
     """
-    month_text = native_issuance.parse_month(month)
+    start = native_issuance.parse_month(month)
+    months = _covered_months(start, through_month)
     ids = list(dict.fromkeys(int(record_id) for record_id in record_ids))
     records = _record_map(ids)
 
     rows: list[BatchRow] = []
     totals: dict[str, Decimal] = {}
     issuable = 0
-    for record_id in ids:
+    for month_text, record_id in product(months, ids):
         existing = native_issuance.issued_document(record_id, month_text)
         if existing is not None:
             rows.append(
                 BatchRow(
+                    month=month_text,
                     eligible=True,
                     existing_number=existing.number_display,
                     existing_document_id=existing.pk,
@@ -333,6 +388,7 @@ def build_preview(
         if record is None:
             rows.append(
                 BatchRow(
+                    month=month_text,
                     record_id=record_id,
                     member_name=f"#{record_id}",
                     reason="record_missing",
@@ -341,6 +397,7 @@ def build_preview(
             continue
         row_currency = record.plan.currency or "EUR"
         base: dict[str, Any] = {
+            "month": month_text,
             "record_id": record.pk,
             "member_name": record.member.full_name,
             "guardian_name": record.member.guardian.display_name,
@@ -388,7 +445,7 @@ def build_preview(
         for currency, amount in sorted(totals.items())
     )
     return BatchPreview(
-        month=month_text,
+        month=start,
         series=series,
         rows=tuple(rows),
         totals=currency_totals,
@@ -415,7 +472,7 @@ def sign_preview(preview: BatchPreview) -> str:
                 "month": preview.month,
                 "series": preview.series,
                 "records": [
-                    {"id": row.record_id, "hash": row.state_hash}
+                    {"id": row.record_id, "hash": row.state_hash, "month": row.month}
                     for row in preview.rows
                 ],
             },
@@ -450,7 +507,7 @@ def load_preview(token: str) -> PreviewSelection:
         raise InvalidPreviewToken("preview_token")
 
     rows: list[SelectedRow] = []
-    seen: set[int] = set()
+    seen: set[tuple[int, str]] = set()
     for entry in raw_rows:
         if not isinstance(entry, dict):
             raise InvalidPreviewToken("preview_token")
@@ -467,10 +524,11 @@ def load_preview(token: str) -> PreviewSelection:
             state_hash and not _HASH_PATTERN.match(state_hash)
         ):
             raise InvalidPreviewToken("preview_token")
-        if record_id in seen:
+        covered = native_issuance.parse_month(entry.get("month", payload.get("month")))
+        if (record_id, covered) in seen:
             continue
-        seen.add(record_id)
-        rows.append(SelectedRow(record_id=record_id, state_hash=state_hash))
+        seen.add((record_id, covered))
+        rows.append(SelectedRow(record_id=record_id, state_hash=state_hash, month=covered))
 
     month = native_issuance.parse_month(payload.get("month"))
     return PreviewSelection(
@@ -574,6 +632,11 @@ def _confirm_row(
     try:
         state = native_issuance.build_state(record, month=month, series=series)
     except native_issuance.IneligibleInstallment as exc:
+        # Another issuer can commit between the evidence read and build_state.
+        if str(exc) == "already_issued":
+            existing = native_issuance.issued_document(selected.record_id, month)
+            if existing is not None:
+                return _already_issued(existing)
         # A row that is no longer issuable is reported (with its reason), not
         # attempted: the writer would reject it anyway.
         return _not_issuable(selected, reason=str(exc), facts=base)
@@ -647,13 +710,16 @@ def confirm_batch(
     native_issuance.require_issuance_actor(actor)
     records = _record_map(row.record_id for row in selection.rows)
     return tuple(
-        _confirm_row(
-            row,
-            month=selection.month,
-            series=series,
-            record=records.get(row.record_id),
-            actor=actor,
-            request=request,
+        replace(
+            _confirm_row(
+                row,
+                month=row.month or selection.month,
+                series=series,
+                record=records.get(row.record_id),
+                actor=actor,
+                request=request,
+            ),
+            month=row.month or selection.month,
         )
         for row in selection.rows
     )

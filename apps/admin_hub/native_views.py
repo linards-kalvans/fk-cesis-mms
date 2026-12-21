@@ -231,7 +231,7 @@ def native_delivery(request, application_pk: int, document_pk: int) -> HttpRespo
 
 
 # ---------------------------------------------------------------------------
-# W2 D2 — staff-confirmed batch issuance (one covered month, explicit rows)
+# W2 D2 — staff-confirmed batch issuance (explicit period and rows)
 # ---------------------------------------------------------------------------
 
 
@@ -395,14 +395,15 @@ def native_batch_preview(request) -> HttpResponse:
 
     try:
         preview = native_batch.build_preview(
-            month=month_raw, record_ids=record_ids, series=series
+            month=month_raw, record_ids=record_ids, series=series,
+            through_month=data.get("through_month", "").strip(),
         )
     except native_issuance.InvalidMonth:
         return _selection_form(
             request,
             series=series,
             month=month_raw,
-            error="Nederīgs mēnesis — izmantojiet formātu GGGG-MM.",
+            error="Nederīgs mēnesis vai periods. Izvēlieties līdz 12 secīgiem mēnešiem, vēlākais līdz nākamajam mēnesim.",
             status=400,
         )
 
@@ -442,8 +443,13 @@ def native_batch_confirm(request) -> HttpResponse:
         # A different TEST series means the previewed numbers are obsolete.
         return HttpResponse("series_changed", status=409, content_type="text/plain")
 
+    parts = selection.confirmation_parts()
+    part_text = request.POST.get("part", "1")
+    if part_text not in {str(number) for number in range(1, len(parts) + 1)}:
+        return HttpResponse("part", status=400, content_type="text/plain")
+    part = int(part_text)
     outcomes = native_batch.confirm_batch(
-        selection=selection, series=series, actor=request.user, request=request
+        selection=parts[part - 1], series=series, actor=request.user, request=request
     )
     rows = [
         native_batch.with_download_url(
@@ -458,6 +464,10 @@ def native_batch_confirm(request) -> HttpResponse:
         "hub_section": "invoices",
         "series": series,
         "month": selection.month,
+        "through_month": selection.rows[-1].month,
+        "part": part,
+        "part_count": len(parts),
+        "preview_token": request.POST["preview_token"],
         "rows": rows,
         "selection_url": reverse("admin_hub:native-batch-preview"),
         "invoices_url": reverse("admin_hub:invoices"),

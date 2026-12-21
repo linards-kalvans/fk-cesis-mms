@@ -11,7 +11,7 @@
 
   <div class="page-head" style="margin-bottom:16px">
     <div>
-      <h1 class="page-title">Partijas rezultāts — {{ month }}</h1>
+      <h1 class="page-title">Partijas rezultāts — {{ month }}{% if through_month != month %} – {{ through_month }}{% endif %}</h1>
       <p class="page-sub">
         Vietējā TEST sērija <strong>{{ series }}</strong> · nekas netika nosūtīts ·
         maksājumu statuss nav mainīts.
@@ -22,6 +22,9 @@
     </div>
   </div>
 
+  {% if part_count > 1 %}
+    <p>Šīs daļas rezultāts ({{ part }} no {{ part_count }}).</p>
+  {% endif %}
   <div class="stat-strip">
     <div class="stat stat--ok">
       <div class="stat__icon">&#10003;</div>
@@ -50,7 +53,7 @@
       <table class="grid batch-table">
         <thead>
           <tr>
-            <th>Biedrs</th><th>Vecāks</th><th>Sezona</th><th>Statuss</th>
+            <th>Biedrs</th><th>Vecāks</th><th>Sezona</th><th>Mēnesis</th><th>Statuss</th>
             <th class="num">Summa</th><th>Termiņš</th><th>Rēķins</th><th>Paskaidrojums</th>
           </tr>
         </thead>
@@ -60,6 +63,7 @@
               <td data-label="Biedrs"><strong>{{ row.member_name }}</strong></td>
               <td data-label="Vecāks">{{ row.guardian_name|default:"—" }}</td>
               <td data-label="Sezona">{{ row.season|default:"—" }}</td>
+              <td data-label="Mēnesis">{{ row.month }}</td>
               <td data-label="Statuss">
                 {% if row.status == "issued" %}
                   <span class="badge badge--sm badge--submitted">{{ row.status_label }}</span>
@@ -90,7 +94,7 @@
               <td data-label="Paskaidrojums">{% if row.reason %}<span class="muted">{{ row.reason_label }}</span>{% else %}—{% endif %}</td>
             </tr>
           {% empty %}
-            <tr><td colspan="8" class="muted" style="text-align:center;padding:22px">Nav rindu.</td></tr>
+            <tr><td colspan="9" class="muted" style="text-align:center;padding:22px">Nav rindu.</td></tr>
           {% endfor %}
         </tbody>
       </table>
@@ -99,7 +103,16 @@
 
   <div class="card__foot" style="border:1px solid var(--line);border-radius:20px;margin-top:16px">
     <a class="btn btn-secondary" href="{{ invoices_url }}">← Rēķini</a>
-    <a class="btn btn-secondary" href="{{ selection_url }}">Jauna partija</a>
+    {% if part < part_count %}
+      <form method="post" action="{% url 'admin_hub:native-batch-confirm' %}">
+        {% csrf_token %}
+        <input type="hidden" name="preview_token" value="{{ preview_token }}">
+        <input type="hidden" name="part" value="{{ part|add:1 }}">
+        <button type="submit" class="btn btn-red">Apstiprināt nākamo daļu ({{ part|add:1 }} no {{ part_count }})</button>
+      </form>
+    {% else %}
+      <a class="btn btn-secondary" href="{{ selection_url }}">Jauna partija</a>
+    {% endif %}
     <span class="card__spacer"></span>
     <span class="hint">Atkārtota apstiprināšana atgriež jau izsniegtos dokumentus bez izmaiņām.</span>
   </div>

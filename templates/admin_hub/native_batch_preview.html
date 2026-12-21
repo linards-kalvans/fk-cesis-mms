@@ -12,7 +12,7 @@
     <div>
       <h1 class="page-title">Testa rēķinu partija</h1>
       <p class="page-sub">
-        Vietējā TEST sērija <strong>{{ series }}</strong> · viens pārklātais mēnesis ·
+        Vietējā TEST sērija <strong>{{ series }}</strong> · līdz 12 mēnešiem ·
         apstiprināšana neko nenosūta.
       </p>
     </div>
@@ -33,7 +33,7 @@
         <section class="card">
           <div class="card__head">
             <span class="card__step">6</span>
-            <h2 class="anton">Priekšskatījums — {{ preview.month }}</h2>
+            <h2 class="anton">Priekšskatījums — {{ preview.month }}{% if preview.through_month != preview.month %} – {{ preview.through_month }}{% endif %}</h2>
           </div>
           <div class="card__body">
             <div class="callout" style="margin-bottom:14px">
@@ -59,7 +59,7 @@
                       <td data-label="Biedrs"><strong>{{ row.member_name }}</strong></td>
                       <td data-label="Vecāks">{{ row.guardian_name|default:"—" }}</td>
                       <td data-label="Sezona">{{ row.season|default:"—" }}</td>
-                      <td data-label="Mēnesis">{{ preview.month }}</td>
+                      <td data-label="Mēnesis">{{ row.month }}</td>
                       <td data-label="Izrakstīšana">{{ row.issue_date_display|default:"—" }}</td>
                       <td data-label="Termiņš">{{ row.due_date_display|default:"—" }}</td>
                       <td data-label="Summa" class="num">{% if row.eligible %}{{ row.amount_display }}{% else %}—{% endif %}</td>
@@ -101,7 +101,10 @@
               {% csrf_token %}
               <input type="hidden" name="preview_token" value="{{ preview_token }}">
               {% if preview.issuable_count %}
-                <button type="submit" class="btn btn-red">Apstiprināt un izsniegt {{ preview.issuable_count }} TEST rēķinus</button>
+                {% if preview.first_issue_count < preview.issuable_count %}
+                  <p>Rēķinus izsniegs pa daļām. Pēc katras daļas pārbaudiet rezultātu un apstipriniet nākamo daļu.</p>
+                {% endif %}
+                <button type="submit" class="btn btn-red">Apstiprināt un izsniegt {{ preview.first_issue_count }} TEST rēķinus</button>
               {% else %}
                 <span class="muted">Nav jaunu izsniedzamu rēķinu.</span>
               {% endif %}
@@ -115,7 +118,7 @@
           <h3 class="anton">Kopsavilkums</h3>
           <dl class="kv">
             <dt>Sērija</dt><dd>{{ series }}</dd>
-            <dt>Mēnesis</dt><dd>{{ preview.month }}</dd>
+            <dt>Periods</dt><dd>{{ preview.month }}{% if preview.through_month != preview.month %} – {{ preview.through_month }}{% endif %}</dd>
             <dt>Izvēlēti</dt><dd>{{ preview.selected_count }}</dd>
             <dt>Izsniedzami</dt><dd>{{ preview.issuable_count }}</dd>
             <dt>Kopā</dt>
@@ -128,13 +131,13 @@
     <section class="card">
       <div class="card__head">
         <span class="card__step">6</span>
-        <h2 class="anton">Izvēlieties mēnesi un rēķina ierakstus</h2>
+        <h2 class="anton">Izvēlieties periodu un rēķina ierakstus</h2>
       </div>
       <div class="card__body">
         <div class="callout" style="margin-bottom:14px">
           <span class="callout__icon">i</span>
           <span>
-            Izvēlieties mēnesi un ierakstus. Priekšskatījumā varēsiet pārbaudīt summas un lejupielādēt jau izsniegtos PDF.
+            Vairākiem mēnešiem norādiet arī beigu mēnesi. Abi mēneši ir iekļauti periodā. Priekšskatījumā varēsiet pārbaudīt summas un lejupielādēt jau izsniegtos PDF.
             Jaunus TEST rēķinus izsniegs tikai pēc apstiprināšanas.
           </span>
         </div>
@@ -148,6 +151,15 @@
               <select id="batch-month" name="month" required>
                 {% for value, label in month_options %}
                   <option value="{{ value }}"{% if value == default_month %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </span>
+            <span class="field-inline batch-month">
+              <label for="batch-through-month">Līdz</label>
+              <select id="batch-through-month" name="through_month">
+                <option value="">Tikai viens mēnesis</option>
+                {% for value, label in month_options %}
+                  <option value="{{ value }}">{{ label }}</option>
                 {% endfor %}
               </select>
             </span>
