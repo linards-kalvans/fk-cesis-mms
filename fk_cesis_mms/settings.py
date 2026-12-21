@@ -5,13 +5,15 @@ Task 1: minimal scaffold. Full settings will be fleshed out in later tasks.
 """
 
 import os
-from decimal import Decimal
+import sys
 from urllib.parse import urlparse
 
 import dj_database_url
 from dotenv import load_dotenv
 from django.core.exceptions import ImproperlyConfigured
 from pathlib import Path
+
+from fk_cesis_mms.w2_config import load_test_config, reconciliation_thresholds
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -267,11 +269,11 @@ NATIVE_INVOICE_TEST_CORRECTIONS_ENABLED = (
 )
 # Process-owned synthetic payment-state fixture allowlist. Shape:
 # {str(document_id): {source_id: state}}. Never writable by HTTP and empty by
-# default; only test settings populate it.
+# default; the persistent TEST configuration or isolated tests may populate it.
 NATIVE_INVOICE_TEST_EVIDENCE_FIXTURES: dict[str, dict[str, str]] = {}
 # Process-owned synthetic termination evidence allowlist. Shape:
 # {str(billing_record_id): source_id}. Never writable by HTTP and empty by
-# default; only test settings populate it.
+# default; the persistent TEST configuration or isolated tests may populate it.
 NATIVE_INVOICE_TEST_TERMINATION_FIXTURES: dict[str, str] = {}
 
 # Native payment reconciliation (W2 D5). Off by default: receipt entry,
@@ -309,7 +311,7 @@ NATIVE_INVOICE_TEST_STATEMENT_IMPORT_ENABLED = (
 )
 NATIVE_INVOICE_TEST_STATEMENT_ACCOUNTS: dict[str, str] = {}
 # A configured source is pinned to FiDAViSta. Supply a stable, private
-# 32-byte key as lowercase hex via the TEST settings override.
+# 32-byte key as lowercase hex via the persistent TEST configuration.
 NATIVE_INVOICE_TEST_FIDAVISTA_KEYS: dict[str, str] = {}
 
 # Localization / time zone. Datetimes are stored in UTC (USE_TZ); TIME_ZONE is
@@ -427,9 +429,7 @@ Q_CLUSTER = {
 
 # TEST reconciliation advice. Empty key disables payer recognition.
 W2_PAYER_KEY = os.environ.get("W2_PAYER_KEY", "")
-W2_EXCESS_MIN = Decimal(os.environ.get("W2_EXCESS_MIN", "10"))
-W2_EXCESS_RATIO = Decimal(os.environ.get("W2_EXCESS_RATIO", "0.25"))
-W2_REVIEW_DAYS = int(os.environ.get("W2_REVIEW_DAYS", "14"))
+W2_EXCESS_MIN, W2_EXCESS_RATIO, W2_REVIEW_DAYS = reconciliation_thresholds()
 
 
 def _w2_switch(name: str) -> bool:
@@ -456,3 +456,8 @@ if not W2_NATIVE_ONLY and (
     W2_OPERATIONS_READY or W2_ISSUANCE_ENABLED or W2_DELIVERY_ENABLED or W2_TEST_MAIL_DIRECTORY
 ):
     raise ImproperlyConfigured("W2 operating switches require W2_NATIVE_ONLY")
+
+W2_TEST_CONFIG_FILE = os.getenv("W2_TEST_CONFIG_FILE")
+if W2_TEST_CONFIG_FILE is not None:
+    DEFAULT_EXCEPTION_REPORTER_FILTER = "fk_cesis_mms.w2_debug.W2ExceptionReporterFilter"
+    globals().update(load_test_config(sys.modules[__name__]))

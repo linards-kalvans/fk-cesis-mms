@@ -65,6 +65,7 @@ from apps.billing.example_invoice import (
     _pin_font_timestamps,
     _read_logo,
 )
+from apps.billing.test_contract import TEST_SERIES_PATTERN as SERIES_PATTERN
 from apps.core.audit import record_audit_event
 from apps.core.models import AuditEvent
 
@@ -78,11 +79,6 @@ _BASE_DIR = Path(__file__).resolve().parents[2]
 DUE_DAY = 10
 
 MONTH_PATTERN = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")
-# Enabling this local slice requires an explicitly non-legal TEST series. A
-# normal legal-looking series (for example MMS-2026 or FKC) is rejected so the
-# workflow cannot be switched on as if it were production invoicing.
-SERIES_PATTERN = re.compile(r"^TEST-[A-Z0-9][A-Z0-9-]{0,26}$")
-
 ISSUE_PERMISSION = "billing.issue_native_invoice"
 
 PREVIEW_SALT = "billing.native-invoice.preview"

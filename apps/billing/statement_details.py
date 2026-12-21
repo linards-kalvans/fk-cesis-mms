@@ -29,6 +29,12 @@ def audit(actor, original):
     )
 
 
+def payer_account(node, *, fidavista: bool) -> str:
+    if fidavista:
+        return bank._unique_path(node, "CPartySet", "AccNo")
+    return bank._unique_path(node, "NtryDtls", "TxDtls", "RltdPties", "DbtrAcct", "Id", "IBAN")
+
+
 def _read(actor, source, data, original=None, include_digest=False):
     account = bank.configured_accounts()[source]
     key = bank._fidavista_key(source)
@@ -51,15 +57,14 @@ def _read(actor, source, data, original=None, include_digest=False):
     }
     for index, node in enumerate(parsed.entries):
         path = bank._unique_path
+        digest_number = payer_account(node, fidavista=key is not None)
         if key:
             name = path(node, "CPartySet", "AccHolder", "Name")
             purpose = path(node, "PmtInfo")
-            number = path(node, "CPartySet", "AccNo")
-            digest_number = number
+            number = digest_number
         else:
             tx = ("NtryDtls", "TxDtls")
             name = path(node, *tx, "RltdPties", "Dbtr", "Nm")
-            digest_number = path(node, *tx, "RltdPties", "DbtrAcct", "Id", "IBAN")
             number = digest_number or path(
                 node, *tx, "RltdPties", "DbtrAcct", "Id", "Othr", "Id"
             )

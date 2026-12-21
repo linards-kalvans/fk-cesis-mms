@@ -279,7 +279,19 @@ def recipient_verified(account, email: str) -> bool:
     )
 
 
-def recipient_for(document) -> str:
+def is_synthetic_recipient(email: str) -> bool:
+    local, separator, domain = email.partition("@")
+    return bool(
+        separator
+        and local
+        and "@" not in domain
+        and not any(char.isspace() for char in email)
+        and domain.endswith(SYNTHETIC_DOMAIN)
+        and len(domain) > len(SYNTHETIC_DOMAIN)
+    )
+
+
+def recipient_for_record(record) -> str:
     """Resolve the current synthetic recipient from the canonical relations.
 
     Ownership is ParentAccount → Guardian → Member → BillingRecord → document.
@@ -287,24 +299,19 @@ def recipient_for(document) -> str:
     must carry durable verification evidence for that exact current address;
     anything else is refused before side effects.
     """
-    account = document.billing_record.member.guardian.parent_account
+    account = record.member.guardian.parent_account
     if account is None or not account.is_active:
         raise DeliveryRejected("recipient_unavailable", 409)
     email = str(account.email or "").strip().lower()
-    local, separator, domain = email.partition("@")
-    if (
-        not separator
-        or not local
-        or not domain
-        or "@" in domain
-        or any(char.isspace() for char in email)
-        or not domain.endswith(SYNTHETIC_DOMAIN)
-        or len(domain) <= len(SYNTHETIC_DOMAIN)
-    ):
+    if not is_synthetic_recipient(email):
         raise DeliveryRejected("recipient_not_synthetic", 422)
     if not recipient_verified(account, email):
         raise DeliveryRejected("recipient_unverified", 422)
     return email
+
+
+def recipient_for(document) -> str:
+    return recipient_for_record(document.billing_record)
 
 
 def site_origin() -> str:

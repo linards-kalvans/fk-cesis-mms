@@ -74,11 +74,15 @@ def blocked_reason(operation: str = "operations") -> str:
     return ""
 
 
-def under_public_root(path: Path) -> bool:
+def public_roots() -> tuple[Path, ...]:
     roots = [settings.MEDIA_ROOT, settings.STATIC_ROOT]
     roots.extend(
         entry[1] if isinstance(entry, (tuple, list)) else entry
         for entry in settings.STATICFILES_DIRS
     )
+    return tuple(Path(root).resolve() for root in roots if root)
+
+
+def under_public_root(path: Path) -> bool:
     resolved = path.resolve()
-    return any(resolved.is_relative_to(Path(root).resolve()) for root in roots if root)
+    return any(resolved.is_relative_to(root) for root in public_roots())

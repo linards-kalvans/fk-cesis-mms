@@ -45,6 +45,7 @@ from apps.billing.models import (
     NativePaymentAllocation,
 )
 from apps.billing.native_balances import riga_today
+from apps.billing.test_contract import EVIDENCE_UNKNOWN, EVIDENCE_VERIFIED_ZERO
 from apps.core.audit import record_audit_event
 from apps.core.models import AuditEvent
 
@@ -55,8 +56,6 @@ TERMINATION_PREVIEW_SALT = "billing.native-correction.termination-preview"
 PREVIEW_MAX_AGE_SECONDS = 24 * 60 * 60
 MAX_AMOUNT_RAW_LENGTH = 32
 MAX_REASON_LENGTH = 2000
-
-EVIDENCE_VERIFIED_ZERO = "verified_zero"
 
 KIND_LABELS = {
     "credit": "Kredīts",
@@ -201,6 +200,11 @@ def _fixture_entries(document: Any) -> dict[str, str]:
     entries = allowlist.get(str(getattr(document, "pk", "")))
     if not isinstance(entries, dict):
         return {}
+    if getattr(settings, "W2_TEST_CONFIG_FILE", ""):
+        from .w2_history import synthetic_fixture_document
+
+        if not synthetic_fixture_document(document):
+            return {}
     return {
         str(key): value
         for key, value in entries.items()
@@ -283,7 +287,7 @@ def record_synthetic_payment_evidence(
     _require_evidence_boundary(actor)
     if not _is_test_document(document):
         raise ValueError("test_document_required")
-    if not isinstance(state, str) or not state.strip() or state == EVIDENCE_VERIFIED_ZERO:
+    if state != EVIDENCE_UNKNOWN:
         raise ValueError("invalid_evidence_state")
     _require_allowlisted(document, source_id, state)
     with transaction.atomic():
@@ -306,6 +310,11 @@ def _termination_fixture_source(record: Any) -> str | None:
     source = mapping.get(str(getattr(record, "pk", "")))
     if not isinstance(source, str) or not source.strip() or source != source.strip():
         return None
+    if getattr(settings, "W2_TEST_CONFIG_FILE", ""):
+        from .w2_history import synthetic_fixture_record
+
+        if not synthetic_fixture_record(record):
+            return None
     return source
 
 
