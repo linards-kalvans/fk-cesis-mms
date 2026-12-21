@@ -1,6 +1,6 @@
 # Native billing readiness and review record
 
-21 December 2026 · local TEST candidate on dev, based on b8d8a65. **Keep live operations closed.** The owner accepted the functional LAN TEST workflows through batch, classification, payer recognition and the register. The new safeguards and recovery drill have separate acceptance. See the [rehearsal](w2-d9-rehearsal.md), [recovery runbook](w2-recovery.md), [legacy inventory](w2-legacy-fence.md) and [owner record](w2-native-billing-delivery-plan.md).
+21 December 2026 · local TEST commit `35f1856` on `dev`, based on `b8d8a65`. **Keep live operations closed.** The owner accepted the functional LAN TEST workflows through batch, classification, payer recognition and the register. The nine-check owner sign-off below covers the financial integrity walkthrough. The recovery drill remains engineering evidence pending formal acceptance. See the [rehearsal](w2-d9-rehearsal.md), [recovery runbook](w2-recovery.md), [legacy inventory](w2-legacy-fence.md) and [owner record](w2-native-billing-delivery-plan.md).
 
 ## Financial integrity candidate
 

@@ -1,10 +1,10 @@
 # Reconciliation intelligence in local TEST
 
-The owner accepted reassessment and excess detection on LAN TEST on 2026-12-18 and the one-click allocation and payer consent walkthrough on 2026-12-19. The owner completed LAN TEST acceptance on 2026-12-19. The 2026-12-18 DEC-6 sign-off covers the earlier worklist. Use synthetic files only. Live bank field validation, retention approval, accountant review and deployment remain separate.
+The owner accepted reassessment and excess detection on LAN TEST on 2026-12-18 and the one-click allocation and payer consent walkthrough on 2026-12-19. On 21 December the owner confirmed direct allocation and passed all nine [financial integrity checks](w2-readiness.md#financial-integrity-candidate) on the candidate committed as `35f1856`. The 2026-12-18 DEC-6 sign-off covers the earlier worklist. Use synthetic files only. Live bank field validation, retention approval, accountant review and deployment remain separate.
 
 ## Setup and authority
 
-Start with the [DEC-6 setup](w2-dec-6-operations.md#access-and-setup) and a disposable PostgreSQL 18 database. Run `uv run python manage.py migrate` to apply billing 0032 and 0033 and core 0024 after the DEC-6 migrations. There is no data backfill. Run `uv run python manage.py check`. Existing TEST gates, configured sources and series still apply.
+Start with the [DEC-6 setup](w2-dec-6-operations.md#access-and-setup) and a disposable PostgreSQL 18 database. Pause all receipt writers before upgrading. Run `uv run python manage.py migrate --noinput` through billing 0036 and core 0024. Migration 0035 leaves earlier camt bindings blank. The first new import for a source requires verification of its unbound history against retained, unexpired originals. Migration 0036 backfills distinct EUR source identifiers in a separate table without changing receipts or creating payer links. Run `uv run python manage.py check` and restart all processes on the same release before resuming receipt entry. Existing TEST gates, configured sources and series still apply.
 
 - Staff with `allocate_native_payment_receipt` can refresh, inspect suggestions and explain discrepancies. Recording, classification, reversal and export still have separate grants.
 - Reading bank evidence and remembering payers also require the statement import boundary, `import_native_statement` and `retain_native_statement`. Existing account masking applies. Bank search stays in POST bodies. Original reads are audited. Reconciliation, link and decision actions do not grant portal or document rights.
@@ -13,6 +13,8 @@ Start with the [DEC-6 setup](w2-dec-6-operations.md#access-and-setup) and a disp
 - Keep links only while needed for the synthetic exercise. Use **Saglabātie maksātāji → Atsaukt** for each supporting receipt when correcting a link or ending the exercise. Revocation clears the digest immediately. Redacted audit events and the receipt/member decision history remain. To rotate, revoke all active links before replacing the secret, restart all processes and destroy the previous key. A key change alone prevents recognition but leaves old digests stored. Relearn only from verified allocations with fresh explicit consent. This lifecycle is independent of the six-month original purge. Purging originals removes the ability to identify that payment's account from the file. No account copy is retained by this feature.
 
 ## Reassessment and review
+
+A future-valued receipt appears immediately. Staff can allocate it from the bank value date in Europe/Riga. An earlier allocation made under a previous build reserves invoice capacity until that date. Check the displayed reservation before confirming another payment.
 
 **Saskaņošana → Nesadalītie** keeps its all-date default. **Atjaunot izvērtējumu** rebuilds the review list. **Jāpārbauda** is an advisory worklist separate from technical quarantine in **Izraksts**. Opening a payment shows current balances, suggestions and manual search. Use the linked reversal preview and confirmation to undo a mistake, then allocate again. **Atzīmēt avansu** and **Noraidīt** record an explanation only. Neither changes D6 balances, sends a message or posts money.
 

@@ -1,10 +1,10 @@
 # D8 native-only operation and recovery
 
-Local engineering candidate, 2026-12-19. Use with the [legacy inventory](w2-legacy-fence.md), [D9 rehearsal](w2-d9-rehearsal.md), [release gates](w2-readiness.md) and [bank retention rules](w2-dec-6-operations.md). No live operations, infrastructure changes or DEC-8 design have been approved.
+Local TEST runbook for `35f1856`, 21 December 2026. Use with the [legacy inventory](w2-legacy-fence.md), [D9 rehearsal](w2-d9-rehearsal.md), [release gates](w2-readiness.md) and [bank retention rules](w2-dec-6-operations.md). No live operations, infrastructure changes or DEC-8 design have been approved.
 
 ## Operating modes
 
-Web, workers and management commands must use the same release, database, storage roots, keys and switches. Apply billing migration 0034 before starting processes. Do not mix old binaries with this schema during cutover. Use true/false or 1/0. Invalid switch values and contradictory legacy configuration stop startup.
+Web, workers and management commands must use the same release, database, storage roots, keys and switches. For a TEST upgrade, pause manual receipt entry, statement imports and quarantine decisions before migrating. Follow the [DEC-6 cutover procedure](w2-dec-6-operations.md#access-and-setup) and run `uv run python manage.py migrate --noinput` through billing 0036. Migration 0034 adds the recovery hold, 0035 adds the camt account binding and 0036 records existing EUR receipt sources. Verify with `uv run python manage.py migrate --check` and restart all processes on the same release before resuming permitted work. Keep any recovery hold in place. Use true/false or 1/0. Invalid switch values and contradictory legacy configuration stop startup.
 
 | Setting | Meaning |
 | --- | --- |

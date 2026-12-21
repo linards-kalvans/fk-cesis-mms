@@ -19,6 +19,8 @@ Do **not** use archived implementation plans for current planning unless user ex
 
 ### W2 native billing — local TEST acceptance
 
+- On 21 December 2026 the owner passed all nine [financial integrity checks](w2-readiness.md#financial-integrity-candidate) on the LAN TEST candidate committed as `35f1856`. The December register and CSV agreed on €125 received, €100 allocated, €25 unallocated and €0 outstanding. The [upgrade procedure](w2-dec-6-operations.md#access-and-setup) covers billing migrations 0035 and 0036.
+
 - 2026-12-19 local development adds a native-only fence, separate financial controls, read-only preflight, billing migration 0034 and an isolated PostgreSQL 18 recovery exercise. The [D9 rehearsal](w2-d9-rehearsal.md) and [approval matrix](w2-readiness.md) distinguish the earlier functional LAN sign-off from review of these additions. Formal F1–F3, DEC-8 and live authorization remain open.
 
 - DEC-6 development signed off for local TEST on 2026-12-18 at `07273d4`. The owner accepted the [reconciliation worklist](w2-dec-6-operations.md#lan-acceptance), including payment inspection, classification and paginated search. Local D4–D7 workflows are available in TEST. The owner accepted the batch walkthrough on 19 December, the parent overview on 20 December and direct invoice-amount confirmation on 21 December 2026.
@@ -139,7 +141,7 @@ Open items requiring attention:
 5. **P22 digest:** local PostgreSQL verification passed; GitHub CI rerun and LAN/email acceptance pending.
 6. **M6:** production env / second-host, scheduled off-host backups, integration config docs, final security checklist.
 7. **P23 medical permits:** DEV complete + LAN acceptance COMPLETE — signed off 2026-09-18. Automated gate: 2632 passed, ruff/mypy/makemigrations clean. P16-A integration gate resolved; audit migration `core/0012` cleanly depends on `core/0009`.
-8. **W2 native billing.** The current reconciliation worklist passed LAN acceptance. The owner accepted [reassessment and excess detection](w2-reconciliation-intelligence.md#owner-lan-walkthrough) on 2026-12-18. The one-click allocation and payer consent walkthrough passed on 2026-12-19. The owner accepted [TEST batch invoicing](w2-native-billing-delivery-plan.md#staff-workflow-in-admin-hub) on 2026-12-19. The owner accepted the remaining reconciliation walkthrough on 2026-12-19. For launch, complete the read-only inventory and accountant decisions, then verify native recovery (D8) and integrated rehearsal (D9). Monthly automation (D10) follows separately.
+8. **W2 native billing.** The current reconciliation worklist passed LAN acceptance. The owner accepted [reassessment and excess detection](w2-reconciliation-intelligence.md#owner-lan-walkthrough) on 2026-12-18. The one-click allocation and payer consent walkthrough passed on 2026-12-19. The owner accepted [TEST batch invoicing](w2-native-billing-delivery-plan.md#staff-workflow-in-admin-hub) on 2026-12-19. The owner accepted the remaining reconciliation walkthrough on 2026-12-19. The owner passed the [nine financial integrity checks](w2-readiness.md#financial-integrity-candidate) on 21 December. Launch still requires the read-only inventory, accountant decisions and formal acceptance of native recovery (D8) and integrated rehearsal (D9). Monthly automation (D10) follows separately.
 
 ---
 
