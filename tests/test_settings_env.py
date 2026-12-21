@@ -493,3 +493,21 @@ class TestAgreementDocumentModeSettingsExposed:
             tmp_path, "AGREEMENT_DOCUMENT_MODE=docuseal\n"
         )
         assert snapshot["agreement_document_mode"] == "docuseal"
+
+
+def test_w2_switches_are_isolated_from_runner(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.setenv("W2_NATIVE_ONLY", "true")
+    monkeypatch.setenv("INVOICE_NINJA_API_URL", "https://example.invalid")
+    (tmp_path / ".env").write_text("SITE_URL=https://fixture.invalid\n")
+    assert _run_helper(tmp_path)["site_url"] == "https://fixture.invalid"
+
+
+def test_native_mode_refuses_legacy_adapter_at_startup(tmp_path):
+    import pytest
+
+    (tmp_path / ".env").write_text(
+        "W2_NATIVE_ONLY=true\nINVOICE_NINJA_API_URL=https://example.invalid\n"
+    )
+    with pytest.raises(RuntimeError, match="Remove legacy provider configuration"):
+        _run_helper(tmp_path)

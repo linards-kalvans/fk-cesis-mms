@@ -178,6 +178,13 @@ def is_test_document(document: Any) -> bool:
 _is_test_document = is_test_document
 
 
+def _require_operations_open() -> None:
+    from apps.billing.controls import blocked_reason
+
+    if reason := blocked_reason():
+        raise CorrectionRejected(reason, 409)
+
+
 def _require_correction_actor(actor: Any) -> None:
     if not corrections_enabled():
         raise CorrectionRejected("corrections_disabled", 403)
@@ -254,6 +261,7 @@ def record_synthetic_zero_evidence(*, document, actor, source_id):
     with transaction.atomic():
         _record, locked = _lock_record_and_document(document.pk)
         _require_allowlisted(locked, source_id, EVIDENCE_VERIFIED_ZERO)
+        _require_operations_open()
         evidence, _created = NativeInvoicePaymentEvidence.objects.get_or_create(
             document=locked,
             source_id=source_id,
@@ -279,6 +287,7 @@ def record_synthetic_payment_evidence(
     with transaction.atomic():
         _record, locked = _lock_record_and_document(document.pk)
         _require_allowlisted(locked, source_id, state)
+        _require_operations_open()
         evidence, _created = NativeInvoicePaymentEvidence.objects.get_or_create(
             document=locked,
             source_id=source_id,
@@ -336,6 +345,7 @@ def record_synthetic_termination_evidence(*, record, actor, source_id):
         )
         if conflicting:
             raise CorrectionRejected("termination_evidence_conflict", 409)
+        _require_operations_open()
         evidence, _created = NativeInvoiceTerminationEvidence.objects.get_or_create(
             record=locked,
             source_id=source_id,
@@ -1058,6 +1068,7 @@ def confirm_document_correction(
         _validate_document_correction(
             document, kind=kind, amount=amount_value, state=state
         )
+        _require_operations_open()
         correction = NativeInvoiceCorrection.objects.create(
             billing_record=record,
             covered_month=document.covered_month,
@@ -1607,6 +1618,7 @@ def confirm_termination_correction(
         if _fingerprint(state) != state_hash:
             raise CorrectionRejected("stale_preview", 409)
 
+        _require_operations_open()
         created: list[NativeInvoiceCorrection] = []
         for item in items:
             if item.kind == NativeInvoiceCorrection.Kind.CREDIT:

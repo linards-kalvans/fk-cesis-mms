@@ -1028,6 +1028,7 @@ def billing_view(request, pk: int):
 
     from apps.admin_hub import invoices as invoice_queries
     from apps.admin_hub.native import native_panel
+    from apps.integrations.invoice_platform import legacy_billing_blocked
     from apps.admin_hub.pipeline import (
         build_pipeline,
         load_pipeline_objects,
@@ -1094,6 +1095,7 @@ def billing_view(request, pk: int):
             # Local TEST-only native invoicing: discoverable on the surface
             # staff already use for this member's invoices. The block renders
             # only with the issuance capability and a configured TEST series.
+            "legacy_billing_blocked": legacy_billing_blocked(),
             **native_panel(request, application, record),
         },
     )
@@ -1108,12 +1110,22 @@ def invoices_view(request):
     from apps.admin_hub import invoices as invoice_queries
     from apps.billing import native_issuance
 
-    tab = invoice_queries.normalize_invoice_tab(request.GET.get("tab"))
-    queryset = invoice_queries.invoice_queryset(tab)
-    # Totals come from the unpaged queryset on purpose: they report money owed,
-    # so a figure describing only the current page would understate it.
-    totals = invoice_queries.invoice_totals(queryset)
-    rows, page_obj = invoice_queries.invoice_page(queryset, request.GET.get("page"))
+    native = settings.W2_NATIVE_ONLY
+    if native:
+        from django.core.exceptions import PermissionDenied
+
+        if not native_issuance.user_can_issue(request.user):
+            raise PermissionDenied
+        tab, totals, rows, page_obj = invoice_queries.native_list(
+            request.GET.get("tab"), request.GET.get("page")
+        )
+    else:
+        tab = invoice_queries.normalize_invoice_tab(request.GET.get("tab"))
+        queryset = invoice_queries.invoice_queryset(tab)
+        # Totals come from the unpaged queryset on purpose: they report money owed,
+        # so a figure describing only the current page would understate it.
+        totals = invoice_queries.invoice_totals(queryset)
+        rows, page_obj = invoice_queries.invoice_page(queryset, request.GET.get("page"))
     # The batch entry needs both the issuance capability and an explicit TEST
     # series; without either the confirmation endpoint 404s, so the link hides
     # rather than leading to a dead end.
@@ -1123,13 +1135,14 @@ def invoices_view(request):
         and native_issuance.user_can_issue(request.user)
         else ""
     )
-    return render(
+    response = render(
         request,
         "admin_hub/invoices.html",
         {
             "hub_section": "invoices",
             "tab": tab,
-            "tabs": invoice_queries.INVOICE_TABS,
+            "native": native,
+            "tabs": invoice_queries.NATIVE_TABS if native else invoice_queries.INVOICE_TABS,
             "totals": totals,
             "rows": rows,
             "page_obj": page_obj,
@@ -1145,6 +1158,9 @@ def invoices_view(request):
             "native_batch_url": native_batch_url,
         },
     )
+    if native:
+        response["Cache-Control"] = "private, no-store"
+    return response
 
 
 @staff_member_required

@@ -909,6 +909,12 @@ class RegistrationApplicationAdmin(admin.ModelAdmin):
                 )
                 return self._after_review_redirect(request, object_id)
             except DiscontinuationInvoiceError as exc:
+                from apps.billing.controls import SAFETY_LABELS
+                from apps.integrations.invoice_platform import LEGACY_BILLING_DISABLED_MESSAGE
+
+                if str(exc) in (*SAFETY_LABELS.values(), LEGACY_BILLING_DISABLED_MESSAGE):
+                    self.message_user(request, str(exc), level=messages.ERROR)
+                    return self._after_review_redirect(request, object_id)
                 raw = str(exc)
                 if raw == "one or more selected invoices are foreign to this member":
                     latvian = (

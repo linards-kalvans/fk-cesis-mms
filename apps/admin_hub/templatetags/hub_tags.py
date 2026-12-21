@@ -59,3 +59,13 @@ def open_quarantine_count(context):
     from apps.billing.quarantine_review import queue
 
     return queue(context["request"].user).count()
+
+
+@register.simple_tag(takes_context=True)
+def invoices_visible(context):
+    from django.conf import settings
+    from apps.billing import native_issuance
+
+    return not settings.W2_NATIVE_ONLY or native_issuance.user_can_issue(
+        getattr(context.get("request"), "user", None)
+    )

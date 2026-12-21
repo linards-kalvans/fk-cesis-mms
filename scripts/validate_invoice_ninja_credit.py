@@ -105,6 +105,12 @@ def _mutate_probe(api_url: str, api_key: str) -> None:
 
 def main() -> None:
     _load_env()
+    # This standalone historical probe bypasses the Django adapter.
+    if any(
+        os.environ.get(name, "false").lower() not in ("0", "false")
+        for name in ("W2_NATIVE_ONLY", "W2_RECOVERY_REQUIRED", "W2_FINANCIAL_PAUSED")
+    ):
+        raise SystemExit("The legacy sandbox probe is disabled in this runtime.")
     api_url = _env("INVOICE_NINJA_API_URL").rstrip("/")
     api_key = _env("INVOICE_NINJA_API_KEY")
 

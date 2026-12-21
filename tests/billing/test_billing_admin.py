@@ -505,3 +505,68 @@ def test_admin_override_audit_emitted(active_plan, guardian, staff_client):
 
     # Assert no free-text behavior — "Student discount" not in metadata.
     assert "Student discount" not in str(audit.metadata)
+
+
+def test_pause_refuses_direct_admin_plan_delete_and_billing_override(
+    active_plan, guardian, staff_client, settings
+):
+    from django.urls import reverse
+
+    from apps.billing.models import BillingRecord, MembershipPlan
+    from apps.members.models import Member
+
+    member = Member.objects.create(full_name="Synthetic test", guardian=guardian)
+    record = BillingRecord.objects.create(
+        member=member,
+        plan=active_plan,
+        season=active_plan.season,
+        base_amount=active_plan.annual_amount,
+        final_amount=active_plan.annual_amount,
+        status=BillingRecord.Status.DRAFT,
+    )
+    settings.W2_FINANCIAL_PAUSED = True
+    response = staff_client.post(
+        reverse("admin:billing_billingrecord_change", args=[record.pk]),
+        {
+            "manual_amount_override": "250.00",
+            "manual_override_reason": "Synthetic override",
+            "status": BillingRecord.Status.DRAFT,
+            "invoices-TOTAL_FORMS": "0",
+            "invoices-INITIAL_FORMS": "0",
+            "invoices-MIN_NUM_FORMS": "0",
+            "invoices-MAX_NUM_FORMS": "0",
+        },
+        follow=True,
+    )
+    record.refresh_from_db()
+    assert record.manual_amount_override is None
+    assert "Finanšu darbības ir apturētas".encode() in response.content
+    assert staff_client.post(
+        reverse("admin:billing_membershipplan_delete", args=[active_plan.pk]),
+        {"post": "yes"},
+    ).status_code == 403
+    assert MembershipPlan.objects.filter(pk=active_plan.pk).exists()
+
+
+def test_bulk_delete_rechecks_after_confirmation(active_plan, staff_client, monkeypatch, settings):
+    from django.contrib.admin.models import LogEntry
+    from django.urls import reverse
+
+    from apps.billing.admin import MembershipPlanAdmin
+    from apps.billing.models import MembershipPlan
+
+    original = MembershipPlanAdmin.log_deletions
+
+    def pause_after_log(self, request, queryset):
+        original(self, request, queryset)
+        settings.W2_FINANCIAL_PAUSED = True
+
+    monkeypatch.setattr(MembershipPlanAdmin, "log_deletions", pause_after_log)
+    count = LogEntry.objects.count()
+    response = staff_client.post(
+        reverse("admin:billing_membershipplan_changelist"),
+        {"action": "delete_selected", "post": "yes", "_selected_action": active_plan.pk},
+    )
+    assert response.status_code == 403
+    assert MembershipPlan.objects.filter(pk=active_plan.pk).exists()
+    assert LogEntry.objects.count() == count

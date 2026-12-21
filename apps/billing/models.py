@@ -7,6 +7,7 @@ arrive in Slice B.
 from __future__ import annotations
 
 from decimal import Decimal
+import uuid
 
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
@@ -1022,6 +1023,16 @@ class NativeReceiptReview(models.Model):
     fingerprint = models.CharField(max_length=64)
     action = models.CharField(max_length=12)
     reason = models.CharField(max_length=16)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        default_permissions = ()
+
+
+class RecoveryHold(models.Model):
+    """Database-local interlock. No application route may clear a hold."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

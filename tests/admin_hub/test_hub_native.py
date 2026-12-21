@@ -62,11 +62,11 @@ def form_inputs(response) -> dict[str, str]:
 
 
 def url(name: str, *args) -> str:
-    return reverse("admin_hub:native-" + name, args=args)
+    return str(reverse("admin_hub:native-" + name, args=args))
 
 
 def billing_url(application) -> str:
-    return reverse("admin_hub:billing", args=[application.pk])
+    return str(reverse("admin_hub:billing", args=[application.pk]))
 
 
 # ---------------------------------------------------------------------------

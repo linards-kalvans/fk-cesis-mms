@@ -506,3 +506,130 @@ def test_admin_save_refuses_override_after_concurrent_confirmation(member, monke
     assert record.final_amount == Decimal("300.00")
     assert "Apstiprinātiem ierakstiem pārēķins nav pieejams." in messages_sent
     assert "Apstiprinātu ierakstu nevar pārvērst melnrakstā." in messages_sent
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_sibling_signings_rank_in_commit_order(member, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from django.db import close_old_connections, connection
+
+    from apps.billing import services as billing_services
+    from apps.members.models import Member
+
+    if connection.vendor != "postgresql":
+        pytest.skip("PostgreSQL row locks required")
+
+    sibling = Member.objects.create(full_name="Synthetic sibling", guardian=member.guardian)
+    plan = _plan()
+    first, second = [
+        Agreement.objects.create(
+            member=child,
+            state=Agreement.State.GENERATED,
+            generated_at=timezone.now(),
+            billing_plan=plan,
+            first_billing_month="2026-09",
+        )
+        for child in (member, sibling)
+    ]
+    first_drafted = Event()
+    release_first = Event()
+    second_started = Event()
+    second_drafted = Event()
+    original = billing_services.create_draft_billing_for_member
+
+    def observe_draft(child, agreement):
+        if agreement.pk == first.pk:
+            first_drafted.set()
+            assert release_first.wait(10)
+        else:
+            second_drafted.set()
+        return original(child, agreement)
+
+    def sign(pk):
+        close_old_connections()
+        try:
+            _set_pg_session_timeouts()
+            row = Agreement.objects.get(pk=pk)
+            if pk == second.pk:
+                second_started.set()
+            mark_agreement_signed(row, actor=None)
+        finally:
+            connection.close()
+
+    monkeypatch.setattr(billing_services, "create_draft_billing_for_member", observe_draft)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first_result = pool.submit(sign, first.pk)
+        try:
+            assert first_drafted.wait(10)
+            second_result = pool.submit(sign, second.pk)
+            assert second_started.wait(10)
+            assert not second_drafted.wait(0.5)
+        finally:
+            release_first.set()
+        first_result.result(timeout=10)
+        second_result.result(timeout=10)
+
+    first.refresh_from_db()
+    second.refresh_from_db()
+    assert first.signed_at < second.signed_at
+    assert BillingRecord.objects.get(member=member).sibling_discount_percent_applied == Decimal("0")
+    assert BillingRecord.objects.get(member=sibling).sibling_discount_percent_applied == Decimal("50")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_signing_allows_concurrent_billing_record_foreign_key_check(member, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from django.db import close_old_connections, connection
+
+    from apps.agreements import services as agreement_services
+    from apps.billing.services import renew_member_billing
+    from apps.members.models import Guardian
+
+    if connection.vendor != "postgresql":
+        pytest.skip("PostgreSQL row locks required")
+
+    plan = _plan()
+    renewal_plan = _plan(season="2027/2028")
+    agreement = Agreement.objects.create(
+        member=member,
+        state=Agreement.State.GENERATED,
+        generated_at=timezone.now(),
+        billing_plan=plan,
+        first_billing_month="2026-09",
+    )
+    signing_locked_agreement = Event()
+    lock = agreement_services._lock_agreement
+
+    def observe_lock(row, **kwargs):
+        locked = lock(row, **kwargs)
+        signing_locked_agreement.set()
+        return locked
+
+    def sign():
+        close_old_connections()
+        try:
+            _set_pg_session_timeouts()
+            mark_agreement_signed(agreement, actor=None)
+        finally:
+            connection.close()
+
+    monkeypatch.setattr(agreement_services, "_lock_agreement", observe_lock)
+    _set_pg_session_timeouts()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            Guardian.objects.select_for_update().get(pk=member.guardian_id)
+            signing = pool.submit(sign)
+            assert signing_locked_agreement.wait(10)
+            renewal = renew_member_billing(member, renewal_plan, first_billing_month="2027-09")
+            assert renewal.agreement_id == agreement.pk
+            # The renewal's deferred FK check runs at this commit while
+            # signing still holds the agreement lock and needs the guardian.
+        signing.result(timeout=10)
+
+    agreement.refresh_from_db()
+    assert agreement.state == Agreement.State.SIGNED
+    assert BillingRecord.objects.filter(member=member).count() == 2

@@ -39,6 +39,7 @@ from apps.agreements.services import (
     void_agreement,
 )
 from apps.billing.models import BillingRecord, MembershipPlan
+from apps.billing.controls import BillingPlanningBlocked, safety_blocked_reason, staff_message
 from apps.billing.services import (
     DiscontinuationInvoiceError,
     NativeInvoiceIssuedSelected,
@@ -58,6 +59,10 @@ from apps.documents.medical_permits import (
     upload_member_medical_permit,
 )
 from apps.integrations import agreement_platform
+from apps.integrations.invoice_platform import (
+    LEGACY_BILLING_DISABLED_MESSAGE,
+    legacy_billing_blocked,
+)
 from apps.integrations.tasks import (
     enqueue_create_agreement_submission,
     enqueue_push_billing_record,
@@ -323,6 +328,7 @@ class GuardianAdmin(admin.ModelAdmin):
             **self.admin_site.each_context(request),
             "title": f"Ģimenes centrs — {guardian.display_name or guardian.pk}",
             "guardian": guardian,
+            "legacy_billing_blocked": legacy_billing_blocked(),
             "action_url": reverse(
                 "admin:members_guardian_family_hub_action", args=[guardian.pk]
             ),
@@ -914,6 +920,9 @@ class GuardianAdmin(admin.ModelAdmin):
         with transaction.atomic():
             locked = BillingRecord.objects.select_for_update().get(pk=record.pk)
             if locked.status == BillingRecord.Status.DRAFT:
+                if reason := safety_blocked_reason():
+                    self.message_user(request, staff_message(reason), level=messages.ERROR)
+                    return
                 locked.status = BillingRecord.Status.CONFIRMED
                 locked.save(update_fields=["status", "updated_at"])
                 record_audit_event(
@@ -927,6 +936,9 @@ class GuardianAdmin(admin.ModelAdmin):
                 )
 
     def _family_hub_handle_push_billing(self, request, guardian):
+        if legacy_billing_blocked():
+            self.message_user(request, LEGACY_BILLING_DISABLED_MESSAGE, level=messages.ERROR)
+            return
         record = self._get_guardian_billing_record(
             guardian, request.POST.get("billing_record_id", "")
         )
@@ -950,6 +962,9 @@ class GuardianAdmin(admin.ModelAdmin):
         self.message_user(request, "Rēķinu izsūtīšana ielikta rindā.")
 
     def _family_hub_handle_sync_billing_payments(self, request, guardian):
+        if legacy_billing_blocked():
+            self.message_user(request, LEGACY_BILLING_DISABLED_MESSAGE, level=messages.ERROR)
+            return
         record = self._get_guardian_billing_record(
             guardian, request.POST.get("billing_record_id", "")
         )
@@ -1179,15 +1194,17 @@ class MemberAdmin(admin.ModelAdmin):
                 ).exists():
                     skipped_existing += 1
                     continue
-                if (
-                    renew_member_billing(
+                try:
+                    record = renew_member_billing(
                         member,
                         plan,
                         first_billing_month=first_billing_month,
                         actor=request.user,
                     )
-                    is not None
-                ):
+                except BillingPlanningBlocked as exc:
+                    self.message_user(request, str(exc), level=messages.ERROR)
+                    break
+                if record is not None:
                     created += 1
             self.message_user(
                 request,

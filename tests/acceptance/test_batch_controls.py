@@ -86,7 +86,7 @@ def test_batch_controls(live_server, staff_client, records, width):
                 assert page.get_by_text("Nav jaunu izsniedzamu rēķinu.").is_visible()
             page.add_style_tag(path="static/admin_hub/hub.css")
             assert page.evaluate("document.documentElement.scrollWidth") <= width
-            links = page.locator("a.batch-pdf")
+            links = page.locator("a.invoice-pdf.btn-primary")
             assert links.count() == 3
             with page.expect_download() as download:
                 links.first.click()

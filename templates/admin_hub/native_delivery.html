@@ -1,7 +1,7 @@
 {% extends "admin_hub/base_hub.html" %}
 
 {% block hub_title %}FK Cēsis Admin — {{ member.full_name }} · {{ document.number_display }}{% endblock %}
-{% block hub_page_class %}hub-page--flush{% endblock %}
+{% block hub_page_class %}hub-page--flush invoice-page{% endblock %}
 {% block hub_steprail %}{% include "admin_hub/_step_rail.html" %}{% endblock %}
 
 {% block hub_content %}
@@ -225,7 +225,7 @@
         </dl>
         {% if can_download_pdf %}
           <p class="hint" style="margin-top:10px">
-            <a href="{{ download_url }}">Lejupielādēt rēķina PDF</a>
+            {% include "admin_hub/_invoice_pdf.html" with href=download_url number=document.number_display label="Lejupielādēt rēķina PDF" only %}
           </p>
         {% endif %}
       </div>

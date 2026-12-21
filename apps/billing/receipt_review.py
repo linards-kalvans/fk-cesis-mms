@@ -75,6 +75,7 @@ def _version(actor):
             bank.user_can_view_bank_details(actor),
             ledger.configured_sources(),
             bank.configured_accounts(),
+            settings.NATIVE_INVOICE_TEST_FIDAVISTA_KEYS,
             bank.statement_boundary_open(),
             settings.NATIVE_INVOICE_SERIES,
             settings.W2_PAYER_KEY,
@@ -305,6 +306,7 @@ def decide(actor, receipt_id, token, action, reason):
         reason = "advance"
     elif reason == "advance":
         raise Rejected
+    ledger._require_operations_open()
     decision = m.NativeReceiptReview.objects.create(
         receipt_id=pk,
         actor=actor,

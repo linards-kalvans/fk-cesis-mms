@@ -31,6 +31,7 @@ from django.views.decorators.http import require_http_methods
 from apps.billing import statement_details
 from apps.billing import native_statement_import as statement_import
 from apps.billing import native_reconciliation as ledger, quarantine_review as review
+from apps.billing.controls import SAFETY_LABELS, staff_message
 from apps.billing.models import NativeStatementOriginal
 from apps.billing.statement_retention import decrypt
 from apps.core.models import AuditEvent
@@ -141,7 +142,7 @@ def _generic_failure() -> HttpResponse:
 
 def _rejected(exc: statement_import.StatementRejected) -> HttpResponse:
     return _no_store(
-        HttpResponse(exc.code, status=exc.status, content_type="text/plain")
+        HttpResponse(staff_message(exc.code), status=exc.status, content_type="text/plain")
     )
 
 
@@ -323,6 +324,7 @@ def quarantine_review(request, pk):
             return _forbidden()
         status = exc.status
         context["error"] = {
+            **SAFETY_LABELS,
             "verification_required": "Apstipriniet, ka maksājums ir pārbaudīts.",
             "duplicate": "Šāda atsauce jau ir reģistrēta. Pārbaudiet esošos ieņēmumus.",
             "invalid_receipt": "Pārbaudiet manuālo avotu un testa atsauci (fixture:…).",

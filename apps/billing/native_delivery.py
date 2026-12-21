@@ -2,8 +2,8 @@
 
 The slice is deliberately small and explicit. One existing TEST-series native
 invoice document is delivered to its *current* verified synthetic guardian —
-never to a live recipient — through a hardwired in-memory mail sink. Nothing
-here calls a provider, the queue, the payment state or SMTP.
+never to a live recipient — through an in-memory sink or a configured private
+rehearsal directory. Nothing here calls a provider, the queue or SMTP.
 
 Boundaries the acceptance contract depends on:
 
@@ -12,8 +12,8 @@ Boundaries the acceptance contract depends on:
   only link from the database and ``settings.SITE_URL``. A caller can never
   supply a recipient, a link or an origin — the POST body is not read.
 * :func:`send_test_message` is the single sink seam: it returns ``1`` for
-  accepted, ``0`` for an uncertain result and raises on failure. It always uses
-  Django's in-memory backend, whatever ``EMAIL_BACKEND`` is configured.
+  accepted, ``0`` for an uncertain result and raises on failure. Both local sinks
+  operate independently of ``EMAIL_BACKEND``.
 * :func:`reserve_intent` commits the delivery intent *and* its redacted audit in
   one outermost durable transaction, after re-reading the canonical recipient
   from the database, and before the sink is touched. An ambient (enclosing)
@@ -53,8 +53,12 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
+import tempfile
 from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
+from stat import S_IMODE
 from typing import cast
 from urllib.parse import urlparse
 
@@ -67,6 +71,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import EmailVerificationCode, MagicLinkToken
+from apps.billing.controls import blocked_reason, under_public_root
 from apps.billing.models import (
     BillingRecord,
     NativeInvoiceCorrection,
@@ -153,6 +158,13 @@ class PreparedDelivery:
 def delivery_enabled() -> bool:
     """True only when the local test-delivery gate is explicitly enabled."""
     return bool(getattr(settings, "NATIVE_INVOICE_TEST_DELIVERY_ENABLED", False))
+
+
+def _require_delivery_operation(*, send: bool = True) -> None:
+    if not delivery_enabled():
+        raise DeliveryRejected("delivery_disabled", 404)
+    if reason := blocked_reason("delivery" if send else "operations"):
+        raise DeliveryRejected(reason, 409)
 
 
 def _staff_capability(user, permission: str) -> bool:
@@ -372,17 +384,62 @@ def build_message(document, *, recipient=None, link=None, pdf=None) -> EmailMess
 def send_test_message(message: EmailMessage) -> int:
     """Deliver one message to the hardwired synthetic sink.
 
-    Returns ``1`` when the sink accepted the message and ``0`` for an
-    uncertain result; raises when the sink fails. Django's in-memory backend is
-    instantiated directly, so a configured SMTP (or any other) backend is never
-    reached, and no network call is possible.
+    An explicitly configured private directory persists the exact MIME
+    message for local rehearsal. Otherwise use Django's in-memory backend.
+    Neither path uses the configured default email backend.
     """
     from django.core.mail.backends.locmem import EmailBackend
 
     if not isinstance(message, EmailMessage):
         raise TypeError("send_test_message expects an EmailMessage")
+    if directory := _synthetic_mail_directory():
+        _store_test_message(message, directory)
+        return 1
     backend = EmailBackend()
     return int(backend.send_messages([message]))
+
+
+def _synthetic_mail_directory() -> Path | None:
+    configured = getattr(settings, "W2_TEST_MAIL_DIRECTORY", "")
+    if configured == "":
+        return None
+    try:
+        directory = Path(configured)
+        directory_stat = directory.stat()
+        if (
+            directory.is_absolute()
+            and directory == directory.resolve(strict=True)
+            and not under_public_root(directory)
+            and directory.is_dir()
+            and S_IMODE(directory_stat.st_mode) == 0o700
+            and directory_stat.st_uid == os.geteuid()
+            and os.access(directory, os.W_OK | os.X_OK)
+        ):
+            return directory
+    except (OSError, RuntimeError, TypeError, ValueError):
+        pass
+    raise DeliveryRejected("test_mail_directory_unsafe", 409)
+
+
+def _store_test_message(message: EmailMessage, directory: Path) -> None:
+    # Operators provision a dedicated directory before starting the process.
+    # The temporary file is private and the complete MIME appears atomically.
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=directory, suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(message.message().as_bytes())
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(temporary.with_suffix(".eml"))
+        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------------
@@ -442,6 +499,7 @@ def _audit_delivery(document, actor, request, outcome: str) -> bool:
 
 def prepare(document, *, recipient=None, link=None, pdf=None) -> PreparedDelivery:
     """Validate every server-derived input from the given (fresh) document."""
+    _synthetic_mail_directory()
     return PreparedDelivery(
         document=document,
         recipient=recipient_for(document) if recipient is None else recipient,
@@ -465,11 +523,16 @@ def reserve_intent(
     A concurrent or repeated confirmation hits the one-to-one constraint and
     reuses the existing attempt, so the sink is touched at most once.
     """
+    if not user_can_deliver(actor):
+        raise DeliveryRejected("delivery_forbidden", 403)
+    _require_delivery_operation()
     if transaction.get_connection().in_atomic_block:
         raise DeliveryRejected("ambient_transaction", 409)
     try:
         with transaction.atomic(durable=True):
             document = _locked_document(document_pk)
+            if not is_test_document(document):
+                raise DeliveryRejected("not_test_series", 409)
             if NativeInvoiceCorrection.objects.filter(
                 document_id=document.pk,
                 kind=NativeInvoiceCorrection.Kind.VOID,
@@ -481,6 +544,7 @@ def reserve_intent(
             if existing is not None:
                 return existing, False, None
             prepared = prepare(document)
+            _require_delivery_operation()
             attempt = NativeInvoiceDeliveryAttempt.objects.create(
                 document=document,
                 status=NativeInvoiceDeliveryAttempt.Status.PENDING,
@@ -599,14 +663,18 @@ def _send_and_record(attempt, prepared: PreparedDelivery, *, actor, request) -> 
     that proves nothing was accepted; every other exception is ambiguous.
     """
     try:
-        outcome = send_test_message(
-            build_message(
-                prepared.document,
-                recipient=prepared.recipient,
-                link=prepared.link,
-                pdf=prepared.pdf,
-            )
+        message = build_message(
+            prepared.document,
+            recipient=prepared.recipient,
+            link=prepared.link,
+            pdf=prepared.pdf,
         )
+        # A pause after reservation leaves the intent available for manual
+        # review. A duplicate request cannot send the existing reservation.
+        _require_delivery_operation()
+        outcome = send_test_message(message)
+    except DeliveryRejected:
+        raise
     except VerifiedSinkRejection:
         # A *proven* pre-acceptance refusal: the only outcome an explicit staff
         # retry may act on. Still no recipient, exception text or stack trace.
@@ -670,6 +738,7 @@ def deliver(document, *, actor=None, request=None):
         raise DeliveryRejected("delivery_forbidden", 403)
     if not is_test_document(document):
         raise DeliveryRejected("not_test_series", 409)
+    _require_delivery_operation()
 
     attempt, created, prepared = reserve_intent(
         document.pk, actor=actor, request=request
@@ -823,6 +892,7 @@ def retry_attempt(
         # unverified address, a bad SITE_URL or a tampered PDF refuses here,
         # before the intent is re-reserved and before the sink.
         prepared = prepare(document)
+        _require_delivery_operation()
         now = timezone.now()
         attempt.status = NativeInvoiceDeliveryAttempt.Status.PENDING
         attempt.outcome_code = ""
@@ -879,6 +949,7 @@ def close_attempt(
         reason = close_blocked_reason(attempt)
         if reason:
             raise DeliveryRejected(reason, 409)
+        _require_delivery_operation(send=False)
         if not attempt.events.exists():
             # A legacy row may predate the history table. Preserve its prior
             # classification as a history row before closing it, so closing

@@ -176,8 +176,15 @@
   <h2>Vietējie testa rēķini</h2>
 </div>
 <section class="fk-invoice-groups">
+  {% if native_summary %}
+  <div class="fk-family-summary">
+    <h3>Ģimenes kopsavilkums</h3>
+    {% include "parent_ui/includes/invoice_amounts.html" with amounts=native_summary only %}
+    <p>Apkopoti tikai šeit redzamie testa rēķini eiro. Ja maksājums vēl nav piesaistīts rēķinam, tas atlikumā nav ņemts vērā.</p>
+  </div>
+  {% endif %}
   {% for row in native_deliveries %}
-  <article class="fk-invoice-card">
+  <article class="fk-invoice-card fk-native-invoice">
     <header class="fk-invoice-head">
       <h3 class="fk-invoice-name">{{ row.member_name }}</h3>
       <div class="fk-invoice-meta">
@@ -190,9 +197,17 @@
       <span>Termiņš: {{ row.due_date|date:"d.m.Y" }}</span>
       <span>Summa: {{ row.amount }} {{ row.currency }}</span>
     </div>
+    {% if row.finance %}
+    <p class="fk-payment-label">{{ row.finance.label }}</p>
+    {% include "parent_ui/includes/invoice_amounts.html" with amounts=row.finance only %}
+    {% if row.finance.credits or row.finance.voided %}
+    <p class="fk-invoice-muted">PDF failā redzams sākotnējais rēķins pirms korekcijas.</p>
+    {% endif %}
+    {% else %}
     <p class="fk-invoice-muted">
       Šis ir vietējs sintētisks testa rēķins. Maksājuma statuss nav pārbaudīts.
     </p>
+    {% endif %}
     <a class="fk-button fk-button--secondary fk-button--small" href="{{ row.download_url }}">Lejupielādēt rēķinu</a>
   </article>
   {% endfor %}

@@ -405,6 +405,15 @@ def _classify_invoice_error(exc: Exception) -> tuple[str, bool]:
     return ("provider_error", False)
 
 
+def _legacy_invoice_job_blocked(task_name: str) -> bool:
+    # Old task names remain importable so a restored queue cannot replay
+    # legacy operations. Avoid touching billing state when consuming them.
+    if invoice_platform.legacy_billing_blocked():
+        logger.info("Legacy invoice task blocked: %s", task_name)
+        return True
+    return False
+
+
 def enqueue_push_billing_record(record_id: int) -> None:
     """Owns the pre-enqueue state transition for a BillingRecord push.
 
@@ -421,6 +430,9 @@ def enqueue_push_billing_record(record_id: int) -> None:
     committed pending record with no queued job cannot strand the UI in a
     no-retry state.
     """
+    if _legacy_invoice_job_blocked("enqueue_push_billing_record"):
+        return
+
     from apps.billing.models import BillingRecord
 
     with transaction.atomic():
@@ -525,6 +537,9 @@ def _ensure_client_id(guardian_id: int) -> str:
 
 
 def push_billing_record(record_id: int) -> None:
+    if _legacy_invoice_job_blocked("push_billing_record"):
+        return
+
     from apps.billing.models import BillingRecord
     from apps.billing.services import (
         ScheduleUnavailableError,
@@ -687,6 +702,9 @@ def push_billing_record(record_id: int) -> None:
 
 
 def enqueue_archive_invoice(invoice_id: int) -> None:
+    if _legacy_invoice_job_blocked("enqueue_archive_invoice"):
+        return
+
     try:
         async_task("apps.integrations.tasks.archive_invoice_job", invoice_id)
     except RetryableInvoiceError:
@@ -694,6 +712,9 @@ def enqueue_archive_invoice(invoice_id: int) -> None:
 
 
 def enqueue_cancel_invoice(invoice_id: int) -> None:
+    if _legacy_invoice_job_blocked("enqueue_cancel_invoice"):
+        return
+
     try:
         async_task("apps.integrations.tasks.cancel_invoice_job", invoice_id)
     except RetryableInvoiceError:
@@ -744,6 +765,9 @@ def _run_invoice_cancellation_job(
 
 
 def archive_invoice_job(invoice_id: int) -> None:
+    if _legacy_invoice_job_blocked("archive_invoice_job"):
+        return
+
     _run_invoice_cancellation_job(
         invoice_id,
         action="archive",
@@ -752,6 +776,9 @@ def archive_invoice_job(invoice_id: int) -> None:
 
 
 def cancel_invoice_job(invoice_id: int) -> None:
+    if _legacy_invoice_job_blocked("cancel_invoice_job"):
+        return
+
     from apps.billing.models import BillingInvoice
 
     try:
@@ -806,6 +833,9 @@ def sync_billing_payments() -> None:
     """Scheduled nightly sweep: refresh the payment projection for every
     invoice with an external id. Per-row errors are logged and skipped so one
     bad row never aborts the run."""
+    if _legacy_invoice_job_blocked("sync_billing_payments"):
+        return
+
     from apps.billing.models import BillingInvoice
     from apps.billing.services import roll_up_payment_status
 
@@ -834,6 +864,9 @@ def send_due_invoices() -> None:
     invoice email. Per-row errors are recorded on the invoice and logged so one
     bad row never aborts the run; the row stays 'created' and is retried on the
     next nightly run (the cadence is the retry loop)."""
+    if _legacy_invoice_job_blocked("send_due_invoices"):
+        return
+
     from django.conf import settings
 
     if not getattr(settings, "BILLING_AUTOSEND_ENABLED", False):
@@ -888,6 +921,9 @@ def send_due_invoices() -> None:
 
 
 def enqueue_sync_billing_record_payments(record_id: int) -> None:
+    if _legacy_invoice_job_blocked("enqueue_sync_billing_record_payments"):
+        return
+
     try:
         async_task(
             "apps.integrations.tasks.sync_billing_record_payments", record_id
@@ -900,6 +936,9 @@ def sync_billing_record_payments(record_id: int) -> None:
     """Manual single-record payment sync (admin action). Surfaces a terminal
     error on the record's payment_error_code; re-raises transient errors so
     the cluster retries."""
+    if _legacy_invoice_job_blocked("sync_billing_record_payments"):
+        return
+
     from apps.billing.models import BillingRecord
     from apps.billing.services import roll_up_payment_status
 
@@ -936,6 +975,9 @@ def sync_billing_record_payments(record_id: int) -> None:
 
 
 def enqueue_create_credit_note(adjustment_id: int) -> None:
+    if _legacy_invoice_job_blocked("enqueue_create_credit_note"):
+        return
+
     try:
         async_task("apps.integrations.tasks.create_credit_note_job", adjustment_id)
     except RetryableInvoiceError:
@@ -948,6 +990,9 @@ def create_credit_note_job(adjustment_id: int) -> None:
     Terminal failures persist on the adjustment and audit the failure; transient
     failures raise RetryableInvoiceError so django-q2 retries.
     """
+    if _legacy_invoice_job_blocked("create_credit_note_job"):
+        return
+
     from apps.billing.models import BillingAdjustment
 
     try:

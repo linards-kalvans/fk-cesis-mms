@@ -77,6 +77,7 @@ def change(actor, selections, action):
     )
     if len(receipts) != len(selections):
         raise Rejected
+    ledger._require_operations_open()
     for receipt in receipts:
         state = describe(receipt)
         if (

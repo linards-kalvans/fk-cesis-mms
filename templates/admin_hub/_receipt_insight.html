@@ -8,6 +8,8 @@
             {% if insight.document %} · <span class="insight-number">{{ insight.document.number_display }}</span>{% endif %}
             {% if item.quick_token %}
               · <bdi>{{ insight.document.billing_record.member.full_name }}</bdi>
+            {% endif %}
+            {% if item.quick_token and not insight.excess %}
               <span class="insight-preview">Pēc sadales atlikums <b>{{ item.quick_balance|floatformat:2 }} €</b></span>
             {% elif insight.excess > 0 %}
               <span class="insight-preview">Iespējamais pārpalikums <b>{{ insight.excess|floatformat:2 }} €</b></span>
@@ -54,7 +56,12 @@
         <input type="hidden" name="document" value="{{ insight.document.pk }}">
         <input type="hidden" name="amount" value="{{ item.quick_amount }}">
         <input type="hidden" name="allocation_token" value="{{ item.quick_token }}">
-        <button class="btn btn-secondary" type="submit">Sadalīt {{ item.amount|floatformat:2 }} €</button>
+        {% if insight.excess > 0 %}
+          <span>Nesadalīti paliks <strong>{{ insight.excess|floatformat:2 }} €</strong></span>
+          <button class="btn btn-primary" type="submit">Apstiprināt sadalījumu · {{ insight.applicable|floatformat:2 }} €</button>
+        {% else %}
+          <button class="btn btn-secondary" type="submit">Sadalīt {{ item.amount|floatformat:2 }} €</button>
+        {% endif %}
         {% if item.quick_remember %}
           <button class="btn btn-primary" type="submit" name="remember" value="1">Sadalīt un atcerēties maksātāju</button>
         {% endif %}

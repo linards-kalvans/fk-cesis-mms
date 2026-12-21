@@ -184,6 +184,7 @@ def confirm(actor, pk, token, *, verified=False):
     bank._validate_expiry(payload)
     if _plan(actor, row, plan) != plan:
         raise Rejected("stale", 409)
+    bank._require_operations_open()
     receipt_id = plan.get("receipt")
     if plan["action"] == Action.RECORD:
         receipt = ledger.record_receipt(

@@ -81,7 +81,31 @@ class CreditApplyResult:
     external_status: str
 
 
+LEGACY_BILLING_DISABLED_MESSAGE = (
+    "Invoice Ninja darbības ir apturētas. "
+    "Izmantojiet MMS rēķinu sadaļu vai sazinieties ar sistēmas administratoru."
+)
+
+
+def native_only() -> bool:
+    return getattr(settings, "W2_NATIVE_ONLY", False) is not False
+
+
+def legacy_billing_blocked(*, check_database: bool = True) -> bool:
+    if native_only():
+        return True
+    from apps.billing.controls import safety_blocked_reason
+
+    return bool(safety_blocked_reason(check_database=check_database))
+
+
+def require_legacy_billing_configuration() -> None:
+    if legacy_billing_blocked(check_database=False):
+        raise InvoicePlatformConfigError(LEGACY_BILLING_DISABLED_MESSAGE)
+
+
 def _mode() -> str:
+    require_legacy_billing_configuration()
     return getattr(settings, "INVOICE_PROVIDER_MODE", "stub")
 
 

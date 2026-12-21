@@ -17,6 +17,7 @@ from django.utils import timezone
 from apps.billing import messages
 from apps.billing.services import membership_plan_product_key
 from apps.integrations.invoice_platform import (
+    LEGACY_BILLING_DISABLED_MESSAGE,
     ClientResult,
     CreditApplyResult,
     CreditResult,
@@ -28,6 +29,8 @@ from apps.integrations.invoice_platform import (
     InvoiceResult,
     PaymentResult,
     ProductResult,
+    legacy_billing_blocked,
+    require_legacy_billing_configuration,
 )
 
 logger = logging.getLogger(__name__)
@@ -36,6 +39,7 @@ _TIMEOUT = 15  # seconds
 
 
 def _require_config() -> tuple[str, str]:
+    require_legacy_billing_configuration()
     api_url = getattr(settings, "INVOICE_NINJA_API_URL", "")
     api_key = getattr(settings, "INVOICE_NINJA_API_KEY", "")
     if not api_url or not api_key:
@@ -81,6 +85,8 @@ def _unwrap(resp: requests.Response) -> dict:
 
 
 def _request(method: str, url: str, api_key: str, **kwargs) -> requests.Response:
+    if legacy_billing_blocked():
+        raise InvoicePlatformConfigError(LEGACY_BILLING_DISABLED_MESSAGE)
     # Invoice Ninja only returns JSON + proper HTTP status codes when the
     # request is marked as an API/XHR call. Without these headers a failed
     # request (e.g. a 422 validation error) redirects to the web app and comes

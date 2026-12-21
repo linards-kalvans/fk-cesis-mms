@@ -28,6 +28,7 @@ from apps.documents.medical_permits import (
     medical_permit_status_label,
 )
 from apps.documents.ocr import decrypt_json
+from apps.integrations.invoice_platform import native_only
 from apps.members.models import TrainingGroup
 from apps.registrations.models import RegistrationApplication
 from apps.registrations.presentation import (
@@ -335,6 +336,8 @@ def proposed_action_for_invoice(
         return "Jau atcelts"
     if native_issued:
         return "Bloķē — ir izsniegts TEST rēķins"
+    if invoice.external_invoice_id and native_only():
+        return "Bloķē — Invoice Ninja darbības ir apturētas"
     if invoice.payment_status in (PaymentStatus.PAID, PaymentStatus.PARTIAL):
         return "Bloķē — jāapstrādā manuāli Invoice Ninja"
     if not invoice.external_invoice_id and invoice.sent_at is None:
@@ -385,6 +388,8 @@ def _invoice_selectability(
         return False, "Jau atcelts"
     if native_issued:
         return False, _NATIVE_ISSUED_REASON
+    if invoice.external_invoice_id and native_only():
+        return False, "Invoice Ninja darbības ir apturētas"
     if invoice.payment_status in (PaymentStatus.PAID, PaymentStatus.PARTIAL):
         return False, "Jāapstrādā manuāli Invoice Ninja"
     if not invoice.external_invoice_id and invoice.sent_at is not None:

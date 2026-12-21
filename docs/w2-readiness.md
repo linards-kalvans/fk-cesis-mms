@@ -1,0 +1,95 @@
+# Native billing readiness and review record
+
+19 December 2026 · development candidate on dev, based on c0ad6ac. **Keep live operations closed.** The owner accepted the functional LAN TEST workflows through batch, classification, payer recognition and the register. The new safeguards and recovery drill have separate acceptance. See the [rehearsal](w2-d9-rehearsal.md), [recovery runbook](w2-recovery.md), [legacy inventory](w2-legacy-fence.md) and [owner record](w2-native-billing-delivery-plan.md).
+
+## Evidence and gaps
+
+| Stage | Implemented and checked locally | Remaining work or decision |
+| --- | --- | --- |
+| D0 | Baseline inspected, W2 scope and earlier worktrees preserved. The plan records owner approval to proceed with v0.4. | Retrieve the full v0.4 contract. The tracked F0 file is an earlier proposal. Confirm deviations and accountant decisions. |
+| D1 | Separate immutable invoice rows, sequence locks, transactional audit, native-only controls and database hold. | Production process configuration, external closure and reopening control require operator design and implementation. |
+| D2 | Single and batch TEST writer, stale selection and duplicate protections, provider-history exclusion, stored PDF and independent delayed due dates. Read-only preflight aggregates selected months. | Decide legal issue point, series and collision handling. Upfront estimates remain advisory. Upfront issue, period representation, live templates and any combined catch-up confirmation still need implementation and validation. |
+| D3 | Private staff/parent retrieval, verified TEST recipients, original PDF plus portal link, synthetic MIME capture, rejection and ambiguity handling. | Approve delivery/privacy policy. Implement approved live transport, acknowledgment custody and any separately authorized resend workflow. Closing an unknown attempt cannot resend. |
+| D4 | Linked corrections, termination selection and rollback using TEST evidence. | Replace synthetic allowlists with approved authoritative evidence. Confirm tax documents, numbering, refund exceptions and who may authorize them. |
+| D5 | Manual and imported receipts, allocation, reversal, consent, duplicate protection and discrepancy review. | Verify opening state, live source identities and roles. No automatic financial allocation. |
+| D6 | TEST register, CSV and independent movement arithmetic. | Approve column meanings, recognition dates, corrections, as-of semantics and treatment of quarantines and advances. |
+| D7 | Synthetic camt and FiDAViSta, retained encrypted originals, masking, access and overlapping imports. | Check actual overlapping exports under the approved procedure. Approve live mappings, key lifecycle and purge across backups. |
+| D8 | Fenced web and worker, logical restore and separate base backup plus WAL experiment. PDF, original, table and file verification and persistent closure. | Validate actual deployment and backup systems, off-host tail coverage, external acknowledgment and approvals. No credential revocation or operational retirement performed. |
+| D9 | Deterministic cycle, selected FIN examples, isolated upgrade, restart and restore. | Freeze the complete approved input set, resolve conflicting examples, review production-equivalent adapters and obtain independent formal acceptance. D10 is deferred. |
+
+The Hub preview and confirm routes in `apps/admin_hub/urls.py` require staff issue capability. Confirmation loads the signed selection, revalidates each row in `native_batch.confirm_batch` and delegates to `native_issuance.issue_native_invoice`. The latter locks the billing record and sequence, validates the preview, stores the PDF/hash and audit atomically. Django admin and direct staff views use the same domain path. Parent access also checks current account ownership and accepted delivery. Neither monthly issuance nor a native mail queue is scheduled by this change.
+
+## Decisions for the review meeting
+
+Record answer, evidence, approver, date and scope for each row. Owner preferences below have no effect on live gates.
+
+| Decision | Owner or operator action | Accountant or privacy action |
+| --- | --- | --- |
+| DEC-1 | Choose first issue date, first covered month, catch-up start, cutoff, reviewer and staff-run batch. Late December for January remains an option. | Confirm cutoff against obligations, collections and any invoices outside MMS. |
+| DEC-2 | Preserve sibling tiers 0/50/75/100%, custom discounts, partial-year rules, explicit selection and no ordinary July or December. Confirm how a single upfront charge is described. | Validate zero invoices and sending, rounding residuals, partial-year and future cancellation treatment. Resolve the old no-zero example. |
+| DEC-3 | Owner prefers configurable MMS record/sequence format. TEST-W2 uses a locked counter. | Choose legal series, opening counter, unique scope, gaps, cancellation and credit treatment, issue point, due dates, EUR precision, seller/recipient and tax wording. |
+| DEC-4 | Restrict credits to unpaid balances and retain originals. Require explicit payment action and reversal reason. | Approve partial/full credits, voids, refunds, returned transfers and overpayment liability. Define evidence and responsible roles. |
+| DEC-5 | Operator completes bounded inventory below. Owner confirms manual records outside MMS. No Invoice Ninja financial migration planned. | Sign opening balances and all cutoff exceptions. FIN-14 needs separate scope if an exception exists. |
+| DEC-6 | Swedbank, direct transfer, manual staff consent and allocation. Verify BankRef stability and assign source and register roles. | Approve live format, overlap identity, reconciliation frequency, register and quarantine reporting. Confirm six-month original retention and operational deletion across recovery copies. |
+| DEC-7 | Name issue, send, close, bank detail, original and export roles. Review verified email, attachment and authenticated link. | Validate child ID and transfer-purpose exposure, restricted access, retention, attachments, wrong-address handling and unknown-send review. |
+| DEC-8 | Name operator, independent reviewer and incident lead. Review [recovery target, evidence and contingency](w2-recovery.md#dec-8-proposal-for-approval). | Confirm recovery evidence, completeness rule, zero-loss objective, reconciliation responsibility and exception authority. |
+
+## Accountant sample pack
+
+Run `scripts/w2_rehearse.sh` and open only the private `samples/` directory printed under the run root. It contains four **non-payable TEST** PDFs and `financial-register.csv`. The sample issuer uses a deliberately invalid account. Compare the club's real seller details inside the approved private review process. Keep raw exports, IDs, bank files and mail outside Git and review notes.
+
+| Example | Check |
+| --- | --- |
+| TEST-W2-0001 | April €100 issued 9 May, due 10 May. A linked €20 credit on 20 May leaves €80. Verify the PDF stays unchanged and the CSV has a negative credit. A linked event is the current evidence, with no separate legal credit PDF. |
+| TEST-W2-0002–0004 | May €100, €80 and €0. Confirm presentation, zero treatment and discount basis. €30 allocated to each positive May invoice leaves €70 and €50. A €10 mistake and its reversal net to zero. A selected unissued June €100 installment is cancelled without issuing. |
+| Register | €280 issued less €20 credit and €60 net allocations gives €200 outstanding. €160 received less €60 gives €100 unallocated. Keep unapplied money separate from discounts and income. |
+| Due dates | Under the owner proposal a 10 January issue for January is due 10 February. A delayed 11 June issue is due 10 July. Excluded coverage months can still be due months. For upfront billing, confirm one amount and the independently configurable next due day. |
+| Rounding and tax | Compare €100 split into three cent-precision amounts and verify the residual cent and total. Confirm exact Latvian wording for membership fees described by the owner as outside VAT and treatment of other services. |
+| Excess or refund | In FIN-07 €255 received against €250 leaves €5 unapplied. Require staff evidence before any advance, credit or separately executed refund. Reversing an allocation does not return cash. |
+
+For a Swedbank overlap, obtain two independently generated overlapping exports in restricted custody. Compare source account, currency, direction, booking/value dates, reference stability, purpose and duplicate amounts. Require one receipt per stable identity, conflicting/missing references quarantined, no automatic allocation, and equal opening plus movements and closing totals. Record only counts and signed exceptions. Never infer CSV archive-code equivalence.
+
+## DEC-5 operator-only read-only inventory
+
+The owner authorized a bounded read-only check on 11 December. Operator access, target and evidence format are unconfirmed. **No production connection was made.** Agree the specific database, authorized operator, window, approved aggregate fields, small-cell suppression and evidence recipients first. Use an existing read-only role and operator-managed service definition, no password in arguments. Confirm the deployment revision and installed tables before the second block. Stop if schema differs. Never inspect credentials, raw queues, invoices, transactions, parties or archived provider records.
+
+```sql
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '5s';
+SELECT current_setting('server_version_num');
+SELECT app, count(*), max(name) FROM django_migrations
+ WHERE app IN ('billing','agreements','members','core','django_q')
+ GROUP BY app ORDER BY app;
+SELECT to_regclass('billing_billingrecord'), to_regclass('billing_billinginvoice'),
+       to_regclass('django_q_schedule'), to_regclass('django_q_ormq');
+ROLLBACK;
+```
+
+Compare the migration list internally with the release graph. Report only version, applied counts and missing migration names. In an approved matching schema run the following and the [schedule count query](w2-legacy-fence.md#operator-procedure-before-any-authorized-cutover).
+
+```sql
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '5s';
+SELECT count(*) AS confirmed, count(*) FILTER (WHERE a.state='signed'
+ AND a.is_current AND a.member_id=b.member_id AND m.status='active') AS signed_active_candidates,
+ count(*) FILTER (WHERE b.external_status <> '') AS provider_marked
+ FROM billing_billingrecord b LEFT JOIN agreements_agreement a ON a.id=b.agreement_id
+ JOIN members_member m ON m.id=b.member_id WHERE b.status='confirmed';
+SELECT count(*) AS obligations,
+ count(*) FILTER (WHERE external_invoice_id <> '' OR external_status <> ''
+ OR sent_at IS NOT NULL) AS marked,
+ count(*) FILTER (WHERE cancelled_at IS NOT NULL) AS cancelled
+ FROM billing_billinginvoice;
+ROLLBACK;
+```
+
+These counts cannot establish final eligibility. Operator separately attests matching web/worker releases, disabled conflicting jobs, provider configuration presence/absence, backup and recovery coverage and egress state. No environment dumps. Resolve current agreement, duplicates, unknown activity and manual cutoff exceptions under separate financial review.
+
+## First live cycle gates
+
+1. **F0** Retrieve and reconcile the recorded scope with accountant policy and frozen fixtures. Owner authorization to develop is recorded. Complete independent review of the final contract.
+2. **F1** After the remaining engineering work, repeat the complete approved synthetic suite and disaster rehearsal. Obtain explicit owner acceptance of the evidence. A successful LAN functional walkthrough does not close F1.
+3. **F2** Match DEC-5 inventory, reviewed image, tested migration and restore, privacy, credentials, no-provider network controls, least privilege and opening totals. Obtain separate deployment and activation decisions. Keep issuance and delivery disabled on deployment.
+4. Only under separate live authority, have two reviewers compare selected agreements, billing months, totals, zero invoices and exceptions before staff confirmation. Reconcile assigned numbers and stored hashes before enabling delivery. Review each ambiguous outcome without resend.
+5. Import approved bank evidence, resolve duplicates, quarantine, unapplied amounts and corrections. Compare movements, bank receipts and closing balances independently. Pause on unexplained differences.
+6. **F3** Owner and accountant sign off the reconciled live period and archive the approval record. No unattended billing activation until a successful staff-run live cycle and separate DEC-9 authorization.

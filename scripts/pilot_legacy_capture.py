@@ -40,7 +40,8 @@ TARGETS = [
 def api(path: str) -> dict:
     req = urllib.request.Request(BASE + path, headers={"X-Auth-Token": KEY})
     with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode())
+        payload: dict = json.loads(resp.read().decode())
+        return payload
 
 
 manifest = []

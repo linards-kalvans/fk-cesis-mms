@@ -19,12 +19,14 @@ Do **not** use archived implementation plans for current planning unless user ex
 
 ### W2 native billing — local TEST acceptance
 
+- 2026-12-19 local development adds a native-only fence, separate financial controls, read-only preflight, billing migration 0034 and an isolated PostgreSQL 18 recovery exercise. The [D9 rehearsal](w2-d9-rehearsal.md) and [approval matrix](w2-readiness.md) distinguish the earlier functional LAN sign-off from review of these additions. Formal F1–F3, DEC-8 and live authorization remain open.
+
 - DEC-6 development signed off for local TEST on 2026-12-18 at `07273d4`. The owner accepted the [reconciliation worklist](w2-dec-6-operations.md#lan-acceptance), including payment inspection, classification and paginated search. Local D4–D7 workflows are available in TEST. Batch issuance still needs its separate owner walkthrough.
 
 - Owner-confirmed scope: Invoice Ninja was never used in production, so no Invoice Ninja data migration is required. The owner approved the synthetic sample invoice (contract revision 3) on 2026-12-13; that approval covers a presentation sample only, not legal, tax or VAT content, numbering or live issuance. The owner also recorded a bounded read-only production inventory authorization on 2026-12-11; it has not been performed and implies no production writes or deployment.
 - D1–D3 partial local progress merged to `dev`: a closed financial-operation gate, additive immutable native evidence (billing `0016`–`0018`, core `0014`–`0015`), staff preview → one numbered, immutable PDF issued under a row lock, private no-store staff and parent retrieval, and one synthetic delivery attempt to the owning verified `.invalid` guardian through `locmem`, behind a default-off gate.
 - The owner signed off the single-invoice TEST flow and both UAT fixes on 2026-12-14. Hub staff can preview, issue and simulate delivery. The native Hub payment page hides the Invoice Ninja panel, and the parent portal shows issued details with payment status unverified. Independent PostgreSQL 18 and Chromium acceptance passed **2,214 tests**, zero failures or skips. See `730f05c:VERDICT.md`; the earlier D3 evidence remains at `3300849:VERDICT.md` and `3300849:TEST-REPORT.md`.
-- Limits: test-only, synthetic parties, `TEST` series, in-memory mail sink, no real sending, no production issuance, no deployment, accountant validation and D8–D9 pending. Local automated suites satisfy no F1/F2/F3 or rollout gate.
+- Limits: test-only, synthetic parties, `TEST` series, synthetic memory or private file sink, no real sending, no production issuance, no deployment. Accountant validation and operational acceptance remain pending. Local automated suites satisfy no F1/F2/F3 or rollout gate.
 - Plan: `docs/w2-native-billing-delivery-plan.md`. D2 batch walkthrough brief: `docs/w2-native-invoice-batch-prompt.md`. Accountant questions: `docs/w2-accounting-alignment.md`.
 
 ### DocuSeal offline mode — code-only implementation, operational gates open

@@ -37,7 +37,11 @@ from apps.analytics import services as analytics_services
 from apps.analytics.consent import consent_dependent_page
 from apps.analytics.sanitize import sanitize_referral_code
 from apps.billing.models import BillingInvoice
-from apps.billing.parent_portal import parent_invoice_groups, parent_native_deliveries
+from apps.billing.parent_portal import (
+    family_summary,
+    parent_invoice_groups,
+    parent_native_deliveries,
+)
 from apps.documents.models import Document, MedicalPermit
 from apps.documents.medical_permits import (
     can_parent_upload_application_medical_permit,
@@ -732,7 +736,8 @@ def parent_portal(request: HttpRequest) -> HttpResponse:
     # superseded, voided, discontinued), newest first per member. Rows carry
     # only same-origin proxy URLs — never storage/provider paths or filenames.
     artifact_groups = _parent_artifact_groups(account)
-    return render(
+    deliveries = parent_native_deliveries(account)
+    response = render(
         request,
         "registrations/parent_portal.html",
         {
@@ -742,10 +747,14 @@ def parent_portal(request: HttpRequest) -> HttpResponse:
             "primary_application": _portal_primary_application(account),
             "greeting_name": greeting_name,
             "invoice_groups": parent_invoice_groups(account),
-            "native_deliveries": parent_native_deliveries(account),
+            "native_deliveries": deliveries,
+            "native_summary": family_summary(deliveries),
             "artifact_groups": artifact_groups,
         },
     )
+    if deliveries:
+        response["Cache-Control"] = "private, no-store"
+    return response
 
 
 def _parent_artifact_groups(account: ParentAccount) -> list[dict[str, object]]:
@@ -796,6 +805,11 @@ def open_parent_invoice(request: HttpRequest, invoice_id: int) -> HttpResponse:
     never revealed, and a non-http(s) URL (defense-in-depth against a future
     provider bug) is also refused.
     """
+    from apps.integrations.invoice_platform import native_only
+
+    if native_only():
+        raise Http404
+
     account = _current_parent_account(request)
     if account is None:
         return redirect("registrations:start-registration")

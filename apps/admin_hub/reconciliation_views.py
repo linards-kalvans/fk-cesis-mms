@@ -28,6 +28,7 @@ from apps.billing import receipt_classification
 from apps.billing import native_statement_import as bank
 from apps.billing import native_corrections
 from apps.billing import native_reconciliation as reconciliation
+from apps.billing.controls import SAFETY_LABELS, staff_message
 from apps.billing.models import (
     BillingRecord,
     NativeInvoiceDocument,
@@ -419,7 +420,7 @@ def native_reconciliation(request) -> HttpResponse:
                 )
             except reconciliation.ReconciliationRejected as exc:
                 return _no_store(
-                    HttpResponse(exc.code, status=exc.status, content_type="text/plain")
+                    HttpResponse(staff_message(exc.code), status=exc.status, content_type="text/plain")
                 )
             receipt = NativePaymentReceipt.objects.filter(
                 pk=receipt_pk, source__in=sorted(sources)
@@ -453,7 +454,9 @@ def native_reconciliation(request) -> HttpResponse:
                 remember="remember" in request.POST,
                 request=request,
             )
-        except (reconciliation.ReconciliationRejected, payer_memory.Rejected):
+        except (reconciliation.ReconciliationRejected, payer_memory.Rejected) as exc:
+            if isinstance(exc, reconciliation.ReconciliationRejected) and exc.code in SAFETY_LABELS:
+                return _no_store(HttpResponse(staff_message(exc.code), status=exc.status))
             return _no_store(
                 HttpResponse(
                     "Sadalījums nav saglabāts. Atjaunojiet lapu un pārbaudiet atlikumus un maksātāju.",
@@ -470,7 +473,9 @@ def native_reconciliation(request) -> HttpResponse:
                 reconciliation.parse_primary_key(request.POST.get("link")),
                 token=request.POST.get("token", ""),
             )
-        except (reconciliation.ReconciliationRejected, payer_memory.Rejected):
+        except (reconciliation.ReconciliationRejected, payer_memory.Rejected) as exc:
+            if isinstance(exc, reconciliation.ReconciliationRejected) and exc.code in SAFETY_LABELS:
+                return _no_store(HttpResponse(staff_message(exc.code), status=exc.status))
             return _no_store(HttpResponse("Darbību neizdevās saglabāt.", status=409))
         except Exception:
             # Do not expose private evidence or ORM parameters in DEBUG.
@@ -490,6 +495,8 @@ def native_reconciliation(request) -> HttpResponse:
                     request.POST.get("action", ""),
                     request.POST.get("reason", ""),
                 )
+        except reconciliation.ReconciliationRejected as exc:
+            return _no_store(HttpResponse(staff_message(exc.code), status=exc.status))
         except receipt_review.Rejected:
             return _no_store(
                 HttpResponse("Lēmumu neizdevās saglabāt. Atjaunojiet lapu.", status=409)
@@ -522,6 +529,8 @@ def native_reconciliation(request) -> HttpResponse:
             receipt_classification.change(
                 request.user, selections, request.POST.get("action", "")
             )
+        except reconciliation.ReconciliationRejected as exc:
+            return _no_store(HttpResponse(staff_message(exc.code), status=exc.status))
         except (ValueError, receipt_classification.Rejected):
             return _no_store(
                 HttpResponse("Lēmumu neizdevās saglabāt. Atjaunojiet lapu.", status=409)
@@ -648,7 +657,7 @@ def native_reconciliation(request) -> HttpResponse:
                 except reconciliation.ReconciliationRejected as exc:
                     return _no_store(
                         HttpResponse(
-                            exc.code, status=exc.status, content_type="text/plain"
+                            staff_message(exc.code), status=exc.status, content_type="text/plain"
                         )
                     )
                 receipt = NativePaymentReceipt.objects.filter(pk=receipt_pk).first()
@@ -691,6 +700,6 @@ def native_reconciliation(request) -> HttpResponse:
             return _no_store(HttpResponseRedirect(_receipt_url(receipt)))
     except reconciliation.ReconciliationRejected as exc:
         return _no_store(
-            HttpResponse(exc.code, status=exc.status, content_type="text/plain")
+            HttpResponse(staff_message(exc.code), status=exc.status, content_type="text/plain")
         )
     return _no_store(HttpResponse("intent", status=400, content_type="text/plain"))

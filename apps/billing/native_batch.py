@@ -50,6 +50,7 @@ from typing import Any, cast
 from django.core import signing
 
 from apps.billing import native_issuance
+from apps.billing.controls import SAFETY_LABELS
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +88,8 @@ class Outcome:
 # the only text a staff member sees, so an unknown code degrades to a generic
 # explanation instead of leaking an internal identifier or an exception string.
 REASON_LABELS: dict[str, str] = {
+    **SAFETY_LABELS,
+    "issuance_disabled": "Rēķinu izrakstīšana nav konfigurēta. Sazinieties ar sistēmas operatoru.",
     "record_missing": "Ieraksts nav atrasts",
     "record_not_confirmed": "Ieraksts nav apstiprināts (sagatavots)",
     "record_not_installments": "Ieraksts nav maksājumu pa daļām",
@@ -588,10 +591,9 @@ def _confirm_row(
         )
     except native_issuance.IneligibleInstallment as exc:
         return _not_issuable(selected, reason=str(exc), facts=facts)
-    except native_issuance.IssuanceDisabled:
-        # Configuration disappeared mid-request; a caller-level rejection, not
-        # a per-row outcome.
-        raise
+    except native_issuance.IssuanceDisabled as exc:
+        # Keep earlier committed rows visible if issuance closes mid-batch.
+        return _outcome(status=Outcome.FAILED, reason=str(exc), **facts)
     except native_issuance.NativeIssuanceError as exc:
         return _outcome(status=Outcome.FAILED, reason=str(exc), **facts)
     except Exception:
@@ -624,6 +626,7 @@ def confirm_batch(
     isolated: a failure never rolls back or aborts another row, and the writer's
     own transaction rolls back a failed row's number allocation.
     """
+    native_issuance.require_issuance_actor(actor)
     records = _record_map(row.record_id for row in selection.rows)
     return tuple(
         _confirm_row(

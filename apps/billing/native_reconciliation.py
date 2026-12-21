@@ -159,6 +159,13 @@ def reconciliation_boundary_open() -> bool:
     )
 
 
+def _require_operations_open() -> None:
+    from apps.billing.controls import blocked_reason
+
+    if reason := blocked_reason():
+        raise ReconciliationRejected(reason, 409)
+
+
 def _require_boundary() -> None:
     if not reconciliation_enabled():
         raise ReconciliationRejected("reconciliation_disabled", 403)
@@ -788,6 +795,7 @@ def record_receipt(
                 raise ReconciliationRejected("receipt_identity_conflict", 409)
             if currency_text != "EUR":
                 raise ReconciliationRejected("currency_invalid", 422)
+            _require_operations_open()
             receipt = NativePaymentReceipt.objects.create(
                 source=source_text,
                 reference=reference_text,
@@ -1115,6 +1123,7 @@ def confirm_allocation(
             total = _money(total + amount)
         if total > remaining:
             raise ReconciliationRejected("insufficient_receipt_funds", 409)
+        _require_operations_open()
         created: list[NativePaymentAllocation] = []
         for document_id, amount in posted_selection:
             created.append(
@@ -1333,6 +1342,7 @@ def confirm_reversal(
             allocation_id=allocation.pk
         ).exists():
             raise ReconciliationRejected("allocation_already_reversed", 409)
+        _require_operations_open()
         reversal = NativePaymentAllocationReversal.objects.create(
             allocation=allocation,
             actor=actor if getattr(actor, "pk", None) else None,

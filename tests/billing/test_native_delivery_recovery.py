@@ -1425,3 +1425,97 @@ def test_recovery_only_history_get_is_limited_to_test_documents_with_attempts(
     assert (
         close_post(delivery_url(test_with_attempt), test_attempt.pk).status_code == 409
     )
+
+
+def test_delivery_gate_applies_again_between_reservation_and_sink(
+    scenario, staff, settings
+):
+    settings.W2_NATIVE_ONLY = True
+    settings.W2_OPERATIONS_READY = True
+    settings.W2_DELIVERY_ENABLED = True
+    doc = make_document(scenario)
+    original_reserve = native_delivery.reserve_intent
+
+    def reserve_and_pause(*args, **kwargs):
+        result = original_reserve(*args, **kwargs)
+        settings.W2_FINANCIAL_PAUSED = True
+        return result
+
+    with (
+        patch.object(native_delivery, "reserve_intent", side_effect=reserve_and_pause),
+        patch.object(native_delivery, "send_test_message") as sink,
+    ):
+        with pytest.raises(native_delivery.DeliveryRejected, match="financial_paused"):
+            native_delivery.deliver(doc, actor=staff)
+        attempt = NativeInvoiceDeliveryAttempt.objects.get(document=doc)
+        assert attempt.status == "pending"
+        settings.W2_FINANCIAL_PAUSED = False
+        repeated_attempt, created = native_delivery.deliver(doc, actor=staff)
+        assert repeated_attempt.pk == attempt.pk and not created
+        sink.assert_not_called()
+
+
+def test_synthetic_file_sink_is_private_and_contains_original_attachment(
+    scenario, staff, settings, tmp_path
+):
+    from email.parser import BytesParser
+    from email.policy import default
+    from stat import S_IMODE
+
+    directory = tmp_path / "synthetic-mail"
+    directory.mkdir(mode=0o700)
+    settings.W2_TEST_MAIL_DIRECTORY = str(directory)
+    settings.EMAIL_BACKEND = "invalid.smtp.backend"
+    doc = make_document(scenario)
+
+    attempt, _ = native_delivery.deliver(doc, actor=staff)
+
+    assert attempt.status == "accepted"
+    (message_file,) = directory.glob("*.eml")
+    assert S_IMODE(message_file.stat().st_mode) == 0o600
+    payload = BytesParser(policy=default).parsebytes(message_file.read_bytes())
+    (attachment,) = payload.iter_attachments()
+    assert attachment.get_payload(decode=True) == PDF
+
+
+def test_public_synthetic_mail_directory_refused_before_reservation(
+    scenario, staff, settings, tmp_path
+):
+    directory = tmp_path / "unsafe-mail"
+    directory.mkdir()
+    directory.chmod(0o755)
+    settings.W2_TEST_MAIL_DIRECTORY = str(directory)
+    with pytest.raises(native_delivery.DeliveryRejected, match="test_mail_directory_unsafe"):
+        native_delivery.deliver(make_document(scenario), actor=staff)
+    assert not NativeInvoiceDeliveryAttempt.objects.exists()
+    assert not list(directory.iterdir())
+
+
+def test_pause_during_message_construction_blocks_sink(scenario, staff, settings):
+    document = make_document(scenario)
+    original_build = native_delivery.build_message
+
+    def build_and_pause(*args, **kwargs):
+        message = original_build(*args, **kwargs)
+        settings.W2_FINANCIAL_PAUSED = True
+        return message
+
+    with (
+        patch.object(native_delivery, "build_message", side_effect=build_and_pause),
+        patch.object(native_delivery, "send_test_message") as sink,
+    ):
+        with pytest.raises(native_delivery.DeliveryRejected, match="financial_paused"):
+            native_delivery.deliver(document, actor=staff)
+        sink.assert_not_called()
+    assert NativeInvoiceDeliveryAttempt.objects.get(document=document).status == "pending"
+
+
+def test_mail_sink_rejects_private_mode_inside_served_root(scenario, staff, settings, tmp_path):
+    settings.MEDIA_ROOT = tmp_path
+    directory = tmp_path / "mail"
+    directory.mkdir(mode=0o700)
+    settings.W2_TEST_MAIL_DIRECTORY = str(directory)
+    with pytest.raises(native_delivery.DeliveryRejected, match="test_mail_directory_unsafe"):
+        native_delivery.deliver(make_document(scenario), actor=staff)
+    assert not list(directory.iterdir())
+    assert not NativeInvoiceDeliveryAttempt.objects.exists()

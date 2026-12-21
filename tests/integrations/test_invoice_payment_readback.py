@@ -15,6 +15,8 @@ INVOICE_NINJA = dict(
 )
 
 
+pytestmark = pytest.mark.django_db
+
 def test_stub_mode_returns_unpaid_projection():
     from apps.integrations import invoice_platform
 

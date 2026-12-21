@@ -6,6 +6,7 @@ from django.contrib.auth.models import Permission
 from django.urls import reverse
 from django.utils import timezone
 from apps.billing import (
+    native_corrections,
     native_statement_import as bank,
     native_reconciliation as ledger,
     payer_memory,
@@ -25,15 +26,21 @@ from tests.billing.test_fidavista_statement_import import (
 )
 from tests.billing.test_native_reconciliation import (
     configured as configured,
+    frozen,
     scenario as scenario,
     staff as staff,
 )
+from tests.support import make_guardian
 
 pytestmark = pytest.mark.django_db
 
 
 @pytest.fixture
 def case(scenario, settings, client):
+    return import_case(scenario, settings, client, "30.00")
+
+
+def import_case(scenario, settings, client, amount):
     records, docs, actor = scenario
     settings.NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES = {SOURCE: "Synthetic"}
     settings.NATIVE_INVOICE_TEST_STATEMENT_IMPORT_ENABLED = True
@@ -41,7 +48,7 @@ def case(scenario, settings, client):
     settings.NATIVE_INVOICE_TEST_FIDAVISTA_KEYS = {SOURCE: "ab" * 32}
     settings.W2_PAYER_KEY = "synthetic-key-for-test-only-00000000"
     raw = statement(
-        transaction(amount="30.00")
+        transaction(amount=amount)
         .replace("2026-05-08", timezone.localdate().isoformat())
         .replace("TEST-W2-001", "TEST-W2-0002")
         .replace(
@@ -50,7 +57,9 @@ def case(scenario, settings, client):
         )
     )
     preview = bank.preview_statement(actor=actor, source=SOURCE, raw=raw)
-    bank.confirm_statement(actor=actor, token=preview.token, data=raw)
+    bank.confirm_statement(
+        actor=actor, token=preview.token, data=raw, reviewed=Decimal(amount) > 100
+    )
     client.force_login(actor)
     return (
         reverse("admin_hub:native-reconciliation"),
@@ -92,6 +101,110 @@ def test_quick_one_click_replay_and_tamper(client, case):
     from apps.billing.native_corrections import outstanding
 
     assert outstanding(docs[1]) == Decimal("70")
+
+
+@pytest.fixture
+def excess_case(scenario, settings, client):
+    records, _, _ = scenario
+    sibling = records[0].member
+    sibling.guardian = make_guardian(email="independent-family@example.invalid")
+    sibling.save(update_fields=["guardian"])
+    settings.W2_EXCESS_MIN = Decimal("10")
+    settings.W2_EXCESS_RATIO = Decimal("0.25")
+    settings.W2_REVIEW_DAYS = 14
+    with frozen("2026-05-09T12:00:00"):
+        yield import_case(scenario, settings, client, "125.00")
+
+
+def excess_quick_form(client, case):
+    url, receipt, docs = case
+    response = client.get(url, {"tab": "review"})
+    assert response.status_code == 200
+    [item] = response.context["receipts"]
+    assert item.pk == receipt.pk
+    assert item.insight["document"] == docs[1]
+    assert item.insight["reasons"] == ["Maksājums būtiski pārsniedz rēķina atlikumu"]
+    assert b'data-d5-form="quick_allocate"' in response.content
+    assert b'name="remember"' not in response.content
+    assert item.quick_amount == "100.00"
+    return {
+        "intent": "quick_allocate",
+        "receipt": receipt.pk,
+        "document": docs[1].pk,
+        "amount": item.quick_amount,
+        "allocation_token": item.quick_token,
+    }
+
+
+def test_quick_excess_applies_only_outstanding(client, excess_case):
+    url, receipt, docs = excess_case
+    form = excess_quick_form(client, excess_case)
+    assert not receipt.allocations.exists()
+    assert native_corrections.outstanding(docs[1]) == 100
+
+    for fields in (
+        {"amount": "125.00"},
+        {"amount": "99.00"},
+        {"document": docs[0].pk},
+        {"remember": "1"},
+    ):
+        assert client.post(url, form | fields).status_code == 409
+        assert not receipt.allocations.exists()
+        assert not NativePayerLink.objects.exists()
+
+    assert client.post(url, form).status_code == 302
+    assert client.post(url, form).status_code == 409
+    allocation = receipt.allocations.get()
+    assert (allocation.document, allocation.amount) == (docs[1], Decimal("100.00"))
+    assert ledger.receipt_remaining(receipt) == 25
+    assert native_corrections.outstanding(docs[1]) == 0
+    assert native_corrections.outstanding(docs[0]) == 100
+    assert not NativePayerLink.objects.exists()
+
+
+def test_quick_small_excess_still_leaves_remainder(client, scenario, settings):
+    settings.W2_EXCESS_MIN = Decimal("10")
+    settings.W2_EXCESS_RATIO = Decimal("0.25")
+    settings.W2_REVIEW_DAYS = 14
+    url, receipt, docs = import_case(scenario, settings, client, "100.01")
+    [item] = client.get(url).context["receipts"]
+    assert not item.insight["reasons"]
+    assert item.quick_amount == "100.00"
+    response = client.post(
+        url,
+        {
+            "intent": "quick_allocate",
+            "receipt": receipt.pk,
+            "document": docs[1].pk,
+            "amount": item.quick_amount,
+            "allocation_token": item.quick_token,
+        },
+    )
+    assert response.status_code == 302
+    assert native_corrections.outstanding(docs[1]) == 0
+    assert ledger.receipt_remaining(receipt) == Decimal("0.01")
+
+
+@pytest.mark.parametrize("change", ["sibling", "expired_original"])
+def test_quick_excess_rechecks_evidence_on_submit(client, excess_case, change):
+    url, receipt, docs = excess_case
+    form = excess_quick_form(client, excess_case)
+    if change == "sibling":
+        sibling = docs[0].billing_record.member
+        sibling.guardian = docs[1].billing_record.member.guardian
+        sibling.save(update_fields=["guardian"])
+        response = client.get(url, {"tab": "review"})
+        [item] = response.context["receipts"]
+        assert "Saistītam bērnam ir neapmaksāts rēķins" in item.insight["reasons"]
+        assert b'data-d5-form="quick_allocate"' not in response.content
+    else:
+        NativeStatementOriginal.objects.update(expires_at=timezone.now())
+
+    assert client.post(url, form).status_code == 409
+    assert not receipt.allocations.exists()
+    assert not NativePayerLink.objects.exists()
+    assert ledger.receipt_remaining(receipt) == 125
+    assert native_corrections.outstanding(docs[1]) == 100
 
 
 @pytest.mark.parametrize("reason", ["audit", "expired", "credit", "permission"])
@@ -204,6 +317,23 @@ def test_known_payer_conflict_does_not_depend_on_role(client, case, scenario):
 
 @pytest.mark.django_db(transaction=True)
 def test_concurrent_quick_confirmation(client, case, monkeypatch):
+    url, receipt, docs = case
+    simultaneous_submits(client, url, quick(client, case), monkeypatch)
+    assert receipt.allocations.get().amount == 30
+    assert NativePayerLink.objects.get().member_id == docs[1].billing_record.member_id
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_excess_confirmation(client, excess_case, monkeypatch):
+    url, receipt, docs = excess_case
+    simultaneous_submits(client, url, excess_quick_form(client, excess_case), monkeypatch)
+    assert receipt.allocations.get().amount == 100
+    assert native_corrections.outstanding(docs[1]) == 0
+    assert ledger.receipt_remaining(receipt) == 25
+    assert not NativePayerLink.objects.exists()
+
+
+def simultaneous_submits(client, url, data, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
@@ -212,8 +342,6 @@ def test_concurrent_quick_confirmation(client, case, monkeypatch):
 
     if connection.vendor != "postgresql":
         pytest.skip("Requires independent PostgreSQL row locks")
-    url, receipt, docs = case
-    data = quick(client, case)
     ready = Barrier(2, timeout=30)
     confirm = ledger.confirm_allocation
 
@@ -234,5 +362,3 @@ def test_concurrent_quick_confirmation(client, case, monkeypatch):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = [pool.submit(submit) for _ in range(2)]
         assert sorted(result.result() for result in results) == [302, 409]
-    assert receipt.allocations.get().amount == 30
-    assert NativePayerLink.objects.get().member_id == docs[1].billing_record.member_id

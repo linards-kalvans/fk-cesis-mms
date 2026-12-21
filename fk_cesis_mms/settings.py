@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 
 import dj_database_url
 from dotenv import load_dotenv
+from django.core.exceptions import ImproperlyConfigured
 from pathlib import Path
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -282,6 +283,11 @@ NATIVE_INVOICE_TEST_RECONCILIATION_ENABLED = (
     os.environ.get("NATIVE_INVOICE_TEST_RECONCILIATION_ENABLED", "false").lower()
     in {"1", "true", "yes"}
 )
+# Parent read model only. Existing delivery and reconciliation gates also apply.
+NATIVE_INVOICE_TEST_PARENT_BALANCES_ENABLED = (
+    os.environ.get("NATIVE_INVOICE_TEST_PARENT_BALANCES_ENABLED", "false").lower()
+    in {"1", "true", "yes"}
+)
 NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES: dict[str, str] = {}
 
 # Local TEST financial register and private CSV export (W2 D6). Read-only and
@@ -424,3 +430,29 @@ W2_PAYER_KEY = os.environ.get("W2_PAYER_KEY", "")
 W2_EXCESS_MIN = Decimal(os.environ.get("W2_EXCESS_MIN", "10"))
 W2_EXCESS_RATIO = Decimal(os.environ.get("W2_EXCESS_RATIO", "0.25"))
 W2_REVIEW_DAYS = int(os.environ.get("W2_REVIEW_DAYS", "14"))
+
+
+def _w2_switch(name: str) -> bool:
+    value = os.getenv(name, "false").lower()
+    if value not in {"true", "false", "1", "0"}:
+        raise ImproperlyConfigured(f"{name} requires true or false")
+    return value in {"true", "1"}
+
+
+W2_NATIVE_ONLY = _w2_switch("W2_NATIVE_ONLY")
+W2_RECOVERY_REQUIRED = _w2_switch("W2_RECOVERY_REQUIRED")
+W2_FINANCIAL_PAUSED = _w2_switch("W2_FINANCIAL_PAUSED")
+W2_OPERATIONS_READY = _w2_switch("W2_OPERATIONS_READY")
+W2_ISSUANCE_ENABLED = _w2_switch("W2_ISSUANCE_ENABLED")
+W2_DELIVERY_ENABLED = _w2_switch("W2_DELIVERY_ENABLED")
+W2_TEST_MAIL_DIRECTORY = os.getenv("W2_TEST_MAIL_DIRECTORY", "")
+
+if W2_NATIVE_ONLY and (
+    INVOICE_NINJA_API_URL or INVOICE_NINJA_API_KEY
+    or INVOICE_PROVIDER_MODE != "stub" or BILLING_AUTOSEND_ENABLED
+):
+    raise ImproperlyConfigured("Remove legacy provider configuration before native startup")
+if not W2_NATIVE_ONLY and (
+    W2_OPERATIONS_READY or W2_ISSUANCE_ENABLED or W2_DELIVERY_ENABLED or W2_TEST_MAIL_DIRECTORY
+):
+    raise ImproperlyConfigured("W2 operating switches require W2_NATIVE_ONLY")

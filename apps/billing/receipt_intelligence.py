@@ -225,6 +225,7 @@ def evaluate(receipt, payer, purpose, refs=()):
         "excess": max(remaining - outstanding, Decimal("0.00"))
         if outstanding is not None
         else None,
+        "significant_excess": significant,
         "reasons": reasons,
         "alternatives": alternatives,
         "payer_members": payer_members,

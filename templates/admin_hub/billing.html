@@ -2,7 +2,7 @@
 {% load hub_tags %}
 
 {% block hub_title %}FK Cēsis Admin — {{ member.full_name }} · Maksājumi{% endblock %}
-{% block hub_page_class %}hub-page--flush{% endblock %}
+{% block hub_page_class %}hub-page--flush invoice-page{% endblock %}
 {% block hub_steprail %}{% include "admin_hub/_step_rail.html" %}{% endblock %}
 
 {% block hub_content %}
@@ -116,7 +116,9 @@
           <div class="card__foot">
             <span class="hint">Ieraksta stāvoklis: {{ record.get_status_display }}</span>
             <span class="card__spacer"></span>
-            {% if record.external_status == "synced" %}
+            {% if legacy_billing_blocked %}
+              <span class="hint">Invoice Ninja darbības ir apturētas.</span>
+            {% elif record.external_status == "synced" %}
               <span class="hint">Rēķini jau ir izrakstīti.</span>
             {% elif record.external_status == "pending" %}
               <span class="hint">Rēķini tiek sinhronizēti…</span>
@@ -189,7 +191,7 @@
                         <td class="strong">{{ row.document.number_display }}</td>
                         <td>{{ row.document.covered_month }}</td>
                         <td class="num">{{ row.document.amount }} €</td>
-                        <td><a href="{{ row.download_url }}">Lejupielādēt PDF</a></td>
+                        <td>{% include "admin_hub/_invoice_pdf.html" with href=row.download_url number=row.document.number_display label="Lejupielādēt PDF" only %}</td>
                         <td>
                           {% if row.attempt %}
                             <span class="badge badge--sm badge--neutral" data-delivery-status="{{ row.attempt.status }}">
@@ -197,12 +199,12 @@
                             </span>
                           {% endif %}
                           {% if native_can_deliver or native_can_recover %}
-                            <a href="{{ row.delivery_url }}">Piegādes vēsture</a>
+                            <a class="btn btn-secondary btn-sm" href="{{ row.delivery_url }}">Piegādes vēsture</a>
                           {% else %}
                             <span class="hint">Nav piegādes tiesību</span>
                           {% endif %}
                           {% if row.correction_url %}
-                            · <a href="{{ row.correction_url }}">Korekcija</a>
+                            <a class="btn btn-secondary btn-sm" href="{{ row.correction_url }}">Korekcija</a>
                           {% endif %}
                         </td>
                       </tr>
@@ -215,7 +217,7 @@
             {% endif %}
             {% if native_termination_url %}
               <p class="hint" style="margin-top:12px">
-                <a href="{{ native_termination_url }}">Pārtraukšanas korekcija</a>
+                <a class="btn btn-secondary btn-sm" href="{{ native_termination_url }}">Pārtraukšanas korekcija</a>
               </p>
             {% endif %}
           </div>
@@ -248,7 +250,7 @@
                       <tr>
                         <td class="strong">{{ row.document.number_display }}</td>
                         <td>{{ row.document.covered_month }}</td>
-                        <td><a href="{{ row.correction_url }}">Korekcija</a></td>
+                        <td><a class="btn btn-secondary btn-sm" href="{{ row.correction_url }}">Korekcija</a></td>
                       </tr>
                     {% endfor %}
                   </tbody>
@@ -259,7 +261,7 @@
             {% endif %}
             {% if native_termination_url %}
               <p class="hint" style="margin-top:12px">
-                <a href="{{ native_termination_url }}">Pārtraukšanas korekcija</a>
+                <a class="btn btn-secondary btn-sm" href="{{ native_termination_url }}">Pārtraukšanas korekcija</a>
               </p>
             {% endif %}
           </div>
@@ -306,7 +308,7 @@
                             {{ row.attempt.get_status_display }} ({{ row.attempt.status }})
                           </span>
                         {% endif %}
-                        <a href="{{ row.delivery_url }}">Piegādes vēsture</a>
+                        <a class="btn btn-secondary btn-sm" href="{{ row.delivery_url }}">Piegādes vēsture</a>
                       </td>
                     </tr>
                   {% endfor %}

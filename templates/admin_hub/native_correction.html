@@ -1,4 +1,5 @@
 {% extends "admin_hub/base_hub.html" %}
+{% block hub_page_class %}invoice-page{% endblock %}
 
 {% block hub_title %}FK Cēsis Admin — {{ member.full_name }} · Rēķina korekcija{% endblock %}
 
@@ -45,7 +46,8 @@
         </tbody>
       </table>
       <p class="hint">
-        <a href="{% url 'admin_hub:native-download' application.pk document.pk %}">Lejupielādēt oriģinālo PDF</a>
+        {% url 'admin_hub:native-download' application.pk document.pk as pdf_url %}
+        {% include "admin_hub/_invoice_pdf.html" with href=pdf_url number=document.number_display label="Lejupielādēt oriģinālo PDF" only %}
       </p>
     </div>
   </section>

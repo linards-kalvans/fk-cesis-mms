@@ -44,6 +44,7 @@ from apps.billing import native_batch
 from apps.billing import native_corrections
 from apps.billing import native_delivery as delivery_service
 from apps.billing import native_issuance, native_views
+from apps.billing.controls import staff_message
 from apps.billing.models import (
     BillingInvoice,
     BillingRecord,
@@ -570,7 +571,7 @@ def native_correction(
             )
     except native_corrections.CorrectionRejected as exc:
         return _no_store(
-            HttpResponse(exc.code, status=exc.status, content_type="text/plain")
+            HttpResponse(staff_message(exc.code), status=exc.status, content_type="text/plain")
         )
     return HttpResponse("intent", status=400, content_type="text/plain")
 
@@ -681,6 +682,6 @@ def native_termination_correction(
             )
     except native_corrections.CorrectionRejected as exc:
         return _no_store(
-            HttpResponse(exc.code, status=exc.status, content_type="text/plain")
+            HttpResponse(staff_message(exc.code), status=exc.status, content_type="text/plain")
         )
     return HttpResponse("intent", status=400, content_type="text/plain")

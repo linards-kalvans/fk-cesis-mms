@@ -346,7 +346,7 @@
         </form>
       {% elif group.record.status == "confirmed" and group.record.external_status == "pending" %}
         {# Push action intentionally hidden while pending — see enqueue_push_billing_record. #}
-      {% elif group.record.status == "confirmed" and group.record.external_status != "synced" %}
+      {% elif not legacy_billing_blocked and group.record.status == "confirmed" and group.record.external_status != "synced" %}
         <form method="post" action="{{ action_url }}" style="display:inline">
           {% csrf_token %}
           <input type="hidden" name="return_anchor" value="{{ child.anchor_id }}">
@@ -355,6 +355,7 @@
           <button type="submit">Izrakstīt rēķinus</button>
         </form>
       {% endif %}
+      {% if not legacy_billing_blocked %}
       <form method="post" action="{{ action_url }}" style="display:inline">
         {% csrf_token %}
         <input type="hidden" name="return_anchor" value="{{ child.anchor_id }}">
@@ -362,6 +363,7 @@
         <input type="hidden" name="billing_record_id" value="{{ group.record.pk }}">
         <button type="submit">Pārbaudīt maksājumus</button>
       </form>
+      {% endif %}
       {% if group.invoices %}
         <details>
           <summary>Rēķini ({{ group.invoices|length }})</summary>

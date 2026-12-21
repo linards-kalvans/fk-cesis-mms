@@ -215,6 +215,13 @@ def statement_boundary_open() -> bool:
     )
 
 
+def _require_operations_open() -> None:
+    from apps.billing.controls import blocked_reason
+
+    if reason := blocked_reason():
+        raise StatementRejected(reason, 409)
+
+
 def _require_boundary() -> None:
     if not statement_import_enabled():
         raise StatementRejected("statement_import_disabled", 403)
@@ -1425,6 +1432,7 @@ def confirm_statement(
         if _state_fingerprint(source_text, current_state) != state_hash:
             raise StatementRejected("stale_preview", 409)
 
+        _require_operations_open()
         actor_or_none = actor if getattr(actor, "pk", None) else None
         try:
             with transaction.atomic():

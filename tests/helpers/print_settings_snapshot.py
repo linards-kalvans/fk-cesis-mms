@@ -24,6 +24,17 @@ from dotenv import load_dotenv
 # Keys that must never leak from the parent process environment.
 # Tests import this constant to keep a single source of truth.
 _ENV_ISOLATION_KEYS = frozenset((
+    "PYTHON_DOTENV_DISABLED",
+    "W2_NATIVE_ONLY",
+    "W2_OPERATIONS_READY",
+    "W2_ISSUANCE_ENABLED",
+    "W2_DELIVERY_ENABLED",
+    "W2_FINANCIAL_PAUSED",
+    "W2_RECOVERY_REQUIRED",
+    "W2_TEST_MAIL_DIRECTORY",
+    "INVOICE_PROVIDER_MODE",
+    "INVOICE_NINJA_API_URL",
+    "INVOICE_NINJA_API_KEY",
     "SITE_URL",
     "DJANGO_SECRET_KEY",
     "SECRET_KEY",
@@ -79,6 +90,8 @@ def main():
 
     # Load .env from temp directory into process environment
     load_dotenv(dotenv_path=env_file, override=True)
+    # Do not let settings fill missing fixture values from the checkout.
+    os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 
     # Set Django settings module so it can be imported
     os.environ["DJANGO_SETTINGS_MODULE"] = "fk_cesis_mms.settings"

@@ -66,7 +66,8 @@
                       <td data-label="Statuss">
                         {% if row.existing_number %}
                           <span class="badge badge--sm badge--approved">Jau izsniegts {{ row.existing_number }}</span>
-                          <a class="batch-pdf" href="{% url 'billing:native-download' row.existing_document_id %}" aria-label="Lejupielādēt PDF {{ row.existing_number }}">Lejupielādēt PDF</a>
+                          {% url 'billing:native-download' row.existing_document_id as pdf_url %}
+                          {% include "admin_hub/_invoice_pdf.html" with href=pdf_url number=row.existing_number label="Lejupielādēt PDF" only %}
                         {% elif row.eligible %}
                           <span class="badge badge--sm badge--submitted">Izsniedzams</span>
                         {% else %}

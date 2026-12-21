@@ -1,3 +1,4 @@
+from decimal import Decimal
 from tests.billing.test_fidavista_statement_import import context as context
 import pytest
 from django.db import connections
@@ -13,6 +14,13 @@ from tests.billing.test_native_reconciliation import (
 )
 
 pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture(autouse=True)
+def review_rules(settings):
+    settings.W2_EXCESS_MIN = Decimal("10")
+    settings.W2_EXCESS_RATIO = Decimal("0.25")
+    settings.W2_REVIEW_DAYS = 14
 
 
 @pytest.fixture
@@ -106,6 +114,7 @@ def test_legacy_reassessment_and_expiry(context, client):
     )
 
 
+@pytest.mark.django_db(transaction=True)
 def test_denial_and_material_reopening(case, settings, client):
     from apps.billing.models import NativeInvoiceCorrection
     from django.urls import reverse
@@ -128,7 +137,7 @@ def test_denial_and_material_reopening(case, settings, client):
     assert not NativeReceiptReview.objects.exists()
     client.force_login(actor)
     assert client.post(url, action).status_code == 302
-    assert not review.refresh(actor).open_ids
+    assert not review.worklist(actor).open_ids
     doc = result["document"]
     NativeInvoiceCorrection.objects.create(
         document=doc,
@@ -138,7 +147,7 @@ def test_denial_and_material_reopening(case, settings, client):
         actor=actor,
         reason="Synthetic",
     )
-    assert receipt.pk in review.refresh(actor).open_ids
+    assert receipt.pk in review.worklist(actor).open_ids
     assert client.post(url, action).status_code == 409
     settings.NATIVE_INVOICE_TEST_RECONCILIATION_ENABLED = False
     with pytest.raises(review.Rejected):
@@ -268,3 +277,137 @@ def test_new_action_csrf_and_audit_error_are_private(case, settings, monkeypatch
     assert response.status_code == 503 and "no-store" in response["Cache-Control"]
     assert b"PRIVATE-AUDIT-ERROR" not in response.content
     assert not NativeReceiptReview.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_warm_index_tracks_verified_evidence_and_thresholds(context, settings):
+    from django.utils import timezone
+    from apps.billing.models import NativeStatementOriginal
+    from tests.billing.test_fidavista_statement_import import (
+        SOURCE as bank_source,
+        importer,
+        preview,
+        statement,
+        transaction,
+    )
+    from tests.billing.test_native_statement_import import make_document, grant
+
+    settings.W2_REVIEW_DAYS = 10000
+    raw = statement(transaction(amount="125.00").replace("TEST-W2-001", "TEST-W2-0001"))
+    importer.confirm_statement(
+        actor=context, token=preview(context, raw).token, data=raw
+    )
+    receipt = NativePaymentReceipt.objects.get()
+    make_document()
+    assert review.worklist(context).open_ids == {receipt.pk}
+    restricted, _ = grant("no-original", "allocate_native_payment_receipt")
+    assert not review.worklist(restricted).open_ids
+    assert review.worklist(context).open_ids == {receipt.pk}
+    settings.W2_EXCESS_MIN = 26
+    assert not review.worklist(context).open_ids
+    settings.W2_EXCESS_MIN = 10
+    assert review.worklist(context).open_ids == {receipt.pk}
+
+    # A different transaction key cannot authenticate this original.
+    keys = settings.NATIVE_INVOICE_TEST_FIDAVISTA_KEYS
+    settings.NATIVE_INVOICE_TEST_FIDAVISTA_KEYS = {bank_source: "cd" * 32}
+    assert not review.worklist(context).open_ids
+    settings.NATIVE_INVOICE_TEST_FIDAVISTA_KEYS = keys
+    assert review.worklist(context).open_ids == {receipt.pk}
+    NativeStatementOriginal.objects.update(expires_at=timezone.now())
+    assert not review.worklist(context).open_ids
+    assert not receipt.allocations.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_warm_review_after_split_consent_revocation_and_reversal(
+    scenario, context, settings
+):
+    from apps.billing import native_reconciliation as ledger, payer_memory
+    from tests.billing.test_fidavista_statement_import import (
+        importer,
+        preview,
+        statement,
+        transaction,
+    )
+
+    _, docs, _ = scenario
+    settings.W2_REVIEW_DAYS = 10000
+    settings.W2_PAYER_KEY = "synthetic-payer"
+    raw = statement(
+        transaction(amount="125.00")
+        .replace("TEST-W2-001", docs[0].number_display)
+        .replace(
+            "</TrxSet>",
+            "<CPartySet><AccNo>GB82WEST12345698765432</AccNo></CPartySet></TrxSet>",
+        )
+    )
+    importer.confirm_statement(
+        actor=context, token=preview(context, raw).token, data=raw, reviewed=True
+    )
+    receipt = NativePaymentReceipt.objects.get()
+    assert review.worklist(context).open_ids == {receipt.pk}
+    selection = dict(
+        actor=context,
+        receipt_id=receipt.pk,
+        documents=[str(doc.pk) for doc in docs],
+        amounts=["50", "50"],
+    )
+    plan = ledger.preview_allocation(**selection)
+    allocations = ledger.confirm_allocation(
+        **selection, token=plan.token, operation_id=plan.operation_id
+    )
+    assert not review.worklist(context).open_ids
+    assert ledger.receipt_remaining(receipt) == 25
+    # Consent for only the sibling creates a conflict with the exact reference.
+    (link,) = payer_memory.remember(
+        context, receipt.pk, [docs[1].billing_record.member_id]
+    )
+    assert review.worklist(context).open_ids == {receipt.pk}
+    payer_memory.revoke(context, link.pk)
+    assert not review.worklist(context).open_ids
+    sibling = next(a for a in allocations if a.document_id == docs[1].pk)
+    undo = dict(
+        actor=context,
+        receipt_id=receipt.pk,
+        allocation_id=sibling.pk,
+        reason="Synthetic reversal",
+    )
+    reversal = ledger.preview_reversal(**undo)
+    ledger.confirm_reversal(
+        **undo, token=reversal.token, operation_id=reversal.operation_id
+    )
+    assert review.worklist(context).open_ids == {receipt.pk}
+    assert ledger.receipt_remaining(receipt) == 75
+
+
+@pytest.mark.django_db(transaction=True)
+def test_manual_exclusion_survives_late_invoice_and_rolled_back_undo(context):
+    from django.db import transaction as db_transaction
+    from tests.billing.test_fidavista_statement_import import (
+        importer,
+        preview,
+        statement,
+        transaction,
+    )
+    from tests.billing.test_native_statement_import import make_document
+
+    raw = statement(transaction(amount="125.00").replace("TEST-W2-001", "TEST-W2-0001"))
+    importer.confirm_statement(
+        actor=context, token=preview(context, raw).token, data=raw
+    )
+    receipt = NativePaymentReceipt.objects.get()
+    initial = receipt.classifications.get()
+    receipt_classification.change(context, {receipt.pk: initial.pk}, "other")
+    excluded = receipt.classifications.first()
+    assert not review.worklist(context).invoice_ids
+    make_document()
+    index = review.worklist(context)
+    assert not index.invoice_ids and not index.open_ids
+    with db_transaction.atomic():
+        receipt_classification.change(context, {receipt.pk: excluded.pk}, "undo")
+        assert review.worklist(context).open_ids == {receipt.pk}
+        db_transaction.set_rollback(True)
+    assert review.worklist(context) is index
+    assert list(receipt.classifications.all()) == [excluded, initial]
+    assert not receipt.allocations.exists()

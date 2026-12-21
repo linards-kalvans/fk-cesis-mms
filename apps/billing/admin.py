@@ -19,6 +19,7 @@ from apps.billing.models import (
     BillingRecord,
     MembershipPlan,
 )
+from apps.billing.controls import safety_blocked_reason, staff_message
 from apps.billing.services import (
     RecomputeRefusal,
     parse_first_billing_month,
@@ -29,10 +30,38 @@ from apps.core.admin_badges import status_badge
 from apps.core.admin_links import admin_link
 from apps.core.audit import record_audit_event
 from apps.core.models import AuditEvent
+from apps.integrations.invoice_platform import (
+    LEGACY_BILLING_DISABLED_MESSAGE,
+    legacy_billing_blocked,
+)
+
+
+class GuardedDeletionAdmin(admin.ModelAdmin):
+    """Keep the bulk delete permission check, log and mutation together."""
+
+    def response_action(self, request, queryset):
+        if "delete_selected" in request.POST.getlist("action"):
+            with transaction.atomic():
+                return super().response_action(request, queryset)
+        return super().response_action(request, queryset)
+
+    def delete_queryset(self, request, queryset):
+        if safety_blocked_reason():
+            raise PermissionDenied
+        super().delete_queryset(request, queryset)
 
 
 @admin.register(MembershipPlan)
-class MembershipPlanAdmin(admin.ModelAdmin):
+class MembershipPlanAdmin(GuardedDeletionAdmin):
+    def has_add_permission(self, request):
+        return super().has_add_permission(request) and not safety_blocked_reason()
+
+    def has_change_permission(self, request, obj=None):
+        return super().has_change_permission(request, obj) and not safety_blocked_reason()
+
+    def has_delete_permission(self, request, obj=None):
+        return super().has_delete_permission(request, obj) and not safety_blocked_reason()
+
     # external_product_id is an integration cache consumed by the Invoice
     # Ninja push job — never staff-editable in the admin form.
     exclude = ("external_product_id",)
@@ -176,6 +205,13 @@ class BillingRecordAdmin(admin.ModelAdmin):
     actions = ("recompute_from_plan", "push_to_invoice_ninja", "sync_payments")
     form = BillingRecordAdminForm
 
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        if legacy_billing_blocked():
+            actions.pop("push_to_invoice_ninja", None)
+            actions.pop("sync_payments", None)
+        return actions
+
     def has_add_permission(self, request):
         # Billing records are created by the billing service, never hand-added in
         # admin (all fields are readonly; the add form would crash on obj.member).
@@ -296,6 +332,10 @@ class BillingRecordAdmin(admin.ModelAdmin):
 
         with transaction.atomic():
             locked = BillingRecord.objects.select_for_update().get(pk=obj.pk)
+            if reason := safety_blocked_reason():
+                self.message_user(request, staff_message(reason), level=messages.ERROR)
+                request._billing_record_save_refused = True
+                return
             old_status = locked.status
             old_override = locked.manual_amount_override
             old_reason = locked.manual_override_reason
@@ -423,6 +463,9 @@ class BillingRecordAdmin(admin.ModelAdmin):
         with transaction.atomic():
             record = BillingRecord.objects.select_for_update().get(pk=object_id)
             if record.status == BillingRecord.Status.DRAFT:
+                if reason := safety_blocked_reason():
+                    self.message_user(request, staff_message(reason), level=messages.ERROR)
+                    return self._safe_redirect(request, object_id)
                 record.status = BillingRecord.Status.CONFIRMED
                 record.save(update_fields=["status", "updated_at"])
                 record_audit_event(
@@ -456,6 +499,9 @@ class BillingRecordAdmin(admin.ModelAdmin):
         # trigger a real invoice push for any staff session with no token
         # and no confirmation click.
         if request.method != "POST":
+            return self._safe_redirect(request, object_id)
+        if legacy_billing_blocked():
+            self.message_user(request, LEGACY_BILLING_DISABLED_MESSAGE, level=messages.ERROR)
             return self._safe_redirect(request, object_id)
         confirm_and_push = request.POST.get("confirm_and_push") == "1"
         # Re-read under a row lock so a concurrent confirm/push cannot slip
@@ -754,6 +800,8 @@ class BillingRecordAdmin(admin.ModelAdmin):
                 "rēķini jau izrakstīti vai nosūtīti",
             ),
             (RecomputeRefusal.MISSING, "ieraksts vairs neeksistē"),
+            (RecomputeRefusal.FINANCIAL_PAUSED, staff_message("financial_paused")),
+            (RecomputeRefusal.RECOVERY_REQUIRED, staff_message("recovery_required")),
         ):
             skipped = refusals.get(refusal, 0)
             if skipped:
@@ -764,6 +812,10 @@ class BillingRecordAdmin(admin.ModelAdmin):
     @admin.action(description="Izrakstīt rēķinus (Invoice Ninja)")
     def push_to_invoice_ninja(self, request, queryset):
         from apps.integrations.tasks import enqueue_push_billing_record
+
+        if legacy_billing_blocked():
+            self.message_user(request, LEGACY_BILLING_DISABLED_MESSAGE, level=messages.ERROR)
+            return
 
         pushed = 0
         unconfirmed = 0
@@ -801,6 +853,10 @@ class BillingRecordAdmin(admin.ModelAdmin):
     def sync_payments(self, request, queryset):
         from apps.integrations.tasks import enqueue_sync_billing_record_payments
 
+        if legacy_billing_blocked():
+            self.message_user(request, LEGACY_BILLING_DISABLED_MESSAGE, level=messages.ERROR)
+            return
+
         synced = 0
         unconfirmed = 0
         for record in queryset:
@@ -821,7 +877,7 @@ class BillingRecordAdmin(admin.ModelAdmin):
 
 
 @admin.register(BillingAdjustment)
-class BillingAdjustmentAdmin(admin.ModelAdmin):
+class BillingAdjustmentAdmin(GuardedDeletionAdmin):
     list_display = (
         "member_link",
         "invoice_link",
@@ -841,8 +897,20 @@ class BillingAdjustmentAdmin(admin.ModelAdmin):
     )
     actions = ["retry_credit_note"]
 
+    def has_change_permission(self, request, obj=None):
+        return super().has_change_permission(request, obj) and not safety_blocked_reason()
+
+    def has_delete_permission(self, request, obj=None):
+        return super().has_delete_permission(request, obj) and not safety_blocked_reason()
+
     class Media:
         css = {"all": ["admin/fk_badges.css"]}
+
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        if legacy_billing_blocked():
+            actions.pop("retry_credit_note", None)
+        return actions
 
     def has_add_permission(self, request):
         return False
@@ -878,6 +946,10 @@ class BillingAdjustmentAdmin(admin.ModelAdmin):
     @admin.action(description="Mēģināt vēlreiz izveidot kredītrēķini")
     def retry_credit_note(self, request, queryset):
         from apps.integrations.tasks import enqueue_create_credit_note
+
+        if legacy_billing_blocked():
+            self.message_user(request, LEGACY_BILLING_DISABLED_MESSAGE, level=messages.ERROR)
+            return
 
         enqueued = 0
         skipped = 0

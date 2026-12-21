@@ -69,7 +69,8 @@ def _submission_meta(api_url: str, api_key: str, submission_id: str) -> dict:
     finally:
         resp.close()
     if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
-        return payload["data"]
+        data: dict = payload["data"]
+        return data
     return payload if isinstance(payload, dict) else {}
 
 

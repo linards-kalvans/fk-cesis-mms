@@ -124,11 +124,11 @@ def is_signing_path_frozen(agreement: Agreement) -> bool:
     return _signing_path_is_frozen(agreement)
 
 
-def _lock_agreement(agreement: Agreement) -> Agreement:
+def _lock_agreement(agreement: Agreement, *, no_key: bool = False) -> Agreement:
     """Lock only the agreement row (never joined rows) for a path write."""
     return cast(
         Agreement,
-        Agreement.objects.select_for_update(of=("self",)).get(pk=agreement.pk),
+        Agreement.objects.select_for_update(of=("self",), no_key=no_key).get(pk=agreement.pk),
     )
 
 
@@ -386,12 +386,13 @@ def mark_agreement_signed(
     ``select_for_update`` re-read of the agreement row, matching
     ``set_billing_setup``. A concurrent billing-setup write therefore either
     commits before this re-read (and is snapshotted) or waits and is then
-    refused, instead of landing on a signed agreement. Email and the
-    ``agreement_signed`` signal run after the locked block, so no external
-    effect happens while the row lock is held.
+    refused. The local billing draft receiver shares the signing transaction.
+    Email runs after the locked block.
     """
     with transaction.atomic():
-        locked = _lock_agreement(agreement)
+        # Billing renewal can hold the guardian lock while checking its
+        # agreement foreign key. Permit that key check while signing waits.
+        locked = _lock_agreement(agreement, no_key=True)
         if locked.state not in (Agreement.State.GENERATED, Agreement.State.SENT):
             raise ValueError(f"cannot mark signed from state {locked.state}")
         if _is_local_agreement(locked):
@@ -428,6 +429,15 @@ def mark_agreement_signed(
             raise ValueError("next year plan required")
         if int(normalized.split("-")[0]) != season_year:
             raise ValueError("next year plan required")
+        from apps.billing.controls import require_planning_open
+        from apps.members.models import Guardian
+
+        # Order sibling signings before assigning the timestamp that ranks
+        # their discount tiers. The local draft reuses this guardian lock.
+        if guardian_id := locked.member.guardian_id:
+            Guardian.objects.select_for_update().get(pk=guardian_id)
+        # Signing creates a billing obligation through the signed signal.
+        require_planning_open()
         locked.state = Agreement.State.SIGNED
         locked.signed_at = timezone.now()
         locked.save(update_fields=["state", "signed_at"])
@@ -437,14 +447,15 @@ def mark_agreement_signed(
             target=locked,
             actor_label="" if actor else "system: docuseal_webhook",
         )
-        agreement.state = locked.state
-        agreement.signed_at = locked.signed_at
+        from apps.agreements.signals import agreement_signed
 
+        # A late recovery hold can refuse the billing draft. Roll back the
+        # signing state and its audit together with that refusal.
+        agreement_signed.send(sender=Agreement, agreement=locked)
+
+    agreement.state = locked.state
+    agreement.signed_at = locked.signed_at
     _render_and_send_agreement_email(locked, template_name="signed")
-
-    from apps.agreements.signals import agreement_signed
-
-    agreement_signed.send(sender=Agreement, agreement=locked)
     return locked
 
 

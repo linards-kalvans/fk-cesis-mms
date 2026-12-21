@@ -188,6 +188,7 @@ def remember(actor, receipt_id, member_ids, *, token=None, renew=False):
         }
         if not digest or not members or not members <= valid:
             raise Rejected
+        ledger._require_operations_open()
         links = []
         for member in sorted(members):
             link, created = NativePayerLink.objects.get_or_create(
@@ -236,6 +237,7 @@ def revoke(actor, link_id, *, token=None):
             and not constant_time_compare(revoke_token(actor, link), token)
         ):
             raise Rejected
+        ledger._require_operations_open()
         link.revoked_at = timezone.now()
         link.digest = ""
         link.save(update_fields=["revoked_at", "digest"])

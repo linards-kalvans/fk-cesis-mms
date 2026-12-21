@@ -29,6 +29,7 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 from apps.accounts.models import ParentAccount
 from apps.accounts.session import PARENT_ACCOUNT_SESSION_KEY
 from apps.billing import native_corrections, native_delivery, native_issuance
+from apps.billing.controls import SAFETY_LABELS, staff_message
 from apps.billing.models import (
     BillingRecord,
     NativeInvoiceDeliveryAttempt,
@@ -213,7 +214,11 @@ def confirm_response(
         )
     except BillingRecord.DoesNotExist:
         raise Http404("billing record")
-    except native_issuance.IssuanceDisabled:
+    except native_issuance.IssuanceDisabled as exc:
+        if str(exc) in SAFETY_LABELS:
+            return _no_store(
+                HttpResponse(staff_message(str(exc)), status=409, content_type="text/plain")
+            )
         raise Http404("native invoice issuance is disabled")
     except native_issuance.StalePreview:
         return HttpResponse("stale", status=409, content_type="text/plain")
@@ -371,7 +376,7 @@ def delivery_response(
                     request=request,
                 )
         except native_delivery.DeliveryRejected as exc:
-            return HttpResponse(exc.code, status=exc.status, content_type="text/plain")
+            return _no_store(HttpResponse(staff_message(exc.code), status=exc.status, content_type="text/plain"))
         return redirect(
             redirect_url or reverse("billing:native-delivery", args=[document.pk])
         )

@@ -209,7 +209,23 @@
       </div>
     </section>
   {% else %}
-    {% if payer_links %}<section class="card"><div class="card__body"><h2>Atcerētie maksātāji</h2>{% for link in payer_links %}<form method="post" action="{{ endpoint }}">{% csrf_token %}<input type="hidden" name="intent" value="payer_revoke"><input type="hidden" name="token" value="{{ link.revoke_token }}"><input type="hidden" name="link" value="{{ link.pk }}">{{ link.member.full_name }} · <a href="?receipt={{ link.receipt_id }}">ieņēmums #{{ link.receipt_id }}</a> <button class="btn btn-secondary" type="submit">Atsaukt</button></form>{% endfor %}</div></section>{% endif %}
+    {% if payer_links %}
+      <details class="card">
+        <summary style="padding:16px 20px"><h2 style="display:inline;margin:0">Saglabātie maksātāji ({{ payer_links|length }})</h2></summary>
+        <div class="card__body" style="padding-top:0">
+          {% for link in payer_links %}
+            <form method="post" action="{{ endpoint }}" style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:8px">
+              {% csrf_token %}
+              <input type="hidden" name="intent" value="payer_revoke">
+              <input type="hidden" name="token" value="{{ link.revoke_token }}">
+              <input type="hidden" name="link" value="{{ link.pk }}">
+              <span>{{ link.member.full_name }} · <a href="?receipt={{ link.receipt_id }}">ieņēmums #{{ link.receipt_id }}</a></span>
+              <button class="btn btn-secondary" type="submit">Atsaukt</button>
+            </form>
+          {% endfor %}
+        </div>
+      </details>
+    {% endif %}
     <section class="card">
       <div class="card__body">
         <h2>Reģistrētie ieņēmumi</h2>

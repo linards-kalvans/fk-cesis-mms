@@ -1008,3 +1008,86 @@ def test_evidence_accepts_a_long_guardian_display_name(scenario):
     )
     document.refresh_from_db()
     assert document.guardian_name == long_name
+
+
+def test_native_only_operations_and_issuance_require_separate_controls(
+    native_settings, scenario
+):
+    native_settings.W2_NATIVE_ONLY = True
+    native_settings.W2_ISSUANCE_ENABLED = True
+    actor = get_user_model().objects.create_superuser(username="issue-controls")
+
+    with frozen("2026-05-09T12:00:00"):
+        with pytest.raises(native_issuance.IssuanceDisabled, match="operations_not_ready"):
+            issue(scenario, actor=actor)
+        native_settings.W2_OPERATIONS_READY = True
+        native_settings.W2_ISSUANCE_ENABLED = False
+        with pytest.raises(native_issuance.IssuanceDisabled, match="issuance_paused"):
+            issue(scenario, actor=actor)
+
+    assert not NativeInvoiceSequence.objects.exists()
+    assert not NativeInvoiceDocument.objects.exists()
+
+
+def test_pause_after_preview_preserves_ledger(native_settings, scenario):
+    with frozen("2026-05-09T12:00:00"):
+        digest = state_hash(scenario)
+        native_settings.W2_FINANCIAL_PAUSED = True
+        with pytest.raises(native_issuance.IssuanceDisabled, match="financial_paused"):
+            issue(scenario, digest=digest)
+    assert not NativeInvoiceSequence.objects.exists()
+    assert not NativeInvoiceDocument.objects.exists()
+
+
+def test_database_hold_cannot_be_bypassed_by_omitting_native_only(
+    native_settings, scenario
+):
+    from apps.billing.models import RecoveryHold
+
+    native_settings.W2_NATIVE_ONLY = False
+    RecoveryHold.objects.create()
+    with frozen("2026-05-09T12:00:00"):
+        with pytest.raises(native_issuance.IssuanceDisabled, match="recovery_required"):
+            issue(scenario)
+    assert not NativeInvoiceSequence.objects.exists()
+    assert not NativeInvoiceDocument.objects.exists()
+
+
+def test_native_only_service_requires_staff_issuance_grant(native_settings, scenario):
+    native_settings.W2_NATIVE_ONLY = True
+    native_settings.W2_OPERATIONS_READY = True
+    native_settings.W2_ISSUANCE_ENABLED = True
+    staff = get_user_model().objects.create_user(username="issue-no-grant", is_staff=True)
+
+    with frozen("2026-05-09T12:00:00"):
+        for actor in (None, staff):
+            with pytest.raises(native_issuance.IssuanceForbidden, match="issuance_forbidden"):
+                issue(scenario, actor=actor)
+
+    assert not NativeInvoiceSequence.objects.exists()
+    assert not NativeInvoiceDocument.objects.exists()
+
+
+def test_provider_marked_duplicate_month_cannot_be_issued(scenario):
+    for sequence, status in enumerate(("", "pending"), 1):
+        BillingInvoice.objects.create(
+            billing_record=scenario, sequence=sequence, due_date=date(2026, 5, 20),
+            amount=Decimal("50.00"), external_status=status,
+        )
+    assert native_issuance.installment_obligations(scenario) == {}
+
+
+@pytest.mark.parametrize("status", ["pending", "failed", "synced"])
+def test_unresolved_provider_record_cannot_derive_native_obligations(scenario, status):
+    scenario.external_status = status
+    scenario.save(update_fields=["external_status"])
+    assert native_issuance.installment_obligations(scenario) == {}
+
+
+@pytest.mark.parametrize("detail", [{"balance": Decimal("0")}, {"payment_status": "paid"}, {"external_cancellation_status": "pending"}])
+def test_payment_or_legacy_cancellation_history_blocks_issuance(scenario, detail):
+    BillingInvoice.objects.create(
+        billing_record=scenario, sequence=1, due_date=date(2026, 5, 20),
+        amount=Decimal("50.00"), **detail,
+    )
+    assert native_issuance.installment_obligations(scenario) == {}

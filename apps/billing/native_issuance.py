@@ -133,7 +133,11 @@ class StalePreview(NativeIssuanceError):
 
 
 class IssuanceDisabled(NativeIssuanceError):
-    """No matching explicit TEST series is configured."""
+    """Configuration prohibits creating an issued document."""
+
+
+class IssuanceForbidden(NativeIssuanceError):
+    """The native-only writer requires an authorized staff actor."""
 
 
 @dataclass(frozen=True)
@@ -296,6 +300,27 @@ def _cancelled_covered_months(record: Any) -> set[str]:
     )
 
 
+def has_record_history(record: Any) -> bool:
+    """Hold records with provider or payment projections for explicit review."""
+    return any(getattr(record, field, None) for field in (
+        "external_status", "external_error_code", "payment_status",
+        "payment_synced_at", "payment_error_code",
+    ))
+
+
+def has_invoice_history(invoice: Any) -> bool:
+    # Even a zero balance is a projection from an earlier payment sync.
+    return getattr(invoice, "balance", None) is not None or any(
+        getattr(invoice, field, None) for field in (
+            "external_invoice_id", "external_status", "external_error_code",
+            "external_url", "external_cancellation_action",
+            "external_cancellation_status", "external_cancellation_error_code",
+            "sent_at", "payment_status", "paid_to_date", "last_payment_date",
+            "last_synced_at",
+        )
+    )
+
+
 def _materialized_obligations(record: Any) -> dict[str, Decimal] | None:
     """Return stored installment amounts, or ``None`` when nothing is stored.
 
@@ -316,16 +341,15 @@ def _materialized_obligations(record: Any) -> dict[str, Decimal] | None:
     obligations: dict[str, Decimal] = {}
     ambiguous: set[str] = set()
     for invoice in rows:
-        if getattr(invoice, "cancelled_at", None) is not None:
-            continue
-        if (
-            getattr(invoice, "external_invoice_id", "")
-            or getattr(invoice, "external_status", "")
-            or getattr(invoice, "sent_at", None) is not None
-        ):
-            continue
         month = _covered_month(invoice)
-        if not MONTH_PATTERN.match(month) or month in obligations:
+        # Excluded rows still consume their covered month. A second local
+        # row cannot override evidence of cancellation or a provider attempt.
+        if (
+            getattr(invoice, "cancelled_at", None) is not None
+            or has_invoice_history(invoice)
+            or not MONTH_PATTERN.match(month)
+            or month in obligations
+        ):
             ambiguous.add(month)
             continue
         obligations[month] = invoice.amount
@@ -343,6 +367,10 @@ def installment_obligations(record: Any) -> dict[str, Decimal]:
     so issued amounts match what the club already agreed to bill. A genuine
     zero-value installment stays eligible in both paths.
     """
+    # A missing row is not evidence that an interrupted push failed before
+    # reaching the provider. Keep uncertain records out of native derivation.
+    if has_record_history(record):
+        return {}
     cancelled = _cancelled_covered_months(record)
     materialized = _materialized_obligations(record)
     if materialized is not None:
@@ -583,6 +611,18 @@ def _next_number(series: str) -> int:
     return int(sequence.last_number)
 
 
+def require_issuance_actor(actor: Any) -> None:
+    if getattr(settings, "W2_NATIVE_ONLY", False) is not False and not user_can_issue(actor):
+        raise IssuanceForbidden("issuance_forbidden")
+
+
+def _require_issuance_open() -> None:
+    from apps.billing.controls import blocked_reason
+
+    if reason := blocked_reason("issuance"):
+        raise IssuanceDisabled(reason)
+
+
 def issue_native_invoice(
     *,
     record_id: int,
@@ -610,10 +650,12 @@ def issue_native_invoice(
     # The service is the authority: a caller cannot bypass configuration by
     # passing a legal-looking series (or any value other than the configured
     # TEST series) straight to the writer.
+    require_issuance_actor(actor)
     configured = configured_series()
     if not configured or str(series or "").strip() != configured:
         raise IssuanceDisabled("issuance_disabled")
 
+    _require_issuance_open()
     month_text = parse_month(month)
     with transaction.atomic():
         record = (
@@ -635,6 +677,7 @@ def issue_native_invoice(
         if state_fingerprint(state) != expected_state_hash:
             raise StalePreview("preview_state_changed")
 
+        _require_issuance_open()
         number = _next_number(series)
         invoice = NativeInvoiceData(
             series=series,
@@ -651,6 +694,7 @@ def issue_native_invoice(
             member_personal_id=record.member.personal_id or "",
         )
         pdf_bytes = render_pdf(invoice)
+        _require_issuance_open()
 
         document = NativeInvoiceDocument(
             billing_record=record,

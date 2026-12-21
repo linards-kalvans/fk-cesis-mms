@@ -65,11 +65,17 @@ def _exact(receipt, insight):
         insight
         and getattr(receipt, "bank_details", None)
         and hasattr(receipt, "match_text")
-        and not insight["reasons"]
+        # The excess warning is safe to confirm only in isolation. Other
+        # flags (including consecutive payments added by review) need staff review.
+        and (
+            not insight["reasons"]
+            or (insight["significant_excess"] and len(insight["reasons"]) == 1)
+        )
         and not insight.get("decision")
         and insight["document"]
         and insight["classification"].get("document") == insight["document"].pk
-        and insight["remaining"] == receipt.amount == insight["applicable"]
+        and insight["remaining"] == receipt.amount
+        and insight["applicable"] > 0
     )
 
 
@@ -85,10 +91,11 @@ def prepare_quick(actor, receipt):
         quick=True,
         remaining=receipt.amount,
     )
-    receipt.quick_balance = insight["outstanding"] - receipt.amount
-    receipt.quick_amount = ledger._money_text(receipt.amount)
+    receipt.quick_balance = insight["outstanding"] - insight["applicable"]
+    receipt.quick_amount = ledger._money_text(insight["applicable"])
     receipt.quick_remember = (
-        bool(getattr(receipt, "payer_digest", None))
+        not insight["excess"]
+        and bool(getattr(receipt, "payer_digest", None))
         and not document.corrections.exists()
     )
 
@@ -127,8 +134,10 @@ def allocate(
             if receipt_review._version(actor) != version:
                 _reject()
             insight = receipt_review.inspect_receipt(actor, receipt, index)
-            if not _exact(receipt, insight) or state["selection"] != [
-                [insight["document"].pk, ledger._money_text(receipt.amount)]
+            if not _exact(receipt, insight) or (remember and insight["excess"]):
+                _reject()
+            if state["selection"] != [
+                [insight["document"].pk, ledger._money_text(insight["applicable"])]
             ]:
                 _reject()
         if remember:

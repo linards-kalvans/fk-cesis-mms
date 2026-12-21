@@ -1102,3 +1102,20 @@ def test_lifecycle_actions_require_csrf(
     assert len(mailoutbox) == initial_mail
     assert archives == []
     assert cancellations == []
+
+
+def test_held_discontinuation_explains_pause(
+    approved_with_signed_agreement, staff_client, active_plan, billing_record_factory, settings
+):
+    record = billing_record_factory(approved_with_signed_agreement.approved_member)
+    invoice = _invoice(record, 1)
+    settings.W2_FINANCIAL_PAUSED = True
+    response = _discontinue_post(
+        staff_client, approved_with_signed_agreement, invoice_ids=[invoice.pk]
+    )
+    assert response.status_code == 302
+    invoice.refresh_from_db()
+    assert invoice.cancelled_at is None
+    assert "Finanšu darbības ir apturētas" in staff_client.get(
+        "/hub/pieteikumi/", follow=True
+    ).content.decode()

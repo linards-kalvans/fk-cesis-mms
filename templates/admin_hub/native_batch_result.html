@@ -79,7 +79,7 @@
                 {% if row.number_display %}
                   {% if row.download_url %}
                     <strong>{{ row.number_display }}</strong>
-                    <a class="batch-pdf" href="{{ row.download_url }}" aria-label="Lejupielādēt PDF {{ row.number_display }}">Lejupielādēt PDF</a>
+                    {% include "admin_hub/_invoice_pdf.html" with href=row.download_url number=row.number_display label="Lejupielādēt PDF" only %}
                   {% else %}
                     {{ row.number_display }}
                   {% endif %}

@@ -682,3 +682,16 @@ def reconciliation_scope_body() -> bytes:
     from apps.billing import native_reconciliation as service
 
     return service.GENERIC_NOT_FOUND_CODE.encode()
+
+
+def test_recovery_hold_blocks_recording_and_preserves_receipt_count(configured, scenario):
+    from apps.billing.models import RecoveryHold
+
+    _records, _docs, staff = scenario
+    RecoveryHold.objects.create()
+    with pytest.raises(native_reconciliation.ReconciliationRejected, match="recovery_required"):
+        native_reconciliation.record_receipt(
+            actor=staff, source=SOURCE, reference=REFERENCE, amount="120",
+            currency="EUR", value_date="2026-05-08",
+        )
+    assert not NativePaymentReceipt.objects.exists()

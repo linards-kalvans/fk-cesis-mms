@@ -19,6 +19,8 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from apps.billing.controls import require_planning_open, safety_blocked_reason, staff_message
+
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +54,8 @@ class RecomputeRefusal(str, Enum):
     PUSH_IN_FLIGHT = "push_in_flight"
     PUSHED_OR_SENT = "pushed_or_sent"
     MISSING = "missing"
+    FINANCIAL_PAUSED = "financial_paused"
+    RECOVERY_REQUIRED = "recovery_required"
 
 
 # ---------------------------------------------------------------------------
@@ -487,6 +491,7 @@ def roll_forward_past_due_installments(record, today: datetime.date | None = Non
         if not pks:
             return []
         target = next_regular_billable_due_date(locked.plan, today)
+        require_planning_open()
         BillingInvoice.objects.filter(pk__in=pks).update(
             due_date=target, updated_at=timezone.now()
         )
@@ -590,6 +595,14 @@ def create_discontinuation_adjustments(member, event, invoice_ids, reason: str):
                 "one or more selected invoices are foreign to this member"
             )
 
+        from apps.integrations.invoice_platform import (
+            LEGACY_BILLING_DISABLED_MESSAGE,
+            legacy_billing_blocked,
+        )
+
+        if any(invoice.external_invoice_id for invoice in selected) and legacy_billing_blocked():
+            raise DiscontinuationInvoiceError(LEGACY_BILLING_DISABLED_MESSAGE)
+
         # Validate every selected invoice before any mutation.
         for invoice in selected:
             month = invoice_month(invoice)
@@ -616,6 +629,8 @@ def create_discontinuation_adjustments(member, event, invoice_ids, reason: str):
                     f"Rēķinam {invoice.pk} nav derīgs Invoice Ninja statuss."
                 )
 
+        if reason_code := safety_blocked_reason():
+            raise DiscontinuationInvoiceError(staff_message(reason_code))
         adjustments: list = []
         invoice_actions: list[tuple[int, str]] = []
         now = timezone.now()
@@ -773,6 +788,7 @@ def _create_draft_billing_for_member(member, agreement):
         if application is not None and application.preferred_payment_mode:
             payment_mode = application.preferred_payment_mode
 
+        require_planning_open()
         record = BillingRecord.objects.create(
             member=member,
             plan=plan,
@@ -871,6 +887,8 @@ def recompute_billing_record(record) -> RecomputeRefusal | None:
             if locked.manual_amount_override is not None
             else _money(locked.base_amount - locked.discount_amount)
         )
+        if reason := safety_blocked_reason():
+            return RecomputeRefusal(reason)
         locked.save(
             update_fields=[
                 "base_amount",
@@ -907,6 +925,7 @@ def roll_up_payment_status(record) -> None:
     else:
         record.payment_status = PaymentStatus.UNPAID
     record.payment_synced_at = timezone.now()
+    require_planning_open()
     record.save(update_fields=["payment_status", "payment_synced_at", "updated_at"])
 
 
@@ -954,6 +973,7 @@ def materialize_installments(record):
         first_due = schedule[0][0]
         schedule = [(first_due, record.final_amount)]
 
+    require_planning_open()
     rows = [
         BillingInvoice.objects.create(
             billing_record=record,
@@ -1014,6 +1034,7 @@ def renew_member_billing(
         if application is not None and application.preferred_payment_mode:
             payment_mode = application.preferred_payment_mode
 
+        require_planning_open()
         record = BillingRecord.objects.create(
             member=member,
             plan=plan,
@@ -1212,6 +1233,7 @@ def reassign_draft_billing_record(
         old_plan_id = record.plan_id
         old_month = record.first_billing_month
 
+        require_planning_open()
         record.invoices.all().delete()
         percent = record.sibling_discount_percent_applied
         # P15: a non-blank month always lands on the partial base + saved

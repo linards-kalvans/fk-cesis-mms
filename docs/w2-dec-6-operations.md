@@ -4,6 +4,8 @@ This implements the [owner decisions](w2-native-billing-delivery-plan.md#dec-6-o
 
 ## LAN acceptance
 
+**2026-12-21.** The owner accepted [automatic reassessment and direct confirmation of the invoice amount](w2-reconciliation-intelligence.md#owner-lan-walkthrough) on staff LAN TEST.
+
 **Development signed off for local TEST on 2026-12-18.** Implementation commit `07273d4` builds on `059ba93`. It includes FiDAViSta import, retention, quarantine review, classification and suggestions, register defaults and the staff worklist. The [next development brief](w2-reconciliation-intelligence-development-prompt.md) covers separate follow-up work.
 
 The owner accepted the local TEST reconciliation worklist on 2026-12-18. This closes the current payment inspection, income classification, manual matching, bulk selection, search, date filter, sorting and pagination work. The focused suite passed 25 tests. Chromium verified page navigation and search across 55 synthetic receipts at 390 and 1440 pixels. The separate LAN check used the existing six open receipts.
@@ -14,7 +16,7 @@ The separate [reconciliation intelligence guide](w2-reconciliation-intelligence.
 
 ## Access and setup
 
-Apply billing migrations through 0031 and core migrations through 0023. Migration 0027 creates the empty **TEST Bank Importers** group. Resolve any existing group of that name before migrating. The migration deliberately refuses to grant permissions to unknown members. No users are added.
+Apply all current migrations, including billing 0034 for the [recovery hold](w2-recovery.md) and core 0024. Migration 0027 creates the empty **TEST Bank Importers** group. Resolve any existing group of that name before migrating. The migration deliberately refuses to grant permissions to unknown members. No users are added.
 
 Active staff need both billing permissions `import_native_statement` and `retain_native_statement` for preview, confirmation, listing and downloading originals. The group supplies both. Equivalent direct grants and Django superuser access work. Existing import-only staff lose import access until authorized for retention. The existing statement-view grant allows a read-only quarantine list. The account-detail grant alone shows configured account details only. Neither grants access to files or import forms. Grant account details, D5 reconciliation actions, register view and `export_native_financial_register` separately. Review all grants before enabling TEST.
 
@@ -31,6 +33,24 @@ Keep the existing TEST series, corrections, reconciliation and statement-import 
 ## Receipt classification and family suggestions
 
 Use **Saskaņošana** to filter all receipts by **Rēķinu maksājumi**, **Neklasificēti** or **Citi ieņēmumi**. The default **Nesadalītie** shows open balances excluding other income. Select **Visi maksājumi** for complete history. Low confidence never blocks manual invoice search or a confirmed allocation. Earlier unallocated receipts start unclassified. Active allocations put a receipt in the invoice group, including partial payments. Classification changes no ledger amount, register balance or export column. Other income is still included in the unallocated accounting total. Agree any new accounting subtotal separately.
+
+### Verify a payment received before issuance in isolated TEST
+
+Use an isolated TEST instance with staff rights for statement import and retention, allocation and invoice issuance. **Do not reimport a previously confirmed file.** The same bank transaction is recognised as existing. If the intended receipt already exists and its original is readable, skip the import. Otherwise use a fresh synthetic transaction with a unique bank reference.
+
+1. In a second tab open **Rēķini → Testa rēķinu partija**. Choose **Pārklātais mēnesis**, select only the intended synthetic member and click **Priekšskatīt izvēli**. Verify there is exactly one issuable €100 row. Stop if already issued or ineligible. Leave confirmation for step 4. A preview creates no invoice.
+2. In the first tab open **Izraksts**. Under **Avots / konts** select the matching TEST source and choose the fresh €125 XML. Its entire FiDAViSta payment purpose must equal the next TEST invoice number. Avoid concurrent issuance because preview does not reserve a number. Click **Priekšskatīt**. Check for one new receipt and no overlap or quarantine, then click **Apstiprināt importu** once.
+3. Open **Saskaņošana → Nesadalītie** with **Visi datumi**. Find the payment by its purpose. Confirm €125 remains unallocated with no matching document. Keep this tab open.
+4. In the second tab confirm just the one previewed row with **Apstiprināt un izsniegt 1 TEST rēķinus**. Check the issued number matches the purpose. No delivery is needed. Alternatively, for a single application use **Vietējie TEST rēķini → Pārklātais mēnesis → Priekšskatīt rēķinu → Apstiprināt un izrakstīt rēķinu** instead of the batch confirmation.
+5. Reload the first tab normally, without importing again or pressing **Atjaunot izvērtējumu**. Find the receipt under **Jāpārbauda**. Expect the invoice number, €100 under **Var sadalīt** and €25 under **Iespējamais pārpalikums**. The invoice still has €100 outstanding and all €125 remains available. Stop before allocation or payer consent. An optional **Atjaunot izvērtējumu** should give the same result.
+6. To test allocation separately, verify the row shows **Nesadalīti paliks 25,00 €** and **Apstiprināt sadalījumu · 100,00 €**. This button saves immediately. If you choose to confirm, reload and verify one €100 allocation, a zero invoice balance and €25 still unallocated. No payer link or advance decision is created. If another discrepancy requires review, use **Meklēt rēķinu** instead.
+7. For a clean match repeat with another unissued installment and a new recent €100 payment. Look under **Rēķinu maksājumi**. Expect €100 applicable and no discrepancy.
+
+**Saglabātie maksātāji** starts collapsed on each page load when active links are available. Expand the heading to see linked receipts. Closing the section leaves all links intact. **Atsaukt** revokes a link, so avoid it during a read-only check.
+
+Ordinary reload checks committed evidence automatically. Stored import classifications and manual exclusions remain in place. A later exact reference needs a readable, verified original if no durable match exists. Original access is audited. Check rights, expiry, source configuration and filters if a suggestion is missing. Refresh after name edits. Restart all processes after environment or matching code changes. The [index and review rules](w2-reconciliation-intelligence.md#reassessment-and-review) describe the five-minute fallback and scan cost.
+
+### Filters and matching
 
 The worklist defaults to every date, newest bank value date first, in pages of 50. Date ranges include both endpoints. Quick filters cover the current month to date, the previous calendar month and the current year to date in Riga. **Visi datumi** clears the date range. **Importēts** on a receipt shows the time it was recorded during import. Manual receipts show **Reģistrēts**.
 
@@ -73,6 +93,8 @@ Both receipt actions require D5 receipt-entry permission and explicit verificati
 
 ## Retention and recovery
 
+See the [D8 recovery procedure](w2-recovery.md). Compare the offline restored checkpoint before expiry maintenance. The expiry command remains available under a financial hold. Recheck that expired originals are absent before enabling access. A successful verification does not release the hold or authorize a retention change.
+
 Confirmed originals live in a private Fernet-encrypted PostgreSQL table without public file paths or admin registration. This keeps storage, ledger and import audit in a single transaction. Downloads require the open TEST boundary and configured source, use attachment and no-store headers and require a successful redacted access audit. The file digest and ledger evidence survive deletion. Identical bytes under the same source replay without creating another artifact or restarting retention, even after expiry. Different overlapping files have distinct originals and share receipt identity.
 
 Access ends at the confirmation record's UTC creation instant plus six calendar months, clamped to the last valid day. At equality the download is denied. Proposed operator schedule pending approval is hourly, including when import is disabled. Run `uv run python manage.py purge_statement_originals` and alert on failure. Retry the same command after recovery. Physical reclamation depends on PostgreSQL maintenance.
@@ -86,12 +108,12 @@ Actual overlapping FiDAViSta BankRef stability and CSV archive-code equivalence 
 Use an isolated PostgreSQL 18 database with synthetic fixtures and a Chromium headless shell. The additional desktop and mobile browser script uses the optional Playwright Python package and the repository's existing browser discovery. Run the following from the repository root with the project environment active.
 
 ```bash
-pytest -q tests/acceptance/w2_{reconciliation,register,statement_import}
-pytest -q tests/billing/test_{native_reconciliation,native_financial_register,native_statement_import,fidavista_statement_import,dec6*,quarantine*,receipt*}.py
-pytest -q tests/acceptance/dec6_browser.py
-ruff check .
-python manage.py check
-python manage.py makemigrations --check --dry-run
+uv run pytest -q tests/acceptance/w2_{reconciliation,register,statement_import}
+uv run pytest -q tests/billing/test_{native_reconciliation,native_financial_register,native_statement_import,fidavista_statement_import,dec6*,quarantine*,receipt*}.py
+uv run pytest -q tests/acceptance/dec6_browser.py tests/acceptance/test_intelligence_browser.py tests/acceptance/test_reassessment_browser.py
+uv run ruff check .
+uv run python manage.py check
+uv run python manage.py makemigrations --check --dry-run
 ```
 
 The browser script exercises search, selection, split preview, overpayment confirmation and original download at 1440 × 900 and 390 × 844. It also covers quarantine registration on desktop and linking on mobile. The D5 browser regression covers confirmation and reversal. Keep request bodies and SQL parameters out of operational logging, including debug logging and external tracing.

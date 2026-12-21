@@ -546,3 +546,24 @@ def test_cancelled_invoice_excluded_from_due_to_send(unsent_invoice):
 
     # Now it must be excluded
     assert not is_invoice_due_to_send(unsent_invoice, date(2026, 6, 30))
+
+
+def test_native_only_rejects_legacy_invoice_cancellation(draft_in_invoice, settings):
+    from apps.billing.services import (
+        DiscontinuationInvoiceError,
+        create_discontinuation_adjustments,
+    )
+
+    settings.W2_NATIVE_ONLY = True
+
+    with pytest.raises(DiscontinuationInvoiceError, match="Invoice Ninja darbības ir apturētas"):
+        create_discontinuation_adjustments(
+            member=draft_in_invoice.billing_record.member,
+            event=None,
+            invoice_ids=[draft_in_invoice.pk],
+            reason="Pārtraukta dalība",
+        )
+
+    draft_in_invoice.refresh_from_db()
+    assert draft_in_invoice.cancelled_at is None
+    assert draft_in_invoice.external_cancellation_status == ""
