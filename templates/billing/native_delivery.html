@@ -124,7 +124,12 @@ server, never from this form.
 
   <p>
     {% if can_download_pdf %}<a href="{{ download_url }}">Lejupielādēt rēķina PDF</a> ·{% endif %}
-    <a href="{{ record_url }}">Atgriezties pie norēķinu ieraksta</a>
+    {% if perms.billing.deliver_native_invoice %}
+      <a href="{% url 'admin_hub:native-delivery-batch' %}">Atgriezties pie testa rēķinu piegādes</a>
+    {% endif %}
+    {% if perms.billing.view_billingrecord or perms.billing.change_billingrecord %}
+      <a href="{{ record_url }}">Atgriezties pie norēķinu ieraksta</a>
+    {% endif %}
   </p>
 </body>
 </html>

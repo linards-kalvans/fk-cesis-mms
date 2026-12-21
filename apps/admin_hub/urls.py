@@ -1,6 +1,7 @@
 from django.urls import path
 
 from apps.admin_hub import (
+    delivery_views,
     native_views,
     reconciliation_views,
     register_views,
@@ -58,6 +59,16 @@ urlpatterns = [
         "pieteikumi/<int:application_pk>/native/rekins/<int:record_pk>/partrauksana/",
         native_views.native_termination_correction,
         name="native-termination-correction",
+    ),
+    path(
+        "rekini/piegade/",
+        delivery_views.delivery_batch,
+        name="native-delivery-batch",
+    ),
+    path(
+        "rekini/piegade/apstiprinat/",
+        delivery_views.confirm_delivery_batch,
+        name="native-delivery-batch-confirm",
     ),
     # Staff-confirmed native TEST batch: covered period, explicitly selected
     # billing records. The preview is read-only; the confirmation revalidates

@@ -13,6 +13,9 @@
       {% if native_batch_url %}
         <a class="btn btn-secondary" href="{{ native_batch_url }}">Testa rēķinu partija</a>
       {% endif %}
+      {% if can_batch_deliver %}
+        <a class="btn btn-secondary" href="{% url 'admin_hub:native-delivery-batch' %}">Testa rēķinu piegāde</a>
+      {% endif %}
     </div>
   </div>
 

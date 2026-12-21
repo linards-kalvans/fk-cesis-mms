@@ -34,7 +34,7 @@ excluded at preview and is still excluded stays skipped.
 
 Nothing here delivers, emails, queues, calls a provider or changes a payment
 state: confirming a batch issues evidence only, and the synthetic test delivery
-stays the separate individual staff action.
+requires separate staff confirmation for one invoice or a delivery batch.
 """
 
 from __future__ import annotations

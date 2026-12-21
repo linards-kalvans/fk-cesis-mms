@@ -39,5 +39,6 @@ markers = [
 [dependency-groups]
 dev = [
     "mypy>=1.20.2",
+    "playwright==1.65.1",
     "ruff>=0.15.12",
 ]

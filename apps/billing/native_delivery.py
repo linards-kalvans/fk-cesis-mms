@@ -68,6 +68,7 @@ from django.core.mail import EmailMessage
 from django.core.validators import URLValidator
 from django.db import IntegrityError, transaction
 from django.urls import reverse
+from django.utils.crypto import constant_time_compare, salted_hmac
 from django.utils import timezone
 
 from apps.accounts.models import EmailVerificationCode, MagicLinkToken
@@ -148,6 +149,17 @@ class PreparedDelivery:
     recipient: str
     link: str
     pdf: bytes
+
+    def fingerprint(self) -> str:
+        """Bind a staff preview to this attachment, destination and ownership chain."""
+        doc = self.document
+        member = doc.billing_record.member
+        state = (
+            doc.pk, doc.billing_record_id, member.pk, member.guardian_id,
+            member.guardian.parent_account_id, doc.number_display, doc.covered_month,
+            str(doc.amount), doc.currency, doc.sha256, self.recipient, self.link,
+        )
+        return str(salted_hmac("w2.delivery.inputs", repr(state), algorithm="sha256").hexdigest())
 
 
 # ---------------------------------------------------------------------------
@@ -509,7 +521,7 @@ def prepare(document, *, recipient=None, link=None, pdf=None) -> PreparedDeliver
 
 
 def reserve_intent(
-    document_pk: int, *, actor=None, request=None
+    document_pk: int, *, actor=None, request=None, expected_fingerprint: str | None = None
 ) -> tuple[NativeInvoiceDeliveryAttempt, bool, PreparedDelivery | None]:
     """Commit the intent (+its audit) durably, returning the reservation.
 
@@ -544,6 +556,10 @@ def reserve_intent(
             if existing is not None:
                 return existing, False, None
             prepared = prepare(document)
+            if expected_fingerprint is not None and not constant_time_compare(
+                prepared.fingerprint(), expected_fingerprint
+            ):
+                raise DeliveryRejected("delivery_changed", 409)
             _require_delivery_operation()
             attempt = NativeInvoiceDeliveryAttempt.objects.create(
                 document=document,
@@ -722,7 +738,7 @@ def _send_and_record(attempt, prepared: PreparedDelivery, *, actor, request) -> 
         _audit_delivery(prepared.document, actor, request, status)
 
 
-def deliver(document, *, actor=None, request=None):
+def deliver(document, *, actor=None, request=None, expected_fingerprint: str | None = None):
     """Perform the single synthetic delivery, returning ``(attempt, created)``.
 
     Capability, gate and TEST-series boundaries are re-checked here, not trusted
@@ -741,7 +757,7 @@ def deliver(document, *, actor=None, request=None):
     _require_delivery_operation()
 
     attempt, created, prepared = reserve_intent(
-        document.pk, actor=actor, request=request
+        document.pk, actor=actor, request=request, expected_fingerprint=expected_fingerprint
     )
     if not created or prepared is None:
         return attempt, False

@@ -69,3 +69,10 @@ def invoices_visible(context):
     return not settings.W2_NATIVE_ONLY or native_issuance.user_can_issue(
         getattr(context.get("request"), "user", None)
     )
+
+
+@register.simple_tag(takes_context=True)
+def delivery_batch_visible(context):
+    from apps.billing.native_delivery_batch import can_access
+
+    return can_access(getattr(context.get("request"), "user", None))
