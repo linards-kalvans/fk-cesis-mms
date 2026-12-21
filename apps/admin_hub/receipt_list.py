@@ -12,6 +12,7 @@ from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from apps.billing import (
+    native_reconciliation,
     native_statement_import as bank,
     receipt_classification,
     receipt_review,
@@ -135,6 +136,7 @@ def list_context(request, sources):
                 item.payer_digest = getattr(candidate, "payer_digest", None)
                 item.match_text = getattr(candidate, "match_text", ("", ""))
                 item.invoice_refs = getattr(candidate, "invoice_refs", ())
+            item.value_date_pending = native_reconciliation.receipt_value_date_pending(item)
             item.classification = receipt_classification.describe(item)
             item.insight = receipt_review.inspect_receipt(request.user, item, index)
             if item.insight and item.insight["classification"]["kind"] == "invoice":

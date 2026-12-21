@@ -695,3 +695,135 @@ def test_recovery_hold_blocks_recording_and_preserves_receipt_count(configured, 
             currency="EUR", value_date="2026-05-08",
         )
     assert not NativePaymentReceipt.objects.exists()
+
+
+def test_future_receipt_is_recorded_but_unavailable_until_riga_value_date(scenario):
+    from apps.billing import native_financial_register as register
+    from apps.billing.native_balances import with_balances
+
+    _records, (document, _other), staff = scenario
+    with frozen("2027-01-02T23:59:59"):
+        receipt = native_reconciliation.record_receipt(
+            actor=staff,
+            source=SOURCE,
+            reference=REFERENCE,
+            amount="100",
+            currency="EUR",
+            value_date="2027-01-03",
+        )
+        selection = {
+            "actor": staff, "receipt_id": receipt.pk,
+            "documents": [document.pk], "amounts": ["100"],
+        }
+        with pytest.raises(native_reconciliation.ReconciliationRejected) as exc:
+            native_reconciliation.preview_allocation(**selection)
+        assert exc.value.code == "receipt_value_date_pending"
+        assert receipt.value_date == date(2027, 1, 3)
+        client = Client()
+        client.force_login(staff)
+        url = reverse("admin_hub:native-reconciliation")
+        detail = client.get(url, {"receipt": receipt.pk})
+        assert detail.status_code == 200 and detail.context["value_date_pending"]
+        assert not detail.context["can_allocate"]
+        listing = client.get(url)
+        assert any(
+            row.pk == receipt.pk and row.value_date_pending
+            for row in listing.context["receipts"]
+        )
+        assert NativePaymentAllocation.objects.count() == 0
+        assert with_balances(NativeInvoiceDocument.objects.all()).get(
+            pk=document.pk
+        ).paid_to_date == Decimal("0")
+        snapshot = register.build_snapshot(register.parse_bounds(
+            "2027-01-02", "2027-01-02", "2027-01-02T23:59:59+02:00",
+        ))
+        assert [snapshot.totals[key] for key in ("receipts", "allocations", "unallocated")] == [
+            Decimal("0"), Decimal("0"), Decimal("0"),
+        ]
+
+    with frozen("2027-01-03T00:00:00"):
+        preview = native_reconciliation.preview_allocation(**selection)
+    with frozen("2027-01-02T23:59:59"):
+        with pytest.raises(native_reconciliation.ReconciliationRejected) as exc:
+            native_reconciliation.confirm_allocation(
+                **selection, token=preview.token, operation_id=preview.operation_id,
+            )
+        assert exc.value.code == "receipt_value_date_pending"
+        assert NativePaymentAllocation.objects.count() == 0
+    with frozen("2027-01-03T00:00:00"):
+        native_reconciliation.confirm_allocation(
+            **selection, token=preview.token, operation_id=preview.operation_id,
+        )
+        assert NativePaymentAllocation.objects.get().amount == Decimal("100")
+
+
+def test_existing_premature_allocation_projects_from_value_date(configured, scenario):
+    from apps.billing import native_financial_register as register
+    from apps.billing.native_balances import with_balances
+
+    _records, (document, _other), staff = scenario
+    with frozen("2027-01-02T12:00:00"):
+        receipt = native_reconciliation.record_receipt(
+            actor=staff, source=SOURCE, reference=REFERENCE, amount="100",
+            currency="EUR", value_date="2027-01-03",
+        )
+        allocation = NativePaymentAllocation.objects.create(
+            receipt=receipt, document=document, amount=Decimal("100"),
+        )
+        snapshot = register.build_snapshot(register.parse_bounds(
+            "2027-01-02", "2027-01-02", "2027-01-02T12:00:00+02:00",
+        ))
+        assert [snapshot.totals[key] for key in ("receipts", "allocations", "unallocated")] == [
+            Decimal("0"), Decimal("0"), Decimal("0"),
+        ]
+        assert with_balances(NativeInvoiceDocument.objects.all()).get(
+            pk=document.pk
+        ).paid_to_date == Decimal("0")
+        # Financial writes still reserve the historical allocation.
+        assert native_corrections.outstanding(document) == Decimal("0")
+        source = "fixture:legacy-date-evidence"
+        configured.NATIVE_INVOICE_TEST_EVIDENCE_FIXTURES = {str(document.pk): {source: "verified_zero"}}
+        native_corrections.record_synthetic_zero_evidence(
+            document=document, actor=staff, source_id=source,
+        )
+        correction_balance = native_corrections.document_balance_context(document)
+        assert correction_balance["outstanding_text"] == "100.00"
+        assert correction_balance["reserved_text"] == "100.00"
+        client = Client()
+        client.force_login(staff)
+        detail = client.get(reverse("admin_hub:native-reconciliation"), {"receipt": receipt.pk})
+        row = next(item for item in detail.context["invoice_rows"] if item["document"].pk == document.pk)
+        assert row["outstanding_text"] == "100.00"
+        assert row["reserved_text"] == "100.00"
+        assert not row["eligible"]
+        with pytest.raises(native_corrections.CorrectionRejected) as exc:
+            native_corrections.preview_document_correction(
+                document=document, actor=staff, kind="credit", amount="100.00",
+                reason="Synthetic correction of a reserved charge",
+            )
+        assert exc.value.code == "allocation_conflict"
+        other_receipt = native_reconciliation.record_receipt(
+            actor=staff, source=SOURCE, reference="fixture:already-valued",
+            amount="100", currency="EUR", value_date="2027-01-02",
+        )
+        with pytest.raises(native_reconciliation.ReconciliationRejected) as exc:
+            native_reconciliation.preview_allocation(
+                actor=staff, receipt_id=other_receipt.pk,
+                documents=[document.pk], amounts=["100.00"],
+            )
+        assert exc.value.code == "insufficient_outstanding"
+
+    with frozen("2027-01-03T00:00:00"):
+        snapshot = register.build_snapshot(register.parse_bounds(
+            "2027-01-03", "2027-01-03", "2027-01-03T00:00:00+02:00",
+        ))
+        assert [snapshot.totals[key] for key in ("receipts", "allocations", "unallocated")] == [
+            Decimal("200"), Decimal("100"), Decimal("100"),
+        ]
+        row = next(row for row in snapshot.movements if row.type == "allocation")
+        assert row.evidence_id == str(allocation.pk)
+        assert row.effective_date == receipt.value_date
+        assert row.recorded_instant == allocation.created_at
+        assert with_balances(NativeInvoiceDocument.objects.all()).get(
+            pk=document.pk
+        ).paid_to_date == Decimal("100")

@@ -32,6 +32,7 @@
           <span>{% if imported %}Importēts{% else %}Reģistrēts{% endif %} {{ receipt.created_at|date:"d.m.Y H:i" }}</span>
           <strong>{% if preview_allocate %}Pēc sadalījuma paliks{% else %}Nesadalīts{% endif %} <span data-d5-remainder>{{ remainder_text }}</span> {{ receipt.currency }}</strong>
         </div>
+        {% if value_date_pending %}<p>Maksājumu varēs sadalīt, sākot ar bankas norādīto valutēšanas datumu.</p>{% endif %}
         {% include "admin_hub/_payment_details.html" with details=receipt.bank_details only %}
               <details><summary>Darījuma atsauce</summary>{{ receipt.reference }}</details>
         {% if insight.decision %}<p>Lēmums saglabāts: {% if insight.decision == "advance" %}avanss{% else %}noraidīts{% endif %}</p>{% endif %}
@@ -101,7 +102,10 @@
                     <b>{{ row.document.number_display }}</b>{% if row.suggested %} · <bdi data-suggested-member>{{ row.document.billing_record.member.full_name }}</bdi> · Iespējamā sakritība{% endif %}<span data-search-member{% if row.suggested %} hidden{% endif %}></span>
                     {% if can_allocate %}</label>{% endif %}
                   </td>
-                  <td class="num" data-d5-outstanding>{{ row.outstanding_text }}</td>
+                  <td class="num" data-d5-outstanding data-d5-capacity="{{ row.capacity_text }}">
+                    {{ row.outstanding_text }}
+                    {% if row.reserved_text %}<br><small>Rezervēti līdz valutēšanas datumam · {{ row.reserved_text }} €</small>{% endif %}
+                  </td>
                   {% if preview_allocate %}
                     <td class="num">{% if row.selected %}<span data-d5-allocated>{{ row.allocated_text }}</span>{% endif %}</td>
                   {% endif %}

@@ -144,12 +144,15 @@ def application(record):
     from apps.registrations.models import RegistrationApplication
 
     application = RegistrationApplication.objects.create(approved_member=record.member)
-    Agreement.objects.create(
+    record.agreement = Agreement.objects.create(
         member=record.member,
         generated_at=timezone.now(),
+        signed_at=timezone.now(),
+        state=Agreement.State.SIGNED,
         billing_plan=record.plan,
         first_billing_month="2026-01",
     )
+    record.save(update_fields=["agreement"])
     return application
 
 
@@ -176,12 +179,15 @@ def other_application(db, plan):
         scheduled_installment_count=10,
     )
     application = RegistrationApplication.objects.create(approved_member=member)
-    Agreement.objects.create(
+    record.agreement = Agreement.objects.create(
         member=member,
         generated_at=timezone.now(),
+        signed_at=timezone.now(),
+        state=Agreement.State.SIGNED,
         billing_plan=plan,
         first_billing_month="2026-01",
     )
+    record.save(update_fields=["agreement"])
     return application, record
 
 
@@ -566,12 +572,12 @@ def test_delivery_page_shows_the_persisted_outcome(
 
 
 def test_draft_record_has_no_pending_native_months(configured, record):
-    from apps.admin_hub.native import pending_months
+    from apps.admin_hub.native import _pending_month_details
     from apps.billing.models import BillingRecord
 
     record.status = BillingRecord.Status.DRAFT
     record.save(update_fields=["status"])
-    assert pending_months(record) == []
+    assert _pending_month_details(record)[0] == []
 
 
 def test_native_series_hides_legacy_invoice_card_without_capability_or_record(
@@ -630,3 +636,44 @@ def test_disabled_series_keeps_legacy_invoice_card(
     assert reverse(
         "admin:billing_billingrecord_push", args=[record.pk]
     ) in body
+
+
+def test_hub_refuses_missing_pdf_digest(configured, staff_client, application, record):
+    with frozen():
+        document, _ = issue(staff_client, application, record)
+        document.sha256 = ""
+        document.save(update_fields=["sha256"])
+        response = staff_client.get(url("download", application.pk, document.pk))
+    assert response.status_code == 409
+    assert "no-store" in response["Cache-Control"]
+    assert bytes(document.pdf_bytes) not in response.content
+
+
+def test_hub_and_admin_keep_held_months_visible_with_choices_and_evidence(
+    configured, staff_client, application, record,
+):
+    from datetime import date
+
+    from apps.billing.models import BillingInvoice
+
+    BillingInvoice.objects.bulk_create([
+        BillingInvoice(
+            billing_record=record, sequence=index,
+            covered_month=date(2026, month, 1), due_date=date(2026, month, 20),
+            amount=Decimal(amount),
+        )
+        for index, (month, amount) in enumerate([(5, "50"), (6, "-1"), (8, "50")], start=1)
+    ])
+    with frozen("2026-07-09T12:00:00"):
+        original, _ = issue(staff_client, application, record, "2026-05")
+        hub = staff_client.get(billing_url(application))
+        admin = staff_client.get(reverse("admin:billing_billingrecord_change", args=[record.pk]))
+    assert hub.status_code == admin.status_code == 200
+    hub_html, admin_html = hub.content.decode(), admin.content.decode()
+    for html in (hub_html, admin_html):
+        assert original.number_display in html
+        assert "2026-06 — Maksājuma daļas summa nav derīga." in html
+    assert '<option value="2026-08">' in hub_html
+    assert '<option value="2026-06">' not in hub_html
+    assert "?month=2026-08" in admin_html
+    assert "?month=2026-06" not in admin_html

@@ -677,25 +677,12 @@ class BillingRecordAdmin(admin.ModelAdmin):
         reachable from the billing record. Pending previews only appear while a
         TEST series is configured and the record is a confirmed monthly record.
         """
-        from apps.billing.native_issuance import (
-            configured_series,
-            installment_obligations,
-        )
+        from apps.billing.native_batch import reason_label
+        from apps.billing.native_issuance import configured_series, pending_installments
 
         issued = {doc.covered_month: doc for doc in obj.native_invoices.all()}
-        obligations = {}
-        if (
-            configured_series()
-            and obj.status == BillingRecord.Status.CONFIRMED
-            and obj.payment_mode == BillingRecord.PaymentMode.INSTALLMENTS
-        ):
-            try:
-                obligations = installment_obligations(obj)
-            except ValueError:
-                obligations = {}
-
-        months = list(obligations)
-        months.extend(sorted(month for month in issued if month not in obligations))
+        selections, exclusions = pending_installments(obj) if configured_series() else ([], [])
+        months = sorted(issued.keys() | {selection.month for selection in selections})
         pieces = []
         for month in months:
             document = issued.get(month)
@@ -716,6 +703,10 @@ class BillingRecordAdmin(admin.ModelAdmin):
                 pieces.append(
                     format_html('<a href="{}">{}</a>', preview_url, month)
                 )
+        pieces.extend(
+            format_html("{}{}", f"{month} — " if month else "", reason_label(reason))
+            for month, reason in exclusions
+        )
         if not pieces:
             return "—"
         return format_html_join("<br>", "{}", ((piece,) for piece in pieces))

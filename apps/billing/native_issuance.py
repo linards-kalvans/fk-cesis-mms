@@ -23,8 +23,8 @@ Boundaries that the acceptance contract depends on:
 
 The PDF layout mirrors the approved revision-3 synthetic sample
 (``apps.billing.example_invoice`` + ``templates/billing/example_invoice.html``):
-club logo and issuer block, labelled meta block, item table, totals, bank box
-and payment reference. Only the asset stack (pinned fonts and crest) is reused
+club logo and issuer block, labelled meta block, item table, totals and
+a non-payment warning. Only the asset stack (pinned fonts and crest) is reused
 from the sample module; the sample's fixed example contract is untouched. All
 printed facts come from the selected record snapshot, and every page makes the
 test-series / non-issued status explicit. Legal series and VAT wording remain
@@ -106,9 +106,6 @@ CLUB = {
     "email": "fkcesis@gmail.com",
     "phone": "+371 26100933",
     "web": "www.fkcesis.lv",
-    "bank_name": "AS Swedbank",
-    "bank_swift": "HABALV22",
-    "bank_iban": "LV79HABA0551054670511",
 }
 
 SERVICE_LABEL = "Biedra maksa"
@@ -210,7 +207,7 @@ def user_can_issue(user: Any) -> bool:
 def parse_month(value: object) -> str:
     """Validate a ``YYYY-MM`` month, raising :class:`InvalidMonth` otherwise."""
     text = value if isinstance(value, str) else ""
-    if not MONTH_PATTERN.match(text):
+    if not MONTH_PATTERN.fullmatch(text) or text.startswith("0000"):
         raise InvalidMonth("month")
     return text
 
@@ -266,14 +263,7 @@ def _month_start(month: str) -> date:
 
 
 def _covered_month(invoice: Any) -> str:
-    """Normalize a stored covered month to ``YYYY-MM``.
-
-    The covered-month WIP stores this value as a ``DateField``, so the raw
-    value is a ``date`` (``str()`` would produce ``2026-05-01`` and fail the
-    ``YYYY-MM`` check). A date is formatted as its year-month. An absent or
-    NULL value falls back to the invoice's due month, which is how the prior
-    schema identified the installment.
-    """
+    """Read the covered month, using the original due-month fallback for legacy rows."""
     raw = getattr(invoice, "covered_month", "")
     if isinstance(raw, date):
         return f"{raw.year:04d}-{raw.month:02d}"
@@ -321,7 +311,7 @@ def has_invoice_history(invoice: Any) -> bool:
     )
 
 
-def _materialized_obligations(record: Any) -> dict[str, Decimal] | None:
+def _materialized_obligations(rows: list[Any]) -> dict[str, Decimal] | None:
     """Return stored installment amounts, or ``None`` when nothing is stored.
 
     Materialized rows are the realized obligation: their stored amount and
@@ -331,11 +321,7 @@ def _materialized_obligations(record: Any) -> dict[str, Decimal] | None:
     no longer pending local obligations, and native issuance must not duplicate
     or guess them. Duplicate or unparseable months are ambiguous and excluded.
 
-    A schema without ``BillingInvoice.covered_month`` (this standalone
-    worktree) falls back to the invoice's due month, which is how the prior
-    schema stored the covered month.
     """
-    rows = list(record.invoices.all().order_by("sequence"))
     if not rows:
         return None
     obligations: dict[str, Decimal] = {}
@@ -358,7 +344,9 @@ def _materialized_obligations(record: Any) -> dict[str, Decimal] | None:
     return dict(sorted(obligations.items()))
 
 
-def installment_obligations(record: Any) -> dict[str, Decimal]:
+def installment_obligations(
+    record: Any, *, rows: list[Any] | None = None, cancelled: set[str] | None = None,
+) -> dict[str, Decimal]:
     """Map each pending covered month to its confirmed snapshot amount.
 
     Materialized rows win (stored amounts/months). Without them the existing
@@ -371,8 +359,11 @@ def installment_obligations(record: Any) -> dict[str, Decimal]:
     # reaching the provider. Keep uncertain records out of native derivation.
     if has_record_history(record):
         return {}
-    cancelled = _cancelled_covered_months(record)
-    materialized = _materialized_obligations(record)
+    if cancelled is None:
+        cancelled = _cancelled_covered_months(record)
+    if rows is None:
+        rows = list(record.invoices.all().order_by("sequence"))
+    materialized = _materialized_obligations(rows)
     if materialized is not None:
         return {
             month: amount
@@ -398,41 +389,267 @@ def installment_obligations(record: Any) -> dict[str, Decimal]:
     return dict(sorted(derived.items()))
 
 
+EXCLUDED_MONTHS = frozenset({7, 12})
+_CALENDAR_MONTHS = frozenset(str(month) for month in range(1, 13))
+
+
+def validate_record(record: Any) -> Any:
+    """Check record and lifecycle prerequisites for a new ordinary charge."""
+    from apps.agreements.models import Agreement
+    from apps.billing.models import BillingRecord
+    from apps.billing.services import _plan_season_start_year
+    from apps.members.models import Member
+
+    if record.status != BillingRecord.Status.CONFIRMED:
+        raise IneligibleInstallment("record_not_confirmed")
+    if record.season != record.plan.season:
+        raise IneligibleInstallment("record_plan_mismatch")
+    try:
+        record_year = _plan_season_start_year(record.plan)
+    except ValueError as exc:
+        raise IneligibleInstallment("record_plan_mismatch") from exc
+    if (
+        record.member.status != Member.Status.ACTIVE
+        or record.member.discontinued_at is not None
+        or record.member.discontinued_effective_date is not None
+    ):
+        raise IneligibleInstallment("member_not_active")
+    agreements = Agreement.objects.filter(member_id=record.member_id)
+    if record.agreement_id is None:
+        # Legacy billing-only records are supported. Missing linkage in
+        # the presence of agreement history needs explicit review.
+        if agreements.exists():
+            raise IneligibleInstallment("agreement_link_missing")
+        agreement = None
+    else:
+        agreement = (
+            agreements.select_related("billing_plan")
+            .filter(pk=record.agreement_id, is_current=True)
+            .first()
+        )
+        if (
+            agreement is None or agreement.state != Agreement.State.SIGNED
+            or agreement.signed_at is None or agreement.billing_plan_id is None
+        ):
+            raise IneligibleInstallment("agreement_requires_review")
+        try:
+            agreement_year = _plan_season_start_year(agreement.billing_plan)
+        except ValueError as exc:
+            raise IneligibleInstallment("record_plan_mismatch") from exc
+        # A renewal carries a signed agreement forward to a later season.
+        # A different plan in the agreement's own season is contradictory
+        # evidence. The confirmed record snapshots its own schedule anchor.
+        if agreement_year > record_year or (
+            agreement_year == record_year and agreement.billing_plan_id != record.plan_id
+        ):
+            raise IneligibleInstallment("record_plan_mismatch")
+
+    amount = Decimal(record.final_amount)
+    if not amount.is_finite() or amount < 0 or record.plan.currency != "EUR":
+        raise IneligibleInstallment("invalid_record_amount_or_currency")
+    if has_record_history(record):
+        raise IneligibleInstallment("record_provider_or_payment_history")
+    return agreement
+
+
+def _competing_records(record: Any):
+    from apps.billing.models import BillingRecord
+
+    return BillingRecord.objects.filter(member_id=record.member_id).exclude(pk=record.pk)
+
+
+def _potential_months(other: Any) -> set[str] | None:
+    """Return possible competing coverage, or unknown coverage for review."""
+    from apps.billing.models import BillingRecord, NativeInvoiceDocument
+    from apps.billing.services import derive_installment_schedule
+
+    months = set(
+        NativeInvoiceDocument.objects.filter(billing_record=other)
+        .values_list("covered_month", flat=True)
+    )
+    rows = list(other.invoices.all())
+    months.update(
+        _covered_month(row)
+        for row in rows
+        if row.cancelled_at is None or has_invoice_history(row)
+    )
+    is_upfront = other.payment_mode == BillingRecord.PaymentMode.UPFRONT
+    if rows and not is_upfront:
+        return months
+    # An upfront row's one due month does not establish the months it covers.
+    # Retain ordinary schedule inference for overlap review after materialization.
+    historical = has_record_history(other) or any(has_invoice_history(row) for row in rows)
+    if is_upfront and (rows or historical or months) and not other.scheduled_installment_count:
+        # The current plan count cannot establish the coverage of an older
+        # upfront obligation whose schedule was never snapshotted.
+        return None
+    if other.status != BillingRecord.Status.CONFIRMED and not historical and not months:
+        return months
+    try:
+        schedule = derive_installment_schedule(
+            other.plan,
+            other.final_amount,
+            first_billing_month=other.first_billing_month,
+            installment_count=other.scheduled_installment_count,
+        )
+    except (ValueError, ArithmeticError):
+        return None
+    covered = {due.isoformat()[:7] for due, _ in schedule}
+    return months | (covered if historical else covered - _cancelled_covered_months(other))
+
+
+class InstallmentEligibility:
+    """A read-only eligibility evaluation for one record and issue date."""
+
+    def __init__(self, record: Any, issue_date: date):
+        from apps.billing.models import BillingRecord, NativeInvoiceDocument
+
+        self.agreement = validate_record(record)
+        if record.payment_mode != BillingRecord.PaymentMode.INSTALLMENTS:
+            raise IneligibleInstallment("record_not_installments")
+        if record.scheduled_installment_count == 0 or (
+            record.scheduled_installment_count is None and record.plan.installment_count < 1
+        ):
+            raise IneligibleInstallment("record_schedule_unavailable")
+        skip_config = record.plan.skip_months.strip()
+        if skip_config and any(
+            part.strip() not in _CALENDAR_MONTHS for part in skip_config.split(",")
+        ):
+            raise IneligibleInstallment("record_schedule_unavailable")
+        try:
+            record_start = parse_month(record.first_billing_month) if record.first_billing_month else ""
+            agreement_start = (
+                parse_month(self.agreement.first_billing_month)
+                if self.agreement is not None and self.agreement.first_billing_month
+                else ""
+            )
+        except InvalidMonth as exc:
+            raise IneligibleInstallment("record_schedule_unavailable") from exc
+        if record_start and agreement_start:
+            if record_start < agreement_start:
+                raise IneligibleInstallment("month_before_billing_start")
+            if (
+                self.agreement.billing_plan_id == record.plan_id
+                and record_start != agreement_start
+            ):
+                raise IneligibleInstallment("record_billing_start_mismatch")
+        self.earliest_month = max(record_start, agreement_start)
+        self.issue_date = issue_date
+        self.excluded_months = EXCLUDED_MONTHS.union(record.plan.skip_months_list)
+        self.rows = list(record.invoices.all())
+        evidence = list(
+            NativeInvoiceDocument.objects.filter(billing_record=record)
+            .values_list("covered_month", "amount", "currency")
+        )
+        self.issued = {month for month, _, _ in evidence}
+        self.cancelled = _cancelled_covered_months(record)
+        try:
+            all_obligations = installment_obligations(
+                record, rows=self.rows, cancelled=set(),
+            )
+        except (ValueError, ArithmeticError) as exc:
+            raise IneligibleInstallment("record_schedule_unavailable") from exc
+        if self.rows:
+            materialized: dict[str, list[Any]] = {}
+            for row in self.rows:
+                materialized.setdefault(_covered_month(row), []).append(row)
+            for month, amount, currency in evidence:
+                matching = materialized.get(month, [])
+                if (
+                    len(matching) != 1
+                    or not amount.is_finite()
+                    or amount < 0
+                    or matching[0].amount != amount
+                    or currency != record.plan.currency
+                ):
+                    raise IneligibleInstallment("issued_schedule_requires_review")
+            issued_amount = sum((amount for _, amount, _ in evidence), Decimal("0.00"))
+            unsettled_amount = sum(
+                row.amount
+                for month, rows in materialized.items()
+                if month not in self.issued and month not in self.cancelled
+                for row in rows
+                if row.cancelled_at is None and row.amount.is_finite() and row.amount >= 0
+            )
+            if issued_amount + unsettled_amount > record.final_amount:
+                raise IneligibleInstallment("obligation_total_requires_review")
+        else:
+            if all_obligations and min(all_obligations) < self.earliest_month:
+                raise IneligibleInstallment("month_before_billing_start")
+            if any(int(month[-2:]) in self.excluded_months for month in all_obligations):
+                raise IneligibleInstallment("schedule_calendar_requires_review")
+            if any(
+                all_obligations.get(month) != amount or currency != record.plan.currency
+                for month, amount, currency in evidence
+            ):
+                raise IneligibleInstallment("issued_schedule_requires_review")
+        self.obligations = {
+            month: amount for month, amount in all_obligations.items()
+            if month not in self.cancelled
+        }
+        self.competing_months = [
+            _potential_months(other)
+            for other in _competing_records(record).select_related("plan")
+        ]
+
+    def select(self, month: object) -> InstallmentSelection:
+        month_text = parse_month(month)
+        month_start = _month_start(month_text)
+        if month_text in self.issued:
+            raise IneligibleInstallment("already_issued")
+        if month_start.month in self.excluded_months:
+            raise IneligibleInstallment("excluded_calendar_month")
+        if month_start > _next_month_start(self.issue_date):
+            raise IneligibleInstallment("month_in_future")
+        rows = [row for row in self.rows if _covered_month(row) == month_text]
+        if any(has_invoice_history(row) for row in rows):
+            raise IneligibleInstallment("provider_or_payment_history")
+        if len(rows) > 1:
+            raise IneligibleInstallment("ambiguous_schedule")
+        if month_text in self.cancelled or any(row.cancelled_at for row in rows):
+            raise IneligibleInstallment("cancelled")
+        if month_text not in self.obligations:
+            raise IneligibleInstallment("month_not_billable")
+        if month_text < self.earliest_month:
+            raise IneligibleInstallment("month_before_billing_start")
+        amount = self.obligations[month_text]
+        if not amount.is_finite() or amount < 0:
+            raise IneligibleInstallment("invalid_installment_amount")
+        if any(months is None or month_text in months for months in self.competing_months):
+            raise IneligibleInstallment("member_month_requires_review")
+        return InstallmentSelection(
+            month=month_text,
+            amount=amount,
+            issue_date=self.issue_date,
+            due_date=due_date_for(self.issue_date, month_text),
+        )
+
+
 def select_installment(
     record: Any, month: object, *, issue_date: date | None = None
 ) -> InstallmentSelection:
-    """Return the eligible installment, or raise :class:`IneligibleInstallment`.
+    """Select an ordinary installment or report the authoritative refusal."""
+    return InstallmentEligibility(record, issue_date or timezone.localdate()).select(month)
 
-    Eligibility is a confirmed monthly-installments record and a pending
-    covered month present in the record's own schedule. Excluded (skipped)
-    months never produce invoices; a genuinely billable zero amount stays
-    eligible. Pending issuance is limited to at most the next Riga calendar
-    month, so a selected month can be current, previous (a delayed covered
-    month) or next — never a far-future month. The due date is independent of
-    any stored due date.
-    """
-    from apps.billing.models import BillingRecord
 
-    month_text = parse_month(month)
-    if record.status != BillingRecord.Status.CONFIRMED:
-        raise IneligibleInstallment("record_not_confirmed")
-    if record.payment_mode != BillingRecord.PaymentMode.INSTALLMENTS:
-        raise IneligibleInstallment("record_not_installments")
+def pending_installments(
+    record: Any,
+) -> tuple[list[InstallmentSelection], list[tuple[str, str]]]:
+    """List current staff choices and reasons to review each excluded charge."""
     try:
-        obligations = installment_obligations(record)
-    except ValueError as exc:
-        raise IneligibleInstallment("record_schedule_unavailable") from exc
-    if month_text not in obligations:
-        raise IneligibleInstallment("month_not_billable")
-    issued_on = issue_date or timezone.localdate()
-    if _month_start(month_text) > _next_month_start(issued_on):
-        raise IneligibleInstallment("month_in_future")
-    return InstallmentSelection(
-        month=month_text,
-        amount=obligations[month_text],
-        issue_date=issued_on,
-        due_date=due_date_for(issued_on, month_text),
-    )
+        eligibility = InstallmentEligibility(record, timezone.localdate())
+    except IneligibleInstallment as exc:
+        return [], [("", str(exc))]
+    selections = []
+    exclusions = []
+    months = sorted(eligibility.obligations.keys() | {_covered_month(row) for row in eligibility.rows})
+    for month in months:
+        try:
+            selections.append(eligibility.select(month))
+        except IneligibleInstallment as exc:
+            if str(exc) not in {"already_issued", "month_in_future"}:
+                exclusions.append((month, str(exc)))
+    return selections, exclusions
 
 
 def _money_text(value: Any) -> str:
@@ -448,13 +665,32 @@ def build_state(record: Any, *, month: object, series: str) -> dict[str, Any]:
     leaves this mapping: the signed token carries only its hash and audit
     metadata/logs carry none of it.
     """
-    selection = select_installment(record, month)
+    eligibility = InstallmentEligibility(record, timezone.localdate())
+    selection = eligibility.select(month)
+    agreement = eligibility.agreement
     plan = record.plan
     member = record.member
     guardian = member.guardian
     return {
-        "version": 1,
+        "version": 2,
         "record": record.pk,
+        "agreement": (
+            {
+                "id": agreement.pk,
+                "state": agreement.state,
+                "signed_at": agreement.signed_at.isoformat() if agreement.signed_at else None,
+                "plan": agreement.billing_plan_id,
+                "first_billing_month": agreement.first_billing_month,
+            }
+            if agreement is not None
+            else None
+        ),
+        "member_status": member.status,
+        "discontinued_at": member.discontinued_at.isoformat() if member.discontinued_at else None,
+        "discontinued_effective_date": (
+            member.discontinued_effective_date.isoformat()
+            if member.discontinued_effective_date else None
+        ),
         "month": selection.month,
         "series": series,
         "status": record.status,
@@ -623,6 +859,67 @@ def _require_issuance_open() -> None:
         raise IssuanceDisabled(reason)
 
 
+def _lock_issuance_record(record_id: int):
+    """Lock the financial parent cohort before agreement and member rows."""
+    from apps.agreements.models import Agreement
+    from apps.billing.models import BillingInvoice, BillingRecord, MembershipPlan
+    from apps.members.models import Member
+
+    member_id = BillingRecord.objects.values_list("member_id", flat=True).get(pk=record_id)
+    # Corrections and reconciliation lock by ascending financial parent.
+    records = {
+        row.pk: row
+        for row in BillingRecord.objects.select_for_update(of=("self",))
+        .filter(member_id=member_id)
+        .order_by("pk")
+    }
+    if record_id not in records:
+        raise StalePreview("preview_state_changed")
+    record = records[record_id]
+
+    # Lifecycle writers acquire Agreement before Member. FOR NO KEY UPDATE
+    # permits renewal's agreement foreign-key checks.
+    agreements = {
+        row.id: row
+        for row in Agreement.objects.select_for_update(of=("self",), no_key=True)
+        .filter(member_id=member_id)
+        .order_by("pk")
+    }
+    record.member = Member.objects.select_for_update(of=("self",)).get(pk=member_id)
+    # Agreement creation and record inserts use the Member foreign key.
+    # Detect a newly committed row without acquiring an out-of-order lock.
+    if (
+        set(Agreement.objects.filter(member_id=member_id).values_list("pk", flat=True))
+        != agreements.keys()
+        or set(BillingRecord.objects.filter(member_id=member_id).values_list("pk", flat=True))
+        != records.keys()
+    ):
+        raise StalePreview("preview_state_changed")
+
+    # Lock mutable schedule inputs after the same-member financial parents.
+    plan_ids = {row.plan_id for row in records.values()}
+    plan_ids.update(
+        row.billing_plan_id for row in agreements.values() if row.billing_plan_id is not None
+    )
+    plans = {
+        plan.pk: plan
+        for plan in MembershipPlan.objects.select_for_update(of=("self",), no_key=True)
+        .filter(pk__in=plan_ids)
+        .order_by("pk")
+    }
+    record.plan = plans[record.plan_id]
+    # Legacy provider bookkeeping can update a materialized installment
+    # directly. Re-read it after row locks, while the parent lock serializes
+    # new installment evidence.
+    list(
+        BillingInvoice.objects.select_for_update(of=("self",))
+        .filter(billing_record_id__in=records)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
+    return record
+
+
 def issue_native_invoice(
     *,
     record_id: int,
@@ -636,7 +933,7 @@ def issue_native_invoice(
 
     Returns ``(document, created)``. The whole operation — number, evidence row
     with the canonical PDF bytes, and the issuance audit — runs in one atomic
-    transaction while holding a lock on the billing record:
+    transaction while holding the relevant financial and lifecycle locks:
 
     * an existing ``(record, covered month)`` document is returned unchanged
       (idempotent replay, concurrent duplicate confirmations);
@@ -645,7 +942,7 @@ def issue_native_invoice(
     * a rendering failure, an outer rollback, a commit failure or a failed
       audit write leaves no document, bytes or consumed number behind.
     """
-    from apps.billing.models import BillingRecord, NativeInvoiceDocument
+    from apps.billing.models import NativeInvoiceDocument
 
     # The service is the authority: a caller cannot bypass configuration by
     # passing a legal-looking series (or any value other than the configured
@@ -658,18 +955,12 @@ def issue_native_invoice(
     _require_issuance_open()
     month_text = parse_month(month)
     with transaction.atomic():
-        record = (
-            BillingRecord.objects.select_for_update(of=("self",))
-            .select_related("plan", "member__guardian")
-            .get(pk=record_id)
-        )
-        existing = (
-            NativeInvoiceDocument.objects.filter(
-                billing_record=record, covered_month=month_text
-            )
-            .select_related("billing_record__member")
-            .first()
-        )
+        existing = issued_document(record_id, month_text)
+        if existing is not None:
+            return existing, False
+        record = _lock_issuance_record(record_id)
+        # Another confirmation could have committed while this one waited.
+        existing = issued_document(record_id, month_text)
         if existing is not None:
             return existing, False
 

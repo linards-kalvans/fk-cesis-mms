@@ -169,11 +169,18 @@
                 </div>
                 <button type="submit" class="btn btn-secondary">Priekšskatīt rēķinu</button>
               </form>
-            {% else %}
+            {% elif not native_ineligibility_reasons %}
               <p class="hint" style="margin-bottom:14px">
                 Nav izrakstāmu mēnešu: ierakstam jābūt apstiprinātam un ar
                 neizrakstītiem mēnešiem.
               </p>
+            {% endif %}
+            {% if native_ineligibility_reasons %}
+              <ul class="hint" style="margin-bottom:14px">
+                {% for month, reason in native_ineligibility_reasons %}
+                  <li>{% if month %}{{ month }} — {% endif %}{{ reason }}</li>
+                {% endfor %}
+              </ul>
             {% endif %}
 
             {% if native_documents %}

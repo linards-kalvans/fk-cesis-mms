@@ -51,7 +51,7 @@ def manual_token(actor, receipt, rows, remaining):
         if row["eligible"] and getattr(receipt, "payer_digest", None):
             row["corrected"] = row["document"].corrections.exists()
     documents = [
-        (row["document"], row["outstanding_text"]) for row in rows if row["eligible"]
+        (row["document"], row["capacity_text"]) for row in rows if row["eligible"]
     ]
     return (
         _token(actor, receipt, documents, quick=False, remaining=remaining)

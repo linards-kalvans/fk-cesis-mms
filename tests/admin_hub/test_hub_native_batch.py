@@ -469,8 +469,8 @@ def test_preview_and_replay_describe_the_immutable_document(staff_client, record
     assert stored.member_name == "Rūdis Paraugs"
 
 
-def test_totals_are_summed_per_currency(staff_client, records):
-    """Amounts in different currencies are never added together."""
+def test_unsupported_currency_is_excluded_from_batch_totals(staff_client, records):
+    """The register and reconciliation support EUR for ordinary TEST charges."""
     from apps.billing import native_batch
     from apps.billing.models import BillingRecord, MembershipPlan
     from apps.members.models import Member
@@ -511,13 +511,12 @@ def test_totals_are_summed_per_currency(staff_client, records):
         response, _ = preview(staff_client, [records[0], usd])
     assert [(total.currency, total.amount) for total in built.totals] == [
         ("EUR", Decimal("100.00")),
-        ("USD", Decimal("50.00")),
     ]
+    assert built.rows[1].reason == "invalid_record_amount_or_currency"
     html = response.content.decode()
     assert "100,00 €" in html
-    assert "50,00 USD" in html
-    # No cross-currency sum is ever rendered.
-    assert "150,00" not in html
+    assert "50,00 USD" not in html
+    assert "Ieraksta summa vai valūta nav derīga." in html
 
 
 def test_malformed_selection_is_rejected_without_a_crash(staff_client, records):

@@ -16,8 +16,9 @@ Owner-approved local decisions (D6, synthetic TEST only):
 * A receipt movement is dated by its bank ``value_date`` but is *known* only
   from its durable ``created_at``. Invoices, credits, voids, allocations and
   reversals are both dated and known by their durable ``created_at``
-  (interpreted in ``Europe/Riga`` for date selection). A later-recorded
-  receipt therefore never alters a historical known-as-of report.
+  (interpreted in ``Europe/Riga`` for date selection). A legacy allocation
+  or reversal recorded before its receipt value date uses that value date
+  for recognition, while preserving its original recorded timestamp.
 * Opening is the state immediately before ``start``; closing is the state
   through the earlier of ``end`` and the ``as_of`` local date. Every loaded
   row is already bounded by ``created_at <= as_of``, so the historical
@@ -51,7 +52,6 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, cast
-from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.db import connection, transaction
@@ -64,12 +64,14 @@ from apps.billing.models import (
     NativePaymentAllocation,
     NativePaymentAllocationReversal,
     NativePaymentReceipt,
+    NativeReceiptSource,
     NativeQuarantineDecision,
+    NativeStatementImport,
     NativeStatementQuarantine,
 )
+from apps.billing.native_balances import RIGA as RIGA
 from apps.core.models import AuditEvent
 
-RIGA = ZoneInfo("Europe/Riga")
 CURRENCY = "EUR"
 
 VIEW_PERMISSION = "billing.view_native_financial_register"
@@ -488,6 +490,19 @@ def compute_snapshot(
     reversals = [row for row in reversals if known(row.recorded_at)]
     quarantine = [row for row in quarantine if known(row.recorded_at)]
 
+    # Earlier candidates could write allocations against post-dated receipts.
+    # Preserve the ledger rows and recording instants while deferring their
+    # effect on the balances until the underlying receipt can be recognized.
+    value_dates = {receipt.pk: receipt.value_date for receipt in receipts}
+    allocation_dates = {
+        row.pk: max(_riga_date(row.recorded_at), value_dates.get(row.receipt_id, date.min))
+        for row in allocations
+    }
+    reversal_dates = {
+        row.pk: max(_riga_date(row.recorded_at), value_dates.get(row.receipt_id, date.min))
+        for row in reversals
+    }
+
     movements: list[Movement] = []
 
     for receipt in receipts:
@@ -543,7 +558,7 @@ def compute_snapshot(
         )
 
     for allocation in allocations:
-        effective = _riga_date(allocation.recorded_at)
+        effective = allocation_dates[allocation.pk]
         if not _in_period(bounds, effective):
             continue
         movements.append(
@@ -559,7 +574,7 @@ def compute_snapshot(
         )
 
     for reversal in reversals:
-        effective = _riga_date(reversal.recorded_at)
+        effective = reversal_dates[reversal.pk]
         if not _in_period(bounds, effective):
             continue
         movements.append(
@@ -602,6 +617,8 @@ def compute_snapshot(
                 allocations=allocations,
                 reversals=reversals,
                 receipts=receipts,
+                allocation_dates=allocation_dates,
+                reversal_dates=reversal_dates,
             ),
             _measure_at(
                 bounds.closing_date,
@@ -611,6 +628,8 @@ def compute_snapshot(
                 allocations=allocations,
                 reversals=reversals,
                 receipts=receipts,
+                allocation_dates=allocation_dates,
+                reversal_dates=reversal_dates,
             ),
         )
 
@@ -654,6 +673,8 @@ def _measure_at(
     corrections: list[CorrectionRow],
     allocations: list[AllocationRow],
     reversals: list[ReversalRow],
+    allocation_dates: dict[int, date],
+    reversal_dates: dict[int, date],
 ) -> Decimal:
     """The cumulative ledger state through ``boundary`` (inclusive)."""
     received = _money(
@@ -667,10 +688,10 @@ def _measure_at(
 
     net_allocations = Decimal("0")
     for allocation in allocations:
-        if _riga_date(allocation.recorded_at) <= boundary:
+        if allocation_dates[allocation.pk] <= boundary:
             net_allocations += allocation.amount
     for reversal in reversals:
-        if _riga_date(reversal.recorded_at) <= boundary:
+        if reversal_dates[reversal.pk] <= boundary:
             net_allocations -= reversal.amount
     net_allocations = _money(net_allocations)
 
@@ -701,13 +722,13 @@ def _measure_at(
         ) + correction.amount
     allocations_by_document: dict[int, Decimal] = {}
     for allocation in allocations:
-        if _riga_date(allocation.recorded_at) > boundary:
+        if allocation_dates[allocation.pk] > boundary:
             continue
         allocations_by_document[allocation.document_id] = allocations_by_document.get(
             allocation.document_id, Decimal("0")
         ) + allocation.amount
     for reversal in reversals:
-        if _riga_date(reversal.recorded_at) > boundary:
+        if reversal_dates[reversal.pk] > boundary:
             continue
         allocations_by_document[reversal.document_id] = allocations_by_document.get(
             reversal.document_id, Decimal("0")
@@ -757,6 +778,17 @@ def _load_snapshot(bounds: Bounds) -> RegisterSnapshot:
 
     as_of = bounds.as_of
     sources = sorted(native_reconciliation.configured_sources())
+    # Keep unconfigured evidence private. A previously authorized import
+    # or manual entry must not silently disappear from the reported totals.
+    removed_imports = NativeStatementImport.objects.filter(created_at__lte=as_of).exclude(
+        source__in=sources
+    )
+    removed_manual = NativePaymentReceipt.objects.filter(
+        created_at__lte=as_of, currency__iexact=CURRENCY,
+        source__in=NativeReceiptSource.objects.exclude(source__in=sources).values("source"),
+    )
+    if removed_imports.exists() or removed_manual.exists():
+        raise RegisterRejected("receipt_source_missing", 409)
     receipt_rows = (
         list(
             NativePaymentReceipt.objects.filter(

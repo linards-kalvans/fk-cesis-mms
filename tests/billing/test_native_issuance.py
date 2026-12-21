@@ -430,9 +430,10 @@ def test_issue_creates_numbered_in_database_pdf(scenario, native_settings):
 
 
 def test_replay_returns_the_same_document_without_a_new_number(scenario):
-    first, created = issue(scenario)
+    digest = state_hash(scenario)
+    first, created = issue(scenario, digest=digest)
     assert created is True
-    second, created_again = issue(scenario)
+    second, created_again = issue(scenario, digest=digest)
     assert created_again is False
     assert second.pk == first.pk
     assert NativeInvoiceDocument.objects.count() == 1
@@ -1091,3 +1092,31 @@ def test_payment_or_legacy_cancellation_history_blocks_issuance(scenario, detail
         amount=Decimal("50.00"), **detail,
     )
     assert native_issuance.installment_obligations(scenario) == {}
+
+
+@pytest.mark.parametrize("digest", ["", "invalid", "0" * 64])
+def test_staff_refuses_unverified_pdf(scenario, staff_client, digest):
+    from apps.core.models import AuditEvent
+
+    document, _ = issue(scenario)
+    document.sha256 = digest
+    document.save(update_fields=["sha256"])
+    response = staff_client.get(reverse("billing:native-download", args=[document.pk]))
+    assert response.status_code == 409
+    assert "no-store" in response["Cache-Control"]
+    assert bytes(document.pdf_bytes) not in response.content
+    assert not AuditEvent.objects.filter(
+        action=AuditEvent.Action.NATIVE_INVOICE_DOWNLOADED, target_id=str(document.pk)
+    ).exists()
+
+
+def test_test_pdf_has_no_transfer_instructions(scenario):
+    import pymupdf
+
+    document, _ = issue(scenario)
+    with pymupdf.open(stream=bytes(document.pdf_bytes), filetype="pdf") as pdf:
+        text = " ".join(page.get_text() for page in pdf)
+    assert "TEST-NEMAKSĀT" in text
+    assert "IBAN" not in text
+    assert "Maksājuma mērķī" not in text
+    assert not re.search(r"LV\d{2}[A-Z]{4}\w{13}", text)

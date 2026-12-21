@@ -1,6 +1,19 @@
 # Native billing readiness and review record
 
-19 December 2026 · development candidate on dev, based on c0ad6ac. **Keep live operations closed.** The owner accepted the functional LAN TEST workflows through batch, classification, payer recognition and the register. The new safeguards and recovery drill have separate acceptance. See the [rehearsal](w2-d9-rehearsal.md), [recovery runbook](w2-recovery.md), [legacy inventory](w2-legacy-fence.md) and [owner record](w2-native-billing-delivery-plan.md).
+21 December 2026 · local TEST candidate on dev, based on b8d8a65. **Keep live operations closed.** The owner accepted the functional LAN TEST workflows through batch, classification, payer recognition and the register. The new safeguards and recovery drill have separate acceptance. See the [rehearsal](w2-d9-rehearsal.md), [recovery runbook](w2-recovery.md), [legacy inventory](w2-legacy-fence.md) and [owner record](w2-native-billing-delivery-plan.md).
+
+## Financial integrity candidate
+
+The owner accepted batch issuance on 19 December, the [parent overview](w2-parent-overview.md#owner-approval) on 20 December and [receipt reassessment](w2-dec-6-operations.md#lan-acceptance) through 21 December.
+
+**21 December 2026 · Owner LAN TEST passed 9/9.** The owner confirmed all nine checks on the isolated staff instance on port 8768. The walkthrough covered opening balances, the future value-date hold, blocked charges, three cents split five ways, missing PDF evidence, both account aliases, January batch issuance and replay, direct allocation, and register/CSV agreement.
+
+A read-only recheck matched the running application to the working tree and confirmed two January invoices (€100 and €0), one statement import and two receipts. The December register showed €125 received, €100 allocated once, €25 unallocated and €0 outstanding. The €100 receipt valued 3 January 2027 remained outside December totals. Garbled Latvian characters on plain-text refusal pages remain a known display issue. Formal F1, accountant review and live authorization remain separate.
+
+* D2 uses the same eligibility check for preflight, individual and batch previews and confirmation. Choose an eligible month up through the next Riga month. A later invoice for an earlier month still needs a valid ordinary obligation. July, December and additional plan exclusions apply to stored and derived installments. Keep stored coverage and amounts intact. A negative final rounding residual triggers whole-cent distribution starting with the earliest installments.
+* Require an active member, confirmed EUR installment record and a current signed agreement for the same member when agreement history exists. Legacy confirmed billing-only records with no agreement history remain supported. Same-plan explicit billing starts must agree. A later-season renewal can carry forward the signed agreement. An upfront row alone cannot establish historical coverage. Missing schedule evidence, changes inconsistent with issued snapshots and totals above the confirmed amount require review. Hold uncertain lifecycle, provider evidence, conflicting member/month coverage or unsupported amounts for review. Resolve arrears and duplicates explicitly with the accountant before any exception. No general member/month uniqueness constraint or automatic cancellation applies.
+* Confirmation locks same-member billing records, agreements, member, plans and existing installments in order before new numbering. Changed selection or lifecycle requires fresh review. Existing issued evidence remains immutable. D3 uses the same digest verification for staff, Hub, parent and delivery. Newly issued TEST PDFs omit bank details and instruct the reader not to pay. Earlier documents can still show payment instructions.
+* D5–D7 follow the [operator procedure](w2-dec-6-operations.md#access-and-setup) for billing migrations 0035 and 0036, stable account bindings, source recovery, value dates and register refresh. The owner selected the bank value date in Europe/Riga for TEST allocation. Accountant review still needs to settle recognition, historical exceptions and whether reports must be preserved as immutable snapshots. A linked CSV download checks for changed contents. A standalone export uses its own database snapshot.
 
 ## Evidence and gaps
 
@@ -15,7 +28,8 @@
 | D6 | TEST register, CSV and independent movement arithmetic. | Approve column meanings, recognition dates, corrections, as-of semantics and treatment of quarantines and advances. |
 | D7 | Synthetic camt and FiDAViSta, retained encrypted originals, masking, access and overlapping imports. | Check actual overlapping exports under the approved procedure. Approve live mappings, key lifecycle and purge across backups. |
 | D8 | Fenced web and worker, logical restore and separate base backup plus WAL experiment. PDF, original, table and file verification and persistent closure. | Validate actual deployment and backup systems, off-host tail coverage, external acknowledgment and approvals. No credential revocation or operational retirement performed. |
-| D9 | Deterministic cycle, selected FIN examples, isolated upgrade, restart and restore. | Freeze the complete approved input set, resolve conflicting examples, review production-equivalent adapters and obtain independent formal acceptance. D10 is deferred. |
+| D9 | Deterministic cycle, selected FIN examples, isolated upgrade, restart and restore. | Freeze the complete approved input set, resolve conflicting examples, review production-equivalent adapters and obtain independent formal acceptance. Formal F1 remains open. |
+| D10 | Deferred. No automated issuance or sending. | Separate design, acceptance and activation after the staff-run cycle. |
 
 The Hub preview and confirm routes in `apps/admin_hub/urls.py` require staff issue capability. Confirmation loads the signed selection, revalidates each row in `native_batch.confirm_batch` and delegates to `native_issuance.issue_native_invoice`. The latter locks the billing record and sequence, validates the preview, stores the PDF/hash and audit atomically. Django admin and direct staff views use the same domain path. Parent access also checks current account ownership and accepted delivery. Neither monthly issuance nor a native mail queue is scheduled by this change.
 
@@ -28,7 +42,7 @@ Record answer, evidence, approver, date and scope for each row. Owner preference
 | DEC-1 | Choose first issue date, first covered month, catch-up start, cutoff, reviewer and staff-run batch. Late December for January remains an option. | Confirm cutoff against obligations, collections and any invoices outside MMS. |
 | DEC-2 | Preserve sibling tiers 0/50/75/100%, custom discounts, partial-year rules, explicit selection and no ordinary July or December. Confirm how a single upfront charge is described. | Validate zero invoices and sending, rounding residuals, partial-year and future cancellation treatment. Resolve the old no-zero example. |
 | DEC-3 | Owner prefers configurable MMS record/sequence format. TEST-W2 uses a locked counter. | Choose legal series, opening counter, unique scope, gaps, cancellation and credit treatment, issue point, due dates, EUR precision, seller/recipient and tax wording. |
-| DEC-4 | Restrict credits to unpaid balances and retain originals. Require explicit payment action and reversal reason. | Approve partial/full credits, voids, refunds, returned transfers and overpayment liability. Define evidence and responsible roles. |
+| DEC-4 | Block credits and voids on active allocations. Require verified zero-payment evidence and retain originals. Require explicit payment action and reversal reason. | Approve partial/full credits, voids, refunds, returned transfers and overpayment liability. Define evidence and responsible roles. |
 | DEC-5 | Operator completes bounded inventory below. Owner confirms manual records outside MMS. No Invoice Ninja financial migration planned. | Sign opening balances and all cutoff exceptions. FIN-14 needs separate scope if an exception exists. |
 | DEC-6 | Swedbank, direct transfer, manual staff consent and allocation. Verify BankRef stability and assign source and register roles. | Approve live format, overlap identity, reconciliation frequency, register and quarantine reporting. Confirm six-month original retention and operational deletion across recovery copies. |
 | DEC-7 | Name issue, send, close, bank detail, original and export roles. Review verified email, attachment and authenticated link. | Validate child ID and transfer-purpose exposure, restricted access, retention, attachments, wrong-address handling and unknown-send review. |
@@ -36,7 +50,7 @@ Record answer, evidence, approver, date and scope for each row. Owner preference
 
 ## Accountant sample pack
 
-Run `scripts/w2_rehearse.sh` and open only the private `samples/` directory printed under the run root. It contains four **non-payable TEST** PDFs and `financial-register.csv`. The sample issuer uses a deliberately invalid account. Compare the club's real seller details inside the approved private review process. Keep raw exports, IDs, bank files and mail outside Git and review notes.
+Run `scripts/w2_rehearse.sh` and open only the private `samples/` directory printed under the run root. It contains four **non-payable TEST** PDFs and `financial-register.csv`. New sample PDFs omit payment instructions and carry the TEST-NEMAKSĀT warning. Compare the club's real seller details inside the approved private review process. Keep raw exports, IDs, bank files and mail outside Git and review notes.
 
 | Example | Check |
 | --- | --- |

@@ -35,8 +35,17 @@ def hub(scenario, settings):
     code = issue_one_time_code(account.email)
     assert verify_one_time_code(account.email, code).pk == account.pk
     app = RegistrationApplication.objects.create(approved_member=record.member)
-    Agreement.objects.create(member=record.member, generated_at=timezone.now(),
-                             billing_plan=record.plan, first_billing_month="2026-01")
+    record.agreement = Agreement.objects.create(
+        member=record.member,
+        generated_at=timezone.now(),
+        signed_at=timezone.now(),
+        state=Agreement.State.SIGNED,
+        billing_plan=record.plan,
+        # Shared D4/D5 scenarios intentionally use a legacy record-only
+        # anchor so each can arrange its own synthetic covered period.
+        first_billing_month="",
+    )
+    record.save(update_fields=["agreement"])
     return app, record, staff, parent(account)
 
 

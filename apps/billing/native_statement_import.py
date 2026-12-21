@@ -20,7 +20,7 @@ from typing import Any, cast
 
 from cryptography.fernet import Fernet, InvalidToken
 from django.conf import settings
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
 from apps.billing import native_corrections, native_issuance, native_reconciliation
@@ -31,6 +31,7 @@ from apps.billing.models import (
     NativePaymentReceipt,
     NativeStatementImport,
     NativeStatementEntry,
+    NativeStatementOriginal,
     NativeStatementQuarantine,
 )
 from apps.billing import statement_retention
@@ -641,7 +642,94 @@ def _fidavista_binding(key: bytes | None, account: str) -> str | None:
     ).hex()
 
 
-def _check_fidavista_source_history(source: str, binding: str | None) -> None:
+def _camt_account_binding(account: str) -> str:
+    return hmac.digest(
+        settings.SECRET_KEY.encode(), b"billing.camt-account.v1\0" + account.encode(), "sha256"
+    ).hex()
+
+
+def _verify_unbound_camt_history(
+    accounts: dict[str, str], confirmed_sources: set[str]
+) -> None:
+    legacy = NativeStatementImport.objects.filter(
+        fidavista_binding="", camt_account_binding=""
+    ).exclude(source__in=confirmed_sources)
+    remaining = legacy.count()
+    if not remaining:
+        return
+    originals = NativeStatementOriginal.objects.filter(
+        statement__in=legacy, expires_at__gt=timezone.now()
+    ).select_related("statement")
+    for original in originals.iterator():
+        account = accounts.get(original.statement.source)
+        if account is None or _fidavista_key(original.statement.source) is not None:
+            raise StatementRejected("fidavista_source_conflict", 409)
+        try:
+            # Use only the secured account-validation path. The historical
+            # payload and parsed values never leave this function.
+            _parse_document(statement_retention.decrypt(original), account)
+        except (InvalidToken, ValueError, StatementRejected):
+            raise StatementRejected("fidavista_source_conflict", 409) from None
+        remaining -= 1
+    if remaining:
+        raise StatementRejected("fidavista_source_conflict", 409)
+
+
+def _check_statement_source_history(
+    source: str, accounts: dict[str, str], binding: str | None
+) -> None:
+    # Account comparison is for configuration only. Keep the existing
+    # exact account validation and receipt HMAC inputs for stored identities.
+    account_identity = "".join(accounts[source].split()).upper()
+    if any(
+        other != source and "".join(account.split()).upper() == account_identity
+        for other, account in accounts.items()
+    ):
+        raise StatementRejected("fidavista_source_conflict", 409)
+
+    # A previous binding must still be verifiable under its original source.
+    # Without the original config we cannot rule out a renamed account with a
+    # changed key. Leave its receipts and import evidence intact for review.
+    reconciliation_sources = native_reconciliation.configured_sources()
+    previous_bindings = (
+        NativeStatementImport.objects.exclude(fidavista_binding="")
+        .order_by()
+        .values_list("source", "fidavista_binding")
+        .distinct()
+    )
+    for previous_source, previous_binding in previous_bindings:
+        if (
+            previous_source not in accounts
+            or previous_source not in reconciliation_sources
+            or _fidavista_binding(_fidavista_key(previous_source), accounts[previous_source])
+            != previous_binding
+        ):
+            raise StatementRejected("fidavista_source_conflict", 409)
+
+    previous_camt_bindings = (
+        NativeStatementImport.objects.exclude(camt_account_binding="")
+        .order_by()
+        .values_list("source", "camt_account_binding")
+        .distinct()
+    )
+    confirmed_camt_sources = set()
+    for previous_source, previous_binding in previous_camt_bindings:
+        if (
+            previous_source not in accounts
+            or previous_source not in reconciliation_sources
+            or _fidavista_key(previous_source) is not None
+            or _camt_account_binding(accounts[previous_source]) != previous_binding
+        ):
+            raise StatementRejected("fidavista_source_conflict", 409)
+        confirmed_camt_sources.add(previous_source)
+
+    # A new camt binding attests all unbound imports already checked for
+    # that source. This leaves historical import records untouched.
+    _verify_unbound_camt_history(
+        {name: account for name, account in accounts.items() if name in reconciliation_sources},
+        confirmed_camt_sources,
+    )
+
     imports = NativeStatementImport.objects.filter(source=source)
     if imports.exclude(fidavista_binding=binding or "").exists():
         raise StatementRejected("fidavista_source_conflict", 409)
@@ -651,6 +739,14 @@ def _check_fidavista_source_history(source: str, binding: str | None) -> None:
         and (NativePaymentReceipt.objects.filter(source=source).exists())
     ):
         raise StatementRejected("fidavista_source_conflict", 409)
+
+
+def _lock_statement_imports() -> None:
+    # Different workers may have different source mappings during a config
+    # change. Serialize the history check and write before taking source locks.
+    if connection.vendor == "postgresql":
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)", [57187, 7])
 
 
 def _single_text(parent: ET.Element, name: str) -> str:
@@ -948,9 +1044,10 @@ def preview_statement(
     raw_bytes = bytes(raw)
     file_digest = hashlib.sha256(raw_bytes).hexdigest()
     fidavista_key = _fidavista_key(source_text)
-    parsed = _parse_document(raw_bytes, expected_account, fidavista_key)
     fidavista_binding = _fidavista_binding(fidavista_key, expected_account)
-    _check_fidavista_source_history(source_text, fidavista_binding)
+    camt_account_binding = _camt_account_binding(expected_account) if fidavista_key is None else ""
+    _check_statement_source_history(source_text, accounts, fidavista_binding)
+    parsed = _parse_document(raw_bytes, expected_account, fidavista_key)
 
     # Duplicate identities within one file: competing payloads quarantine all.
     grouped: dict[str, list[_Candidate]] = {}
@@ -1101,6 +1198,7 @@ def preview_statement(
         "file_digest": file_digest,
         "source": source_text,
         "fidavista_binding": fidavista_binding,
+        "camt_account_binding": camt_account_binding,
         "issued_at": now.isoformat(),
         "expires_at": expires_at.isoformat(),
         "state_hash": state_hash,
@@ -1355,7 +1453,11 @@ def confirm_statement(
     fidavista_binding = _fidavista_binding(
         _fidavista_key(source_text), accounts[source_text]
     )
-    if payload.get("fidavista_binding") != fidavista_binding:
+    camt_account_binding = _camt_account_binding(accounts[source_text]) if fidavista_binding is None else ""
+    if (
+        payload.get("fidavista_binding") != fidavista_binding
+        or payload.get("camt_account_binding") != camt_account_binding
+    ):
         raise StatementRejected("stale_preview", 409)
     operation_id = payload.get("operation_id")
     if not isinstance(operation_id, str) or not operation_id or len(operation_id) > 64:
@@ -1369,9 +1471,10 @@ def confirm_statement(
     with transaction.atomic():
         _require_boundary()
         _require_import_permission(actor)
+        _lock_statement_imports()
         for lock_source in sorted(native_reconciliation.configured_sources()):
             native_reconciliation.lock_statement_source(lock_source)
-        _check_fidavista_source_history(source_text, fidavista_binding)
+        _check_statement_source_history(source_text, accounts, fidavista_binding)
 
         if NativeStatementImport.objects.filter(source=source_text, original_digest=digest).exists():
             return StatementConfirmResult(
@@ -1441,6 +1544,7 @@ def confirm_statement(
                     original_digest=digest,
                     source=source_text,
                     fidavista_binding=fidavista_binding or "",
+                    camt_account_binding=camt_account_binding,
                     actor=actor_or_none,
                 )
         except IntegrityError:

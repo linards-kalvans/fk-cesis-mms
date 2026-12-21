@@ -61,13 +61,6 @@ def _gate_open() -> bool:
     return reconciliation.reconciliation_boundary_open()
 
 
-def _outstanding_text(document: NativeInvoiceDocument) -> str:
-    try:
-        return _money_text(native_corrections.outstanding(document))
-    except Exception:
-        return ""
-
-
 def _visible_documents(
     receipt: NativePaymentReceipt | None,
 ) -> list[tuple[NativeInvoiceDocument, BillingRecord]]:
@@ -222,6 +215,13 @@ def _invoice_rows(
     visible = _visible_documents(receipt)
     visible_ids = {document.pk for document, _record in visible}
     for document, _record in visible:
+        outstanding: Decimal | None
+        reserved: Decimal
+        try:
+            outstanding, reserved = native_corrections.presented_balance(document)
+        except Exception:
+            outstanding, reserved = None, Decimal("0.00")
+        reserved_text = _money_text(reserved) if reserved else ""
         item = planned.get(document.pk)
         if item is not None:
             rows.append(
@@ -229,18 +229,21 @@ def _invoice_rows(
                     "document": document,
                     "eligible": True,
                     "selected": True,
-                    "outstanding_text": item.outstanding_after_text,
+                    "outstanding_text": _money_text(item.outstanding_after + reserved),
+                    "reserved_text": reserved_text,
                     "allocated_text": item.amount_text,
                 }
             )
         else:
-            outstanding = _outstanding_text(document)
+            capacity = outstanding - reserved if outstanding is not None else None
             rows.append(
                 {
                     "document": document,
-                    "eligible": bool(outstanding and Decimal(outstanding) > 0),
+                    "eligible": capacity is not None and capacity > 0,
                     "selected": False,
-                    "outstanding_text": outstanding,
+                    "outstanding_text": _money_text(outstanding) if outstanding is not None else "",
+                    "capacity_text": _money_text(capacity) if capacity is not None else "",
+                    "reserved_text": reserved_text,
                     "allocated_text": "",
                 }
             )
@@ -261,7 +264,10 @@ def _receipt_context(
         if gate_open and reconciliation.user_can_record(request.user)
         else {}
     )
-    can_allocate = gate_open and reconciliation.user_can_allocate(request.user)
+    value_date_pending = receipt is not None and reconciliation.receipt_value_date_pending(receipt)
+    can_allocate = (
+        gate_open and reconciliation.user_can_allocate(request.user) and not value_date_pending
+    )
     can_reverse = gate_open and reconciliation.user_can_reverse(request.user)
 
     raw_rows, visible_ids = _invoice_rows(receipt, preview=preview_allocate)
@@ -365,6 +371,7 @@ def _receipt_context(
     return {
         **listing,
         "allocation_token": allocation_token,
+        "value_date_pending": value_date_pending,
         "insight": insight,
         "payer_links": payer_links,
         "can_remember": can_remember,

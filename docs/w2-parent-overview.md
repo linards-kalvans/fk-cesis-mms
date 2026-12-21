@@ -6,7 +6,7 @@ The parent opens **Mani rēķini** in `/portal/`. The summary covers the family'
 
 - Use an isolated synthetic environment. The existing delivery and reconciliation switches must be on along with `NATIVE_INVOICE_TEST_PARENT_BALANCES_ENABLED=true`. The latter defaults to false. It grants no staff rights and enables no sending or financial writes.
 - Only a currently owned, accepted TEST delivery with a valid original PDF is eligible. Failed, pending, unknown, undelivered and other families' invoices do not contribute. The overview excludes non-EUR invoices and all legacy rows. Other currencies keep the unverified message.
-- The Hub and portal share the same ledger query. Each balance subtracts credits and allocations without a reversal. Unallocated receipts and suggested matches never count. No recorded payment is described as such. The portal makes no overdue determination.
+- The Hub and portal share the same ledger query. Each balance subtracts credits and unreversed allocations once the receipt reaches its bank value date in Europe/Riga. Unallocated receipts and suggested matches never count. No recorded payment is described as such. The portal makes no overdue determination.
 - A pause, recovery flag or database hold hides balances while preserving approved original access. If a visible EUR balance is invalid, omit the family total. No bank details, allocation references, fee explanations or staff notes are needed to display the amounts.
 - A zero-value invoice requires no payment. D4 forbids voids after a delivery attempt and blocks delivery of voided documents. Defensive void rendering is regression coverage only.
 

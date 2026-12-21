@@ -33,7 +33,8 @@
           <dt>Nesadalīts</dt><dd>{{ insight.remaining|floatformat:2 }} €</dd>
         {% endif %}
         {% if insight.document %}
-          <dt>Rēķina atlikums</dt><dd>{{ insight.outstanding|floatformat:2 }} €</dd>
+          <dt>Rēķina atlikums</dt><dd>{{ insight.recognized_outstanding|floatformat:2 }} €</dd>
+          {% if insight.reserved %}<dt>Rezervēts</dt><dd>{{ insight.reserved|floatformat:2 }} €</dd>{% endif %}
           <dt>Var sadalīt</dt><dd>{{ insight.applicable|floatformat:2 }} €</dd>
           <dt>Iespējamais pārpalikums</dt><dd>{{ insight.excess|floatformat:2 }} €</dd>
         {% endif %}

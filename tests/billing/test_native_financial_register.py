@@ -975,6 +975,7 @@ def test_register_period_shortcuts_use_the_riga_cutoff_and_preserve_csv(enabled)
         assert report.status_code == 200
         assert report.context["start"] == start and report.context["end"] == end
         query = parse_qs(urlsplit(report.context["export_url"]).query)
+        assert len(query.pop("snapshot")[0]) == 64
         assert query == {"start": [start], "end": [end], "as_of": [cutoff]}
     assert not expected
 
@@ -988,3 +989,112 @@ def test_register_periods_do_not_underflow_or_grant_export(enabled):
     assert response.status_code == 200
     assert not response.context["export_url"]
     assert not response.context["recent_months"]
+
+@pytest.mark.django_db(transaction=True)
+def test_page_export_rejects_writer_with_earlier_timestamp_committed_after_page(enabled):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from django.db import close_old_connections, connection, transaction
+    from unittest.mock import patch
+
+    from apps.billing.models import NativePaymentReceipt
+
+    if connection.vendor != "postgresql":
+        pytest.skip("requires independent PostgreSQL connections")
+    source = "fixture:d6-late-commit"
+    enabled.NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES = {source: "Synthetic D6"}
+    _, client = make_staff("d6-late-commit", VIEW, EXPORT)
+    inserted = Event()
+    release = Event()
+
+    def writer():
+        close_old_connections()
+        try:
+            with transaction.atomic():
+                with patch("django.utils.timezone.now", return_value=moment("2026-05-09T12:00:00Z")):
+                    NativePaymentReceipt.objects.create(
+                        source=source, reference="fixture:late-commit",
+                        amount=Decimal("10"), currency="EUR",
+                        value_date=date(2026, 5, 8),
+                    )
+                inserted.set()
+                if not release.wait(10):
+                    raise TimeoutError("page did not release the writer")
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(writer)
+        try:
+            assert inserted.wait(10)
+            page = access(client, "native-register")
+            assert page.context["totals"]["receipts"] == "0.00"
+            export_url = page.context["export_url"]
+        finally:
+            release.set()
+        future.result(timeout=10)
+
+    before = AuditEvent.objects.filter(action="native_financial_register_exported").count()
+    stale = client.get(export_url)
+    assert stale.status_code == 409
+    assert AuditEvent.objects.filter(action="native_financial_register_exported").count() == before
+    refreshed = access(client, "native-register")
+    updated = client.get(refreshed.context["export_url"])
+    assert updated.status_code == 200
+    assert refreshed.context["totals"]["receipts"] == "10.00"
+    csv_rows = csv.DictReader(io.StringIO(updated.content.decode()))
+    assert [row["amount"] for row in csv_rows if row["type"] == "receipt"] == ["10.00"]
+
+
+@pytest.mark.django_db
+def test_removed_statement_source_cannot_silently_hide_receipts(enabled):
+    from unittest.mock import patch
+
+    from apps.billing.models import NativePaymentReceipt, NativeStatementImport
+
+    _, client = make_staff("d6-removed", VIEW, EXPORT)
+    source = "fixture:original"
+    with patch("django.utils.timezone.now", return_value=moment("2026-05-09T12:00:00Z")):
+        NativeStatementImport.objects.create(source=source, operation_id="original", receipts_created=1)
+        NativePaymentReceipt.objects.create(
+            source=source, reference="fixture:removed", amount=Decimal("10"),
+            currency="EUR", value_date=date(2026, 5, 8),
+        )
+    enabled.NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES = {"fixture:replacement": "Synthetic"}
+    for route in ("native-register", "native-register-export"):
+        response = access(client, route)
+        assert response.status_code == 409
+        assert source.encode() not in response.content
+    assert not AuditEvent.objects.filter(action="native_financial_register_exported").exists()
+    enabled.NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES = {source: "New display name"}
+    assert access(client, "native-register").context["totals"]["receipts"] == "10.00"
+
+
+@pytest.mark.django_db
+def test_removed_manual_source_blocks_incomplete_report(enabled):
+    from unittest.mock import patch
+
+    from apps.billing.native_reconciliation import record_receipt
+
+    actor, client = make_staff("d6-manual", VIEW, EXPORT, "record_native_payment_receipt")
+    source = "fixture:manual"
+    enabled.NATIVE_INVOICE_SERIES = "TEST-W2"
+    enabled.NATIVE_INVOICE_TEST_CORRECTIONS_ENABLED = True
+    enabled.NATIVE_INVOICE_TEST_RECONCILIATION_ENABLED = True
+    enabled.NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES = {source: "Original"}
+    with patch("django.utils.timezone.now", return_value=moment("2026-05-09T12:00:00Z")):
+        record_receipt(
+            actor=actor, source=source, reference="fixture:removed", amount="10.00",
+            currency="EUR", value_date="2026-05-08",
+        )
+    enabled.NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES = {"fixture:replacement": "Synthetic"}
+    assert access(client, "native-register-export").status_code == 409
+    # General audit history expires independently of the durable ledger.
+    from apps.core.tasks import prune_audit_events
+
+    with patch("django.utils.timezone.now", return_value=moment("2030-05-09T12:00:00Z")):
+        assert prune_audit_events() > 0
+    assert access(client, "native-register").status_code == 409
+    enabled.NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES = {source: "Renamed"}
+    assert access(client, "native-register").context["totals"]["receipts"] == "10.00"

@@ -55,12 +55,7 @@ table.totals th {text-align: left; font-weight: normal; font-size: 8.4pt; paddin
 table.totals td {text-align: right; white-space: nowrap; font-weight: bold; padding: 2.2pt 0 2.2pt 6pt; border-bottom: 0.4pt solid #dcdcdc;}
 table.totals tr.due th {font-weight: bold; color: #0f0851;}
 table.totals tr.due td {font-size: 9.8pt; color: #0f0851; border-top: 1pt solid #0f0851;}
-.bank {background: #f4f4f8; border-left: 2.6pt solid #0f0851; padding: 4pt 7pt; margin-bottom: 6pt;}
-.bank-title {font-weight: bold; font-size: 8.8pt; color: #0f0851; margin-bottom: 2pt;}
-table.bank-grid {width: 100%; border-collapse: collapse;}
-table.bank-grid th {width: 26mm; text-align: left; font-weight: normal; color: #555; font-size: 8.1pt; padding: 1pt 0;}
-table.bank-grid td {font-size: 8.3pt; font-weight: bold; padding: 1pt 0;}
-.bank-ref {margin-top: 3pt; padding-top: 3pt; border-top: 0.4pt solid #c9c9d6; font-size: 8.2pt; color: #333;}
+
 footer {border-top: 0.6pt solid #ce1c20; padding-top: 3pt; font-size: 7.4pt; color: #444;}
 footer p {margin: 0 0 1.2pt;}
 footer .lead {font-weight: bold; color: #ce1c20;}
@@ -79,7 +74,6 @@ footer .lead {font-weight: bold; color: #ce1c20;}
 <p class="club">{{ club.name }}</p>
 <table class="issuer">
 <tr><th>Reģ. Nr.</th><td>{{ club.registration_id }}</td></tr>
-<tr><th>Konts</th><td>{{ club.bank_iban }}</td></tr>
 <tr><th>Web</th><td>{{ club.web }}</td></tr>
 <tr><th>E-pasts</th><td>{{ club.email }}</td></tr>
 <tr><th>Tālrunis</th><td>{{ club.phone }}</td></tr>
@@ -140,17 +134,7 @@ footer .lead {font-weight: bold; color: #ce1c20;}
 <tr class="due"><th>Summa apmaksai</th><td>{{ invoice.amount }}</td></tr>
 </table>
 
-<div class="bank">
-<p class="bank-title">Apmaksa ar bankas pārskaitījumu</p>
-<table class="bank-grid">
-<tr><th>Saņēmējs</th><td>{{ club.legal_form }} “{{ club.name }}”</td></tr>
-<tr><th>Reģ. Nr.</th><td>{{ club.registration_id }}</td></tr>
-<tr><th>Banka</th><td>{{ club.bank_name }}</td></tr>
-<tr><th>IBAN</th><td>{{ club.bank_iban }}</td></tr>
-<tr><th>SWIFT/BIC</th><td>{{ club.bank_swift }}</td></tr>
-</table>
-<p class="bank-ref">Maksājuma mērķī norādiet rēķina numuru <strong>{{ invoice.number }}</strong>.</p>
-</div>
+<p class="locked">TEST-NEMAKSĀT — Šis ir testa dokuments. Neveiciet maksājumu.</p>
 
 <footer>
 <p class="lead">TESTA SĒRIJA {{ invoice.series }} — NAV IZRAKSTĪTS RĒĶINS.</p>

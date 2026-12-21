@@ -107,6 +107,14 @@ class MembershipPlan(TimeStampedModel):
             and (update_fields is None or "is_default" in update_fields)
         ):
             with transaction.atomic():
+                # A renewal issuer can hold the older plan while locking the
+                # newer plan. Serialize rare default handovers in the same
+                # order, including a default changed while we were waiting.
+                list(
+                    type(self).objects.select_for_update(no_key=True)
+                    .order_by("pk")
+                    .values_list("pk", flat=True)
+                )
                 type(self).objects.filter(is_default=True).exclude(
                     pk=self.pk
                 ).update(is_default=False)
@@ -679,6 +687,12 @@ class NativeInvoiceTerminationEvidence(TimeStampedModel):
         return f"{self.record_id} {self.source_id}"
 
 
+class NativeReceiptSource(models.Model):
+    """Durable source IDs for detecting incomplete registers after configuration changes."""
+
+    source = models.CharField(max_length=255, primary_key=True, editable=False)
+
+
 class NativePaymentReceipt(TimeStampedModel):
     """Synthetic TEST-only bank receipt (W2 D5).
 
@@ -800,8 +814,8 @@ class NativePaymentAllocationReversal(TimeStampedModel):
 class NativeStatementImport(TimeStampedModel):
     """Durable, transaction-wide idempotency evidence for one TEST import (W2 D7).
 
-    Stores the operation identity, source key, optional keyed FiDAViSta
-    source fingerprint, actor and counts. Raw bank statements, account
+    Stores the operation identity, source key, keyed account binding,
+    actor and counts. Raw bank statements, account
     identifiers and transaction data are never persisted here.
     """
 
@@ -811,6 +825,9 @@ class NativeStatementImport(TimeStampedModel):
     )
     source = models.CharField(max_length=255)
     fidavista_binding = models.CharField(
+        max_length=64, blank=True, default="", editable=False
+    )
+    camt_account_binding = models.CharField(
         max_length=64, blank=True, default="", editable=False
     )
     actor = models.ForeignKey(

@@ -1,10 +1,8 @@
 """Derived presentation for the Hub's local TEST-only native invoicing block.
 
-The block is a *view* of persisted state: which months are still pending comes
-from :func:`apps.billing.native_issuance.installment_obligations` (the same
-function the writer validates against), an issued document comes from the
-evidence table, and the delivery status comes from the single attempt row. The
-Hub never re-derives eligibility and never stores anything here.
+The block shows eligible months from the shared issuance decision, issued
+documents from the evidence table, and delivery status from the attempt row.
+
 
 Visibility is capability-gated: without the issuance capability, or without an
 explicit TEST series, the block does not render at all, mirroring the direct
@@ -13,51 +11,19 @@ staff endpoints which 404 in the same situations.
 
 from __future__ import annotations
 
-from apps.billing import native_corrections, native_delivery, native_issuance
+from apps.billing import native_batch, native_corrections, native_delivery, native_issuance
 from apps.billing.models import BillingRecord
 
 
-def pending_months(
-    record: BillingRecord, *, issued_months: set[str] | None = None
-) -> list[tuple[str, str]]:
-    """Pending, still-issuable covered months with their display amounts.
-
-    ``installment_obligations`` is the authority on the schedule (materialized
-    rows first, otherwise the confirmed snapshot). ``select_installment`` then
-    applies its own eligibility rule to each month, so this list can only ever
-    contain months the confirmation endpoint would accept. Already issued
-    months are excluded — their document is listed instead, keeping the
-    selector from offering a duplicate. Pass ``issued_months`` when the caller
-    already read the evidence rows, so the page stays one query cheaper.
-    """
-    if (
-        record.status != BillingRecord.Status.CONFIRMED
-        or record.payment_mode != BillingRecord.PaymentMode.INSTALLMENTS
-    ):
-        return []
-    if issued_months is None:
-        from apps.billing.models import NativeInvoiceDocument
-
-        issued_months = set(
-            NativeInvoiceDocument.objects.filter(billing_record=record).values_list(
-                "covered_month", flat=True
-            )
-        )
-    try:
-        obligations = native_issuance.installment_obligations(record)
-    except ValueError:
-        return []
-    currency = record.plan.currency or "EUR"
-    months: list[tuple[str, str]] = []
-    for month, amount in obligations.items():
-        if month in issued_months:
-            continue
-        try:
-            native_issuance.select_installment(record, month)
-        except native_issuance.IneligibleInstallment:
-            continue
-        months.append((month, native_issuance.format_money(amount, currency)))
-    return months
+def _pending_month_details(
+    record: BillingRecord,
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    selections, exclusions = native_issuance.pending_installments(record)
+    months = [
+        (selection.month, native_issuance.format_money(selection.amount, record.plan.currency))
+        for selection in selections
+    ]
+    return months, [(month, native_batch.reason_label(reason)) for month, reason in exclusions]
 
 
 def _recovery_history(request, application, record: BillingRecord | None) -> dict:
@@ -200,6 +166,7 @@ def native_panel(request, application, record: BillingRecord | None) -> dict:
                 ),
             }
         )
+    months, ineligibility_reasons = _pending_month_details(record)
     return {
         "native_panel": True,
         "native_series_enabled": True,
@@ -209,9 +176,8 @@ def native_panel(request, application, record: BillingRecord | None) -> dict:
         "native_preview_url": reverse(
             "admin_hub:native-preview", args=[application.pk, record.pk]
         ),
-        "native_months": pending_months(
-            record, issued_months={row["document"].covered_month for row in rows}
-        ),
+        "native_months": months,
+        "native_ineligibility_reasons": ineligibility_reasons,
         "native_documents": rows,
         # The full panel already lists every issued document, so the narrow
         # recovery card is not rendered a second time.

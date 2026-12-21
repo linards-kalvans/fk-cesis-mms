@@ -16,8 +16,9 @@ rules stay in :mod:`apps.billing.native_issuance` and
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Callable
+from datetime import date
+from decimal import Decimal
 
 from django.contrib.auth.views import redirect_to_login
 from django.core import signing
@@ -28,7 +29,7 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 
 from apps.accounts.models import ParentAccount
 from apps.accounts.session import PARENT_ACCOUNT_SESSION_KEY
-from apps.billing import native_corrections, native_delivery, native_issuance
+from apps.billing import native_batch, native_corrections, native_delivery, native_issuance
 from apps.billing.controls import SAFETY_LABELS, staff_message
 from apps.billing.models import (
     BillingRecord,
@@ -117,45 +118,55 @@ def preview_response(
     except native_issuance.InvalidMonth:
         return HttpResponse("month", status=400, content_type="text/plain")
 
-    try:
-        selection = native_issuance.select_installment(record, month)
-        state = native_issuance.build_state(record, month=month, series=series)
-    except native_issuance.IneligibleInstallment as exc:
-        return HttpResponse(str(exc), status=409, content_type="text/plain")
-
     existing = native_issuance.issued_document(record.pk, month)
-    # Only a hash of the complete state is signed, so the token carries no
-    # names or personal IDs while a changed input still invalidates it.
+    if existing is None:
+        try:
+            state = native_issuance.build_state(record, month=month, series=series)
+        except native_issuance.IneligibleInstallment as exc:
+            return _no_store(HttpResponse(
+                native_batch.reason_label(str(exc)), status=409, content_type="text/plain"
+            ))
+        state_hash = native_issuance.state_fingerprint(state)
+        member = record.member
+        guardian = record.member.guardian
+        plan = record.plan
+        amount = Decimal(state["amount"])
+        currency = state["plan_currency"]
+        issue_date = date.fromisoformat(state["issue_date"])
+        due_date = date.fromisoformat(state["due_date"])
+    else:
+        state_hash = ""
+        member = {"full_name": existing.member_name}
+        guardian = {"display_name": existing.guardian_name}
+        plan = {"name": existing.plan_name, "season": existing.season}
+        series = existing.series
+        amount, currency = existing.amount, existing.currency
+        issue_date, due_date = existing.issue_date, existing.due_date
+    # Only the state hash is signed. An existing-only token cannot authorize
+    # a write if its evidence disappears.
     token = signing.dumps(
-        {
-            "record": record.pk,
-            "month": month,
-            "state_hash": native_issuance.state_fingerprint(state),
-        },
+        {"record": record.pk, "month": month, "state_hash": state_hash},
         salt=native_issuance.PREVIEW_SALT,
         compress=True,
     )
     resolver = download_url_for or billing_download_url
     context = {
+        **(extra_context or {}),
         "record": record,
-        "member": record.member,
-        "guardian": record.member.guardian,
-        "plan": record.plan,
+        "member": member,
+        "guardian": guardian,
+        "plan": plan,
         "month": month,
         "period": native_issuance.format_period(month),
         "series": series,
-        "amount": native_issuance.format_money(
-            selection.amount, record.plan.currency or "EUR"
-        ),
-        "issue_date": native_issuance.format_date(selection.issue_date),
-        "due_date": native_issuance.format_date(selection.due_date),
+        "amount": native_issuance.format_money(amount, currency),
+        "issue_date": native_issuance.format_date(issue_date),
+        "due_date": native_issuance.format_date(due_date),
         "preview_token": token,
         "confirm_url": confirm_url or reverse("billing:native-confirm", args=[record.pk]),
         "existing": existing,
         "download_url": resolver(existing) if existing is not None else "",
     }
-    if extra_context:
-        context.update(extra_context)
     return _no_store(render(request, template_name, context))
 
 
@@ -223,7 +234,9 @@ def confirm_response(
     except native_issuance.StalePreview:
         return HttpResponse("stale", status=409, content_type="text/plain")
     except native_issuance.IneligibleInstallment as exc:
-        return HttpResponse(str(exc), status=409, content_type="text/plain")
+        return _no_store(HttpResponse(
+            native_batch.reason_label(str(exc)), status=409, content_type="text/plain"
+        ))
 
     resolver = download_url_for or billing_download_url
     return redirect(resolver(document))
@@ -240,14 +253,12 @@ def native_invoice_confirm(request, record_id: int) -> HttpResponse:
 
 def download_response(request, document: NativeInvoiceDocument) -> HttpResponse:
     """Stream the private immutable PDF with no-store and an audit record."""
-    pdf = bytes(document.pdf_bytes)
-    if not pdf or (
-        document.sha256
-        and hashlib.sha256(pdf).hexdigest() != document.sha256
-    ):
-        # Evidence integrity is a hard failure: never serve bytes that do not
-        # match the recorded hash.
-        raise RuntimeError("native invoice evidence corrupted")
+    try:
+        pdf = native_delivery.canonical_pdf(document)
+    except native_delivery.DeliveryRejected:
+        return _no_store(HttpResponse(
+            "Neizdevās pārbaudīt rēķina PDF integritāti.", status=409, content_type="text/plain"
+        ))
 
     event = record_audit_event(
         action=str(AuditEvent.Action.NATIVE_INVOICE_DOWNLOADED),

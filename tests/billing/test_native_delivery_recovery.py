@@ -1059,12 +1059,15 @@ def _hub_application(record):
     application = RegistrationApplication.objects.create(
         approved_member=record.member
     )
-    Agreement.objects.create(
+    record.agreement = Agreement.objects.create(
         member=record.member,
         generated_at=timezone.now(),
+        state=Agreement.State.SIGNED,
+        signed_at=timezone.now(),
         billing_plan=record.plan,
         first_billing_month="2026-01",
     )
+    record.save(update_fields=["agreement"])
     return application
 
 

@@ -30,11 +30,12 @@
               <details><summary>Darījuma atsauce</summary>{{ item.reference }}</details>
               </div>
               {% include "admin_hub/_receipt_insight.html" with insight=item.insight compact=True %}
-              {% if item.classification.kind == "other" %}<span>Citi ieņēmumi</span>
+              {% if item.value_date_pending %}<span>Gaida valutēšanas datumu</span>
+              {% elif item.classification.kind == "other" %}<span>Citi ieņēmumi</span>
               {% elif item.unallocated > 0 %}
                 <strong>Nesadalīts: {{ item.unallocated|floatformat:2 }} {{ item.currency }}</strong>
               {% else %}<span>Sadalīts</span>{% endif %}
-              {% if can_allocate and item.unallocated > 0 and item.classification.kind != "other" %}
+              {% if can_allocate and not item.value_date_pending and item.unallocated > 0 and item.classification.kind != "other" %}
                 <a class="btn {% if item.quick_token %}btn-secondary{% else %}btn-primary{% endif %}" href="?receipt={{ item.pk }}#d5-invoice-search">Meklēt rēķinu</a>
               {% else %}<a class="btn btn-secondary" href="?receipt={{ item.pk }}">Skatīt</a>{% endif %}
             </li>

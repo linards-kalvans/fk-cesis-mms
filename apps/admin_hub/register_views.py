@@ -9,6 +9,8 @@ financial evidence, and neither route accepts a write.
 
 from __future__ import annotations
 
+import hashlib
+import re
 from datetime import date, timedelta
 from typing import Any
 from urllib.parse import urlencode
@@ -18,6 +20,7 @@ from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
 from django.urls import reverse
 from django.utils import formats, translation
+from django.utils.crypto import constant_time_compare
 from django.views.decorators.http import require_GET
 
 from apps.billing import native_financial_register as register
@@ -35,8 +38,11 @@ def _not_found() -> HttpResponse:
 
 
 def _rejected(exc: register.RegisterRejected) -> HttpResponse:
+    message = exc.code
+    if exc.code == "receipt_source_missing":
+        message = "Trūkst vēsturiska maksājuma avota. Lūdziet operatoram atjaunot avota iestatījumus."
     return _no_store(
-        HttpResponse(exc.code, status=exc.status, content_type="text/plain")
+        HttpResponse(message, status=exc.status, content_type="text/plain")
     )
 
 
@@ -49,7 +55,7 @@ def _bounds(request: HttpRequest) -> register.Bounds:
 
 
 def _period_links(bounds: register.Bounds) -> dict[str, list[dict[str, str]]]:
-    """Navigate the same snapshot using Riga calendar dates."""
+    """Change periods while keeping the same Riga as-of timestamp."""
     cutoff = bounds.as_of.astimezone(register.RIGA).date()
     first = cutoff.replace(day=1)
     year = first.replace(month=1)
@@ -96,21 +102,24 @@ def native_register(request: HttpRequest) -> HttpResponse:
     except register.RegisterRejected as exc:
         return _rejected(exc)
 
-    snapshot = register.build_snapshot(bounds)
+    try:
+        snapshot = register.build_snapshot(bounds)
+    except register.RegisterRejected as exc:
+        return _rejected(exc)
     totals = {
         measure: register.money_text(snapshot.totals[measure])
         for measure in register.MEASURES
     }
     export_url = ""
     if register.user_can_export(request.user):
-        # Always hand the export the *resolved* bounds, including a defaulted
-        # as-of: a re-resolved "now" on a later click could otherwise report a
-        # different state than the page the user is looking at.
+        # Compare actual contents across separate database snapshots. An
+        # earlier-timestamped write can commit after this page returns.
         query = urlencode(
             {
                 "start": bounds.start.isoformat(),
                 "end": bounds.end.isoformat(),
                 "as_of": bounds.as_of.isoformat(),
+                "snapshot": hashlib.sha256(register.csv_bytes(snapshot)).hexdigest(),
             }
         )
         export_url = f"{reverse('admin_hub:native-register-export')}?{query}"
@@ -153,8 +162,21 @@ def native_register_export(request: HttpRequest) -> HttpResponse:
     except register.RegisterRejected as exc:
         return _rejected(exc)
 
-    snapshot = register.build_snapshot(bounds)
+    expected = request.GET.get("snapshot")
+    if expected is not None and not re.fullmatch(r"[a-f0-9]{64}", expected):
+        return _rejected(register.RegisterRejected("invalid_snapshot"))
+    try:
+        snapshot = register.build_snapshot(bounds)
+    except register.RegisterRejected as exc:
+        return _rejected(exc)
     payload = register.csv_bytes(snapshot)
+    if expected is not None and not constant_time_compare(
+        expected, hashlib.sha256(payload).hexdigest(),
+    ):
+        return _no_store(HttpResponse(
+            "Reģistra dati ir mainījušies. Atsvaidziniet reģistra lapu un lejupielādējiet CSV vēlreiz.",
+            status=409, content_type="text/plain",
+        ))
     register.append_register_export_audit(
         actor=request.user,
         request=request,

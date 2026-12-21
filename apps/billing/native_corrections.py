@@ -42,7 +42,9 @@ from apps.billing.models import (
     NativeInvoiceDocument,
     NativeInvoicePaymentEvidence,
     NativeInvoiceTerminationEvidence,
+    NativePaymentAllocation,
 )
+from apps.billing.native_balances import riga_today
 from apps.core.audit import record_audit_event
 from apps.core.models import AuditEvent
 
@@ -445,8 +447,6 @@ def net_valid_allocations(document: Any) -> Decimal:
     An allocation contributes while it has no linked reversal; reversing one
     releases the funds without deleting or mutating the original allocation.
     """
-    from apps.billing.models import NativePaymentAllocation
-
     total = NativePaymentAllocation.objects.filter(
         document_id=document.pk, reversal__isnull=True
     ).aggregate(total=models.Sum("amount"))["total"]
@@ -484,8 +484,11 @@ def _allocations_for(document: Any) -> Decimal:
     return result
 
 
-def _outstanding_breakdown(document: Any) -> dict[str, Any]:
-    allocations = _allocations_for(document)
+def _outstanding_breakdown(
+    document: Any, *, allocations: Decimal | None = None
+) -> dict[str, Any]:
+    if allocations is None:
+        allocations = _allocations_for(document)
     voided = NativeInvoiceCorrection.objects.filter(
         document_id=document.pk, kind=NativeInvoiceCorrection.Kind.VOID
     ).exists()
@@ -731,6 +734,25 @@ def _document_provider_conflict(
     return ""
 
 
+def presented_balance(document: Any) -> tuple[Decimal, Decimal]:
+    """Return recognized outstanding and reservations against that balance."""
+    totals = NativePaymentAllocation.objects.filter(
+        document_id=document.pk, reversal__isnull=True
+    ).aggregate(
+        total=models.Sum("amount"),
+        reserved=models.Sum("amount", filter=Q(receipt__value_date__gt=riga_today())),
+    )
+    allocations = _money(totals["total"] or Decimal("0.00"))
+    reserved = _money(totals["reserved"] or Decimal("0.00"))
+    if not Decimal("0.00") <= reserved <= allocations:
+        raise CorrectionRejected("allocation_state_invalid", 409)
+    breakdown = _outstanding_breakdown(document, allocations=allocations)
+    available = _money(breakdown["outstanding"])
+    if breakdown["voided"]:
+        return available, Decimal("0.00")
+    return available + reserved, reserved
+
+
 def document_balance_context(document: Any) -> dict[str, Any]:
     """Fresh, evidence-gated balance presentation for the correction GET."""
     state = evidence_state(document)
@@ -755,7 +777,7 @@ def document_balance_context(document: Any) -> dict[str, Any]:
             "display": "Nav pārbaudīts",
         }
     try:
-        breakdown = _outstanding_breakdown(document)
+        value, reserved = presented_balance(document)
     except CorrectionRejected:
         return {
             "verified": False,
@@ -764,8 +786,7 @@ def document_balance_context(document: Any) -> dict[str, Any]:
             "outstanding_display": "",
             "display": "Nav pieejams",
         }
-    value = breakdown["outstanding"]
-    if value < Decimal("0.00"):
+    if value - reserved < Decimal("0.00"):
         return {
             "verified": False,
             "state": "corrupt_negative_balance",
@@ -778,6 +799,7 @@ def document_balance_context(document: Any) -> dict[str, Any]:
         "verified": True,
         "state": "verified",
         "outstanding_text": text,
+        "reserved_text": _money_text(reserved) if reserved else "",
         "outstanding_display": native_issuance.format_money(
             value, document.currency or "EUR"
         ),

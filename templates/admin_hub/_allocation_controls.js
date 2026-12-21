@@ -5,7 +5,7 @@
     const lines = Array.from(form.querySelectorAll('[name=document]:enabled'), box => {
       const row = box.closest('tr');
       const amount = row.querySelector('[name=amount]');
-      const limit = cents(row.querySelector('[data-d5-outstanding]').textContent);
+      const limit = cents(row.querySelector('[data-d5-capacity]').dataset.d5Capacity);
       row.querySelector('.invoice-description').addEventListener('click', event => {
         if (event.target === event.currentTarget) box.click();
       });

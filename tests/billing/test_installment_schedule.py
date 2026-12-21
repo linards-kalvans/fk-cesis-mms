@@ -109,3 +109,26 @@ def test_schedule_all_months_skipped_raises():
     )
     with pytest.raises(ValueError):
         derive_installment_schedule(plan, Decimal("300.00"))
+
+
+@pytest.mark.parametrize("count", [5, 1, 2, 3, 10, 12, 31])
+def test_small_totals_preserve_cents_without_negative_tail(active_plan, count):
+    from apps.billing.services import derive_installment_schedule
+
+    for cents in range(3 * count + 1):
+        total = Decimal(cents) / 100
+        amounts = [
+            amount for _, amount in derive_installment_schedule(
+                active_plan, total, installment_count=count
+            )
+        ]
+        assert len(amounts) == count
+        assert min(amounts) >= 0
+        assert sum(amounts) == total
+
+
+def test_negative_total_has_no_schedule(active_plan):
+    from apps.billing.services import ScheduleUnavailableError, derive_installment_schedule
+
+    with pytest.raises(ScheduleUnavailableError):
+        derive_installment_schedule(active_plan, Decimal("-0.01"))

@@ -62,6 +62,8 @@ def test_delayed_installments_use_covered_month_and_keep_zero_amount(
     guardian, active_plan,
 ):
     record = _record(guardian, active_plan)
+    record.base_amount = record.final_amount = Decimal("790.00")
+    record.save(update_fields=["base_amount", "final_amount"])
     _installment(record, 0, "2026-07-01", "30")
     _installment(record, 1, "2026-08-01", "40")
     _installment(record, 2, "2026-12-01", "40")

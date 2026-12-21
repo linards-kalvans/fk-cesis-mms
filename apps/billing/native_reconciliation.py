@@ -42,8 +42,10 @@ from apps.billing.models import (
     NativePaymentAllocation,
     NativePaymentAllocationReversal,
     NativePaymentReceipt,
+    NativeReceiptSource,
     NativeStatementImport,
 )
+from apps.billing.native_balances import riga_today
 from apps.core.audit import record_audit_event
 from apps.core.models import AuditEvent
 
@@ -333,6 +335,15 @@ def _fingerprint(state: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 # Durable ledger reads
 # ---------------------------------------------------------------------------
+
+
+def receipt_value_date_pending(receipt: NativePaymentReceipt) -> bool:
+    return cast(date, receipt.value_date) > riga_today()
+
+
+def _require_receipt_value_date(receipt: NativePaymentReceipt) -> None:
+    if receipt_value_date_pending(receipt):
+        raise ReconciliationRejected("receipt_value_date_pending", 409)
 
 
 def receipt_remaining(receipt: Any) -> Decimal:
@@ -804,6 +815,7 @@ def record_receipt(
                 value_date=date_value,
                 actor=actor if getattr(actor, "pk", None) else None,
             )
+            NativeReceiptSource.objects.get_or_create(source=source_text)
             append_reconciliation_audit(
                 action=str(AuditEvent.Action.NATIVE_PAYMENT_RECEIPT_RECORDED),
                 actor=actor,
@@ -847,6 +859,7 @@ def preview_allocation(
         _parse_pk(raw, code="selection_invalid") for raw in list(documents or [])
     ]
     doc_map = _scope_documents(raw_document_ids, receipt)
+    _require_receipt_value_date(receipt)
     selections = _parse_selection(documents, amounts)
     docs = [doc_map[document_id] for document_id, _amount in selections]
     records = {
@@ -1101,6 +1114,7 @@ def confirm_allocation(
             if record is None:
                 raise _scope_not_found()
             _require_eligible(document, record, receipt)
+        _require_receipt_value_date(receipt)
         state = _allocation_state(
             actor=actor,
             operation_id=operation_id,

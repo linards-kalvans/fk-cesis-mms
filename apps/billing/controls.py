@@ -17,6 +17,13 @@ SAFETY_LABELS = {
         "Testa e-pasta mape nav pieejama vai privāta. Sazinieties ar sistēmas operatoru."
     ),
     "delivery_paused": "Rēķinu piegāde ir apturēta. Sazinieties ar sistēmas operatoru.",
+    "receipt_value_date_pending": (
+        "Maksājumu varēs sadalīt, sākot ar bankas norādīto valutēšanas datumu."
+    ),
+    "fidavista_source_conflict": (
+        "Izrakstu nevar importēt, jo avota konfigurācija nesakrīt ar importa vēsturi "
+        "vai kontam ir vairāki avoti. Sazinieties ar sistēmas operatoru."
+    ),
 }
 
 

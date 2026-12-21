@@ -321,7 +321,8 @@ def derive_installment_schedule(
     When ``first_billing_month`` (YYYY-MM) is given, the schedule anchors
     there; otherwise the plan's ``first_installment_month`` + season start-year
     is the anchor. SKIPS any month in ``plan.skip_months_list`` (default July +
-    December). Equal cents; the last entry absorbs the rounding remainder.
+    December). Preserve last-entry rounding unless it would overdraw the
+    total, in which case distribute whole cents across the earliest entries.
     Each due date is ``plan.payment_due_day`` clamped to the month length.
     Year wraps past December.
 
@@ -340,9 +341,14 @@ def derive_installment_schedule(
         int(installment_count) if installment_count is not None else int(plan.installment_count),
         1,
     )
+    if total < 0:
+        raise ScheduleUnavailableError("negative installment total")
     per = _money(total / Decimal(count))
     amounts = [per] * (count - 1)
     amounts.append(_money(total - per * (count - 1)))
+    if amounts[-1] < 0:
+        cents, extra = divmod(int(_money(total) * 100), count)
+        amounts = [_CENTS * (cents + (index < extra)) for index in range(count)]
 
     skip = set(plan.skip_months_list)
     due_day = _plan_due_day(plan)

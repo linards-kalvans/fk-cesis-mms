@@ -115,7 +115,8 @@ def evaluate(receipt, payer, purpose, refs=()):
                 else ". Atcerēts maksātājs, viens vai vairāki apstiprināti maksājumi"
             )
 
-    outstanding = None
+    outstanding = recognized_outstanding = None
+    reserved = Decimal("0.00")
     applicable = Decimal("0.00")
     reasons = []
     alternatives = []
@@ -125,11 +126,18 @@ def evaluate(receipt, payer, purpose, refs=()):
         reasons.append("Rēķina atsauce un maksātāja informācija atšķiras")
     significant = False
     if document:
-        outstanding = native_corrections.outstanding(document)
+        recognized_outstanding, reserved = native_corrections.presented_balance(document)
+        outstanding = recognized_outstanding - reserved
+        if reserved:
+            reasons.append("Daļa rēķina atlikuma rezervēta līdz maksājuma valutēšanas datumam")
         eligible = native_reconciliation.document_eligible_for_receipt(
             document, document.billing_record, receipt
         )
-        if eligible and classification.get("document") == document.pk:
+        if (
+            eligible
+            and not native_reconciliation.receipt_value_date_pending(receipt)
+            and classification.get("document") == document.pk
+        ):
             applicable = min(
                 max(outstanding, Decimal("0.00")), max(remaining, Decimal("0.00"))
             )
@@ -141,7 +149,7 @@ def evaluate(receipt, payer, purpose, refs=()):
         # Other allocations can represent a deliberate split and are excluded.
         amount_for_document = remaining + own
         excess = max(amount_for_document - expected, Decimal("0.00"))
-        if expected == 0 and remaining > 0:
+        if expected == 0 and remaining > 0 and not reserved:
             reasons.append("Norādītais rēķins jau ir apmaksāts")
         elif (
             expected > 0
@@ -221,6 +229,8 @@ def evaluate(receipt, payer, purpose, refs=()):
         "document": document,
         "remaining": remaining,
         "outstanding": outstanding,
+        "recognized_outstanding": recognized_outstanding,
+        "reserved": reserved,
         "applicable": applicable,
         "excess": max(remaining - outstanding, Decimal("0.00"))
         if outstanding is not None

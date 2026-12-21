@@ -2,6 +2,16 @@
 
 19 December 2026 · dev working tree based on c0ad6ac. This is a local engineering record. See [production gaps and approvals](w2-readiness.md), [native runtime inventory](w2-legacy-fence.md) and [operating procedure](w2-recovery.md). The functional LAN sign-off before this increment does not cover the new controls or constitute F1.
 
+## 21 December 2026 integrity recheck
+
+The local candidate based on `b8d8a65` uses synthetic signed agreements linked to confirmed billing records. The earlier rehearsal seeded generated agreements, which now correctly fail ordinary issuance. The shared Hub fixture uses a legacy blank agreement start for scenarios that supply the record’s own start. The earlier preflight example now sets its confirmed amount to the €790 sum of its stored rows. The expected eligible months, €40 charge and genuine zero are unchanged.
+
+The four native-only D9 cases passed on PostgreSQL 18.6. The network-isolated rehearsal included migration from a populated billing 0033 schema through 0036, repeat migration, backup verification, rejection of a mismatched checkpoint, logical restore and physical recovery to the later WAL boundary. The register closed with €160 received, €60 allocated, €100 unallocated and €200 receivable. The two-worker confirmation, single captured message, interrupted worker, retained pending attempt and recovery hold checks passed. No external delivery or hold release occurred. See the [current assessment](w2-readiness.md#financial-integrity-candidate) for the separate approval gates.
+
+The PostgreSQL run collected 4,735 tests. It passed 4,733 with two fixture failures and no skips. One test mocked the old outstanding-only helper and one Hub recovery fixture expected an issuance link without a signed linked agreement. After updating those fixtures without changing the assertions, all 46 tests in the two affected modules passed. This is combined evidence across runs. Earlier counts below belong to earlier builds.
+
+The explicit DEC-6, reassessment, invoice-action and reconciliation race selection passed all 23 tests. Chromium covered 390 and 1440 pixels, including overspending prevention on a partially reserved balance and the €125 receipt, €100 confirmation and €25 remainder. The legacy fence, parent finances and recovery selection passed 30 tests. These selections overlap normal discovery. Django system and migration drift checks, repeat migration, Ruff and mypy passed. Independent review identified additional schedule drift, lock ordering, source history and reserved balance issues. PostgreSQL rechecks passed after repair.
+
 ## Reproduce
 
 Use PostgreSQL 18, Python 3.14 and the locked dependencies. The container drill needs a trusted, locally cached MMS development image with the project dependencies including pytest, PyMuPDF and WeasyPrint 70, plus postgres:18-alpine. The cached development tag on this machine lacked WeasyPrint. The successful run used the local fk-cesis-mms:shadow-candidate dependency image with Django 6.0.8. The script copies the current application, templates, static sources and tests into a new runtime directory. It does not deploy an image or mount the checkout. The command accepts W2_LOCAL_IMAGE as an override. Keep Python assertions enabled.
@@ -16,7 +26,7 @@ All clusters are new. Each application container shares its own PostgreSQL conta
 For pytest, create a separate disposable PostgreSQL 18 instance, assign DATABASE_URL and a synthetic DJANGO_SECRET_KEY in the shell and use a temporary private root. Do not select LAN or shared queues. Supply the executable path to Chrome Headless Shell as in CI and make Python Playwright available. This run used the local Playwright 1.66.0 package and Chromium headless shell build 1254. The environment isolation helper loads only its temporary fixture file.
 
 ```sh
-export PYTHON_DOTENV_DISABLED=1 DJANGO_DEBUG=false W2_STRICT_ACCEPTANCE=1
+export PYTHON_DOTENV_DISABLED=1 DJANGO_DEBUG=false W2_STRICT_ACCEPTANCE=1 Q_CLUSTER_SYNC=1
 export INVOICE_PROVIDER_MODE=stub AGREEMENT_PROVIDER_MODE=stub OCR_PROVIDER_MODE=stub
 uv run python manage.py check
 uv run python manage.py makemigrations --check --dry-run
@@ -26,6 +36,8 @@ uv run ruff check .
 uv run mypy .
 uv run pytest -q --junitxml=/tmp/w2-full.xml
 uv run pytest -q tests/acceptance/dec6_browser.py
+uv run pytest -q tests/acceptance/test_reassessment_browser.py tests/acceptance/test_invoice_actions.py
+uv run pytest -q tests/acceptance/w2_reconciliation/test_races.py
 uv run pytest -q tests/billing/test_w2_recovery.py tests/billing/test_native_preflight.py
 W2_NATIVE_ONLY=true W2_OPERATIONS_READY=true W2_ISSUANCE_ENABLED=true W2_DELIVERY_ENABLED=true \
   uv run pytest -q tests/acceptance/w2_d9

@@ -55,9 +55,6 @@ NOW = "2026-05-09T12:00:00"
 SAMPLE_ISSUER = {
     "name": "D9 Parauga klubs",
     "registration_id": "TEST-D9",
-    "bank_name": "TEST",
-    "bank_swift": "TEST",
-    "bank_iban": "TEST-NEMAKSĀT",
     "email": "club@example.invalid",
     "web": "example.invalid",
     "phone": "TEST",
@@ -129,6 +126,8 @@ def _seed_records():
         agreement = Agreement.objects.create(
             member=member,
             generated_at=timezone.now(),
+            state=Agreement.State.SIGNED,
+            signed_at=timezone.now(),
             billing_plan=plan,
             first_billing_month="2026-04",
         )

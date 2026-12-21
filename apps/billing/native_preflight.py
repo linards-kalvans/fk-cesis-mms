@@ -1,6 +1,5 @@
 """Read-only aggregate planning for a staff-selected first billing cycle."""
 
-import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date
@@ -12,9 +11,6 @@ from apps.billing.models import (
     NativeInvoiceCorrection,
     NativeInvoiceDocument,
 )
-
-EXCLUDED_MONTHS = {7, 12}
-CURRENCY_PATTERN = re.compile(r"[A-Z]{3}")
 
 
 class InvalidPreflightInput(ValueError):
@@ -82,7 +78,7 @@ def preflight(
     if upfront_due <= issued:
         upfront_due = _next_month(issued).replace(day=upfront_due_day)
 
-    records = BillingRecord.objects.select_related("plan").in_bulk(ids)
+    records = BillingRecord.objects.select_related("plan", "member").in_bulk(ids)
     issued_months: dict[int, set[str]] = defaultdict(set)
     for record_id, month in NativeInvoiceDocument.objects.filter(
         billing_record_id__in=records
@@ -101,19 +97,14 @@ def preflight(
     upfront: dict[str, Total] = defaultdict(Total)
     warnings: Counter[str] = Counter()
     for record in records.values():
-        if record.status != BillingRecord.Status.CONFIRMED:
-            exclusions["record_not_confirmed"] += 1
-            continue
-        if issuance.has_record_history(record):
-            exclusions["record_provider_or_payment_history"] += 1
-            continue
-        currency = record.plan.currency or "EUR"
-        if not CURRENCY_PATTERN.fullmatch(currency) or record.final_amount < 0:
-            exclusions["invalid_record_amount_or_currency"] += 1
-            continue
-
-        rows = list(record.invoices.all())
+        currency = record.plan.currency
         if record.payment_mode == BillingRecord.PaymentMode.UPFRONT:
+            try:
+                issuance.validate_record(record)
+            except issuance.IneligibleInstallment as exc:
+                exclusions[str(exc)] += 1
+                continue
+            rows = list(record.invoices.all())
             exclusions["upfront_issuance_unavailable"] += 1
             if issued_months[record.pk] or cancelled_months[record.pk] or any(
                 row.cancelled_at or issuance.has_invoice_history(row) for row in rows
@@ -124,45 +115,25 @@ def preflight(
             else:
                 upfront[currency].add(record.final_amount)
             continue
-        if record.payment_mode != BillingRecord.PaymentMode.INSTALLMENTS:
-            exclusions["record_payment_mode_invalid"] += 1
-            continue
-
-        history_months: set[str] = set()
-        row_months: Counter[str] = Counter()
-        for row in rows:
-            month = issuance._covered_month(row)
-            row_months[month] += 1
-            if row.covered_month is None:
-                warnings["covered_month_inferred_from_due_date"] += 1
-            if issuance.has_invoice_history(row):
-                history_months.add(month)
-            if row.cancelled_at:
-                cancelled_months[record.pk].add(month)
         try:
-            obligations = issuance.installment_obligations(record)
-        except (ValueError, OverflowError):
-            exclusions["record_schedule_unavailable"] += 1
+            eligibility = issuance.InstallmentEligibility(record, issued)
+        except issuance.IneligibleInstallment as exc:
+            historical_count = sum(month in issued_months[record.pk] for month in months)
+            if historical_count:
+                exclusions["already_issued"] += historical_count
+            if historical_count < len(months):
+                exclusions[str(exc)] += 1
             continue
-
+        warnings["covered_month_inferred_from_due_date"] += sum(
+            row.covered_month is None for row in eligibility.rows
+        )
         for month in months:
-            if int(month[-2:]) in EXCLUDED_MONTHS:
-                exclusions["excluded_calendar_month"] += 1
-            elif month in issued_months[record.pk]:
-                exclusions["already_issued"] += 1
-            elif month in history_months:
-                exclusions["provider_or_payment_history"] += 1
-            elif month in cancelled_months[record.pk]:
-                exclusions["cancelled"] += 1
-            elif row_months[month] > 1:
-                exclusions["ambiguous_schedule"] += 1
-            elif month not in obligations:
-                exclusions["month_not_billable"] += 1
-            elif obligations[month] < 0:
-                exclusions["invalid_installment_amount"] += 1
+            try:
+                selection = eligibility.select(month)
+            except issuance.IneligibleInstallment as exc:
+                exclusions[str(exc)] += 1
             else:
-                due = issuance.due_date_for(issued, month)
-                monthly[(month, due, currency)].add(obligations[month])
+                monthly[(month, selection.due_date, currency)].add(selection.amount)
 
     return {
         "advisory_only": True,

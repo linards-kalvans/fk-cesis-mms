@@ -771,3 +771,104 @@ def test_tournament_conflicts_with_membership_reference(configured, staff):
     assert row.suggested_document is None
     assert row.match["kind"] == "unknown"
     assert row.match["members"] == []
+
+
+@pytest.mark.parametrize("change", ["rename", "rename-and-swap", "swap"])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_camt_source_reconfiguration_refuses_overlapping_statement(configured, staff, change, legacy):
+    original = statement(entry())
+    planned = importer.preview_statement(actor=staff, source=SOURCE, raw=original)
+    importer.confirm_statement(actor=staff, token=planned.token, data=original)
+    if legacy:
+        NativeStatementImport.objects.update(camt_account_binding="")
+    source = "fixture:renamed-account" if change.startswith("rename") else SOURCE
+    account = "LV00HABA0000009999998" if change.endswith("swap") else ACCOUNT
+    configured.NATIVE_INVOICE_TEST_STATEMENT_ACCOUNTS = {source: account}
+    configured.NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES = {source: "New mapping"}
+    overlapping = statement(entry(), entry("fixture:U2"), account=account)
+
+    with pytest.raises(importer.StatementRejected) as rejected:
+        planned = importer.preview_statement(actor=staff, source=source, raw=overlapping)
+        importer.confirm_statement(actor=staff, token=planned.token, data=overlapping)
+    assert rejected.value.status == 409
+    assert NativeStatementImport.objects.count() == 1
+    assert NativePaymentReceipt.objects.get().source == SOURCE
+
+
+@pytest.mark.parametrize("original_state", ["missing", "expired", "invalid_digest"])
+def test_unverifiable_legacy_camt_original_closes_import(configured, staff, original_state):
+    with frozen("2026-05-09T12:00:00"):
+        raw = statement(entry())
+        planned = importer.preview_statement(actor=staff, source=SOURCE, raw=raw)
+        importer.confirm_statement(actor=staff, token=planned.token, data=raw)
+        NativeStatementImport.objects.update(camt_account_binding="")
+        if original_state == "missing":
+            NativeStatementOriginal.objects.all().delete()
+        if original_state == "invalid_digest":
+            NativeStatementImport.objects.update(original_digest="a" * 64)
+
+    instant = "2026-11-09T12:00:00" if original_state == "expired" else "2026-05-10T12:00:00"
+    with frozen(instant), pytest.raises(importer.StatementRejected) as rejected:
+        importer.preview_statement(actor=staff, source=SOURCE, raw=statement(entry(), entry("fixture:U2")))
+    assert rejected.value.status == 409
+    assert NativeStatementImport.objects.count() == NativePaymentReceipt.objects.count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_camt_binding_migration_preserves_and_checks_populated_history(configured, staff):
+    import hashlib
+
+    from django.db import connection
+    from django.db.migrations.executor import MigrationExecutor
+
+    from apps.billing import statement_retention
+
+    old_target = ("billing", "0034_recovery_hold")
+    new_target = ("billing", "0036_receipt_source_history")
+    executor = MigrationExecutor(connection)
+    raw = statement(entry())
+    digest = hashlib.sha256(raw).hexdigest()
+
+    try:
+        executor.migrate([old_target])
+        old_apps = executor.loader.project_state([old_target]).apps
+        old_import = old_apps.get_model("billing", "NativeStatementImport").objects.create(
+            operation_id="legacy-camt-test",
+            original_digest=digest,
+            source=SOURCE,
+            receipts_created=1,
+        )
+        old_receipt = old_apps.get_model("billing", "NativePaymentReceipt").objects.create(
+            source=SOURCE, reference="fixture:U1", amount="20.00", value_date=date(2026, 5, 8)
+        )
+        old_original = old_apps.get_model("billing", "NativeStatementOriginal").objects.create(
+            statement=old_import,
+            ciphertext=statement_retention._cipher().encrypt(raw),
+            expires_at=statement_retention.expiry(old_import.created_at),
+        )
+    finally:
+        MigrationExecutor(connection).migrate([new_target])
+
+    from apps.billing.models import NativeReceiptSource
+
+    assert NativeReceiptSource.objects.filter(source=SOURCE).exists()
+    earlier = NativeStatementImport.objects.get(pk=old_import.pk)
+    assert earlier.camt_account_binding == ""
+    assert earlier.original_digest == digest
+    assert statement_retention.decrypt(NativeStatementOriginal.objects.get(pk=old_original.pk)) == raw
+    overlap = statement(entry(), entry("fixture:U2"))
+    planned = importer.preview_statement(actor=staff, source=SOURCE, raw=overlap)
+    assert [row.action for row in planned.receipts] == ["existing", "create"]
+    result = importer.confirm_statement(
+        actor=staff, token=planned.token, data=overlap, reviewed=True
+    )
+    earlier.refresh_from_db()
+    assert earlier.camt_account_binding == ""
+    assert NativePaymentReceipt.objects.get(reference="fixture:U1").pk == old_receipt.pk
+    assert NativeStatementImport.objects.get(pk=result.import_pk).camt_account_binding
+
+    # Resolving uncertainty at first confirmation keeps later imports
+    # independent of the old original's normal retention expiry.
+    NativeStatementOriginal.objects.filter(pk=old_original.pk).delete()
+    replay = importer.preview_statement(actor=staff, source=SOURCE, raw=overlap)
+    assert {row.action for row in replay.receipts} == {"existing"}

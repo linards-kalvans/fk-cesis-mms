@@ -40,7 +40,7 @@ def test_exact_reference_uses_current_balance_and_both_excess_thresholds(monkeyp
         lambda *_: True,
     )
     monkeypatch.setattr(
-        intelligence.native_corrections, "outstanding", lambda _: Decimal("100")
+        intelligence.native_corrections, "presented_balance", lambda _: (Decimal("100"), Decimal("0"))
     )
     from apps.billing import payer_memory
 

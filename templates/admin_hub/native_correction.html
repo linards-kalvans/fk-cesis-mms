@@ -38,6 +38,7 @@
             <td>
               {% if balance.verified %}
                 {{ balance.outstanding_text }} ({{ balance.outstanding_display }})
+                {% if balance.reserved_text %}<br><small>Rezervēti līdz valutēšanas datumam · {{ balance.reserved_text }} {{ currency }}</small>{% endif %}
               {% else %}
                 {{ balance.display }}
               {% endif %}

@@ -407,3 +407,56 @@ def test_register_period_picker(live_server, context, settings):
             assert "2024-02-01-2024-02-29" in download.value.suggested_filename
             assert b"closing_balance" in download.value.path().read_bytes()
             session.close()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("width", "height"), ((1440, 900), (390, 844)))
+def test_browser_allocation_respects_legacy_reservation(
+    live_server, configured, scenario, width, height,
+):
+    from datetime import timedelta
+    from decimal import Decimal
+
+    from apps.billing.models import NativePaymentAllocation
+    from apps.billing.native_balances import riga_today
+
+    _, (document, _other), actor = scenario
+    today = riga_today()
+    pending = native_reconciliation.record_receipt(
+        actor=actor, source=SOURCE, reference="fixture:legacy-reservation", amount="60",
+        currency="EUR", value_date=(today + timedelta(days=1)).isoformat(),
+    )
+    NativePaymentAllocation.objects.create(
+        receipt=pending, document=document, amount=Decimal("60.00"),
+    )
+    receipt = native_reconciliation.record_receipt(
+        actor=actor, source=SOURCE, reference="fixture:available-reservation", amount="50",
+        currency="EUR", value_date=today.isoformat(),
+    )
+    client = Client()
+    client.force_login(actor)
+    detail = live_server.url + reverse("admin_hub:native-reconciliation")
+    with chromium_session() as browser:
+        context = browser.new_context(viewport={"width": width, "height": height})
+        context.add_cookies([{
+            "name": "sessionid", "value": client.cookies["sessionid"].value, "url": live_server.url,
+        }])
+        page = context.new_page()
+        page.goto(f"{detail}?receipt={pending.pk}")
+        assert "valutēšanas datumu" in page.locator("main").inner_text()
+        assert page.locator("form[data-d5-form=allocate]").count() == 0
+        page.goto(f"{detail}?receipt={receipt.pk}")
+        row = page.locator(f'[data-d5-invoice="{document.pk}"]')
+        assert "Rezervēti" in row.inner_text()
+        amount = row.locator("[name=amount]")
+        amount.fill("40.01")
+        assert "pārsniedz rēķina atlikumu" in amount.evaluate("input => input.validationMessage")
+        amount.fill("40.00")
+        assert amount.evaluate("input => input.checkValidity()")
+        page.locator("form[data-d5-form=allocate] button[type=submit]").click()
+        assert "10.00" in page.locator("[data-d5-remainder]").inner_text()
+        page.reload()
+        assert "10.00" in page.locator("[data-d5-remainder]").inner_text()
+        assert "Rezervēti" in row.inner_text()
+        context.close()
+    assert receipt.allocations.get().amount == Decimal("40.00")
