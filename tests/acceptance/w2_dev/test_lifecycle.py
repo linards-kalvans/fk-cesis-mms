@@ -76,6 +76,8 @@ def sink(settings, tmp_path, monkeypatch, request):
         "django.core.mail.backends.smtp.EmailBackend.send_messages",
         capture if smtp else forbidden,
     )
+    settings.DEFAULT_FROM_EMAIL = "login@example.invalid"
+    settings.INVOICE_FROM_EMAIL = "billing@example.invalid" if smtp else ""
     settings.EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
     settings.EMAIL_USE_TLS = True
     settings.EMAIL_USE_SSL = False
@@ -232,6 +234,7 @@ def test_persistent_synthetic_lifecycle(sink, caplog):
             mime_bytes = mime_path.read_bytes()
         message = BytesParser(policy=policy.default).parsebytes(mime_bytes)
         assert message["To"] == owner_account.email
+        assert message["From"] == ("billing@example.invalid" if smtp else "login@example.invalid")
         (attachment,) = message.iter_attachments()
         assert attachment.get_payload(decode=True) == pdf
         parent_download = reverse("billing:native-parent-download", args=[doc.pk])

@@ -1107,6 +1107,23 @@ def test_recovery_only_hub_discovery_is_narrow_and_gated(
         attempt_status=NativeInvoiceDeliveryAttempt.Status.REJECTED,
     )
     without_attempt, _ = _issue_document(scenario, month="2026-06", number=2)
+    hub_billing = reverse("admin_hub:billing", args=[application.pk])
+
+    def hub_url(name, document):
+        return reverse("admin_hub:native-" + name, args=[application.pk, document.pk])
+
+    # Issuers can preview pending months on a TEST-only record.
+    _issue_user, issuer_client = _permission_user(
+        "hub-issuer",
+        "issue_native_invoice",
+        "recover_native_invoice_delivery",
+    )
+    issuer_content = issuer_client.get(hub_billing).content.decode()
+    assert hub_url("preview", scenario) in issuer_content
+    assert hub_url("delivery", with_attempt) in issuer_content
+    assert hub_url("delivery", without_attempt) in issuer_content
+    assert hub_url("download", with_attempt) in issuer_content
+
     live_with_attempt, _ = _issue_document(
         scenario,
         month="2026-08",
@@ -1114,11 +1131,6 @@ def test_recovery_only_hub_discovery_is_narrow_and_gated(
         series="LIVE",
         attempt_status=NativeInvoiceDeliveryAttempt.Status.REJECTED,
     )
-    hub_billing = reverse("admin_hub:billing", args=[application.pk])
-
-    def hub_url(name, document):
-        return reverse("admin_hub:native-" + name, args=[application.pk, document.pk])
-
     _user, client = _permission_user(
         "hub-recovery-only", "recover_native_invoice_delivery"
     )
@@ -1150,18 +1162,13 @@ def test_recovery_only_hub_discovery_is_narrow_and_gated(
     assert hub_url("delivery", with_attempt) not in gated
     assert "Piegādes vēsture" not in gated
 
-    # The issuance-capable surface is unchanged: it still sees the full panel.
+    # Mixed history blocks new issuance but preserves scoped recovery access.
     settings.NATIVE_INVOICE_TEST_DELIVERY_ENABLED = True
-    _issue_user, issuer_client = _permission_user(
-        "hub-issuer",
-        "issue_native_invoice",
-        "recover_native_invoice_delivery",
-    )
-    issuer_content = issuer_client.get(hub_billing).content.decode()
-    assert hub_url("preview", scenario) in issuer_content
-    assert hub_url("delivery", with_attempt) in issuer_content
-    assert hub_url("delivery", without_attempt) in issuer_content
-    assert hub_url("download", with_attempt) in issuer_content
+    mixed = issuer_client.get(hub_billing).content.decode()
+    assert hub_url("preview", scenario) not in mixed
+    assert "citas sērijas rēķins" in mixed
+    assert hub_url("delivery", with_attempt) in mixed
+    assert hub_url("download", live_with_attempt) not in mixed
 
 
 def test_recovery_only_django_admin_billing_record_discovery(

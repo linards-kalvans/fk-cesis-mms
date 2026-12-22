@@ -399,7 +399,7 @@ def build_message(document, *, recipient=None, link=None, pdf=None) -> EmailMess
             covered_month=document.covered_month,
             link=link,
         ),
-        from_email=settings.DEFAULT_FROM_EMAIL,
+        from_email=settings.INVOICE_FROM_EMAIL or settings.DEFAULT_FROM_EMAIL,
         to=[recipient],
     )
     message.attach(f"{document.number_display}.pdf", pdf, "application/pdf")
