@@ -8,20 +8,20 @@
   <div class="crumbs">
     <a href="{% url 'admin_hub:queue' %}">← Pieteikumu rinda</a><span>/</span>
     <a href="{{ billing_url }}">{{ member.full_name }}</a><span>/</span>
-    <span>Testa rēķina piegāde</span>
+    <span>{% if local_billing_enabled %}Rēķina piegāde{% else %}Testa rēķina piegāde{% endif %}</span>
   </div>
 
   <div class="page-head" style="margin-bottom:16px">
     <div>
-      <h1 class="page-title">{{ member.full_name }} · Testa rēķina piegāde</h1>
+      <h1 class="page-title">{{ member.full_name }} · {% if local_billing_enabled %}Rēķina piegāde{% else %}Testa rēķina piegāde{% endif %}</h1>
       <p class="page-sub">
         {{ document.series }} · <strong>{{ document.number_display }}</strong>
         · pārklātais mēnesis <strong>{{ document.covered_month }}</strong>
       </p>
     </div>
-    <div class="row">
+    {% if not local_billing_enabled %}<div class="row">
       <span class="badge badge--neutral">Testa rēķins</span>
-    </div>
+    </div>{% endif %}
   </div>
 
   <div class="split-side">
@@ -37,6 +37,7 @@
             <span>
               {% if smtp_preview %}Uz norādīto adresi tiks nosūtīts īsts e-pasts ar rēķina PDF (SMTP).
               {% elif smtp_attempt %}Šis ir īsta e-pasta piegādes mēģinājums (SMTP).
+              {% elif local_billing_enabled %}Rēķinu var nosūtīt uz verificētu vecāka e-pasta adresi.
               {% else %}Vietējā testa piegāde. Vēstule paliek MMS testa vidē.
               {% endif %}
             </span>
@@ -128,7 +129,7 @@
                page itself never depends on which action is currently allowed. {% endcomment %}
             <form method="post">
               {% csrf_token %}
-              <button type="button" class="btn btn-secondary" disabled>Piegādāt testa rēķinu</button>
+              <button type="button" class="btn btn-secondary" disabled>{% if local_billing_enabled %}Nosūtīt rēķinu{% else %}Piegādāt testa rēķinu{% endif %}</button>
             </form>
           {% else %}
             <span class="hint">Solis 6 no 7 · viena piegāde</span>
@@ -138,7 +139,7 @@
               {% if smtp_preview %}
               <input type="hidden" name="smtp_preview" value="{{ smtp_preview }}">
               <button type="submit" class="btn btn-red">Nosūtīt īstu e-pastu (SMTP)</button>
-              {% else %}<button type="submit" class="btn btn-red">Piegādāt testa rēķinu</button>{% endif %}
+              {% elif not local_billing_enabled %}<button type="submit" class="btn btn-red">Piegādāt testa rēķinu</button>{% endif %}
             </form>
           {% endif %}
         </div>

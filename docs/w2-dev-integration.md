@@ -108,9 +108,9 @@ Set `INVOICE_FROM_EMAIL` to an address authorized by the SMTP relay for native
 invoice messages, including batch sends. A blank or missing value uses
 `DEFAULT_FROM_EMAIL`. Restart the app after changes. Login and registration
 messages keep their usual sender. This setting does not enable delivery or
-change SMTP credentials. Local billing mode still disables invoice email.
+change SMTP credentials. Local billing has [separate delivery settings](local-billing.md#invoice-email).
 
-Leave `W2_DEV_SMTP_VERIFIED_FROM` empty to keep all invoices local. With a
+Leave `W2_DEV_SMTP_VERIFIED_FROM` empty to keep TEST-DEV invoices local. With a
 timestamp set, **any verified owner** on the isolated TEST-DEV instance can
 receive the original PDF by real email. There is no mailbox allowlist or
 forwarding. Each invoice goes to one current guardian. Use synthetic families

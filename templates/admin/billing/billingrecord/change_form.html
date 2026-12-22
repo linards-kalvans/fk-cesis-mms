@@ -10,23 +10,25 @@
             formmethod="post">Apstiprināt ierakstu</button>
   </div>
   {% endif %}
-  {% if native_delivery_allowed and original and not local_billing_enabled %}
+  {% if native_delivery_allowed and original %}
   <div class="module" style="margin-bottom:1rem">
-    <h2>Testa rēķina piegāde</h2>
+    <h2>{% if local_billing_enabled %}Rēķina piegāde{% else %}Testa rēķina piegāde{% endif %}</h2>
     <p class="help">
       Pirms apstiprināšanas pārbaudiet adresātu. SMTP režīmā rēķinu nosūta pa e-pastu.
     </p>
     {% for document in original.native_invoices.all %}
+      {% if not local_billing_enabled or document.series == native_delivery_series %}
       <p><a href="{% url 'billing:native-delivery' document.pk %}">{{ document.number_display }} — {{ document.covered_month }}</a></p>
+      {% endif %}
     {% empty %}
       <p>Nav izrakstītu native rēķinu.</p>
     {% endfor %}
   </div>
-  {% elif native_recovery_documents and not local_billing_enabled %}
+  {% elif native_recovery_documents %}
   <div class="module" style="margin-bottom:1rem">
     <h2>Piegādes vēsture</h2>
     <p class="help">
-      Šeit ir tikai izrakstīto TEST rēķinu piegādes vēsture.
+      Šeit ir tikai izrakstīto {% if not local_billing_enabled %}TEST {% endif %}rēķinu piegādes vēsture.
     </p>
     {% for document in native_recovery_documents %}
       <p><a href="{% url 'billing:native-delivery' document.pk %}">{{ document.number_display }} — {{ document.covered_month }} ({{ document.delivery_attempt.status }})</a></p>

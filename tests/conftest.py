@@ -16,6 +16,7 @@ os.environ.setdefault("Q_CLUSTER_SYNC", "1")
 # real-provider code path opt in explicitly via @override_settings(...).
 os.environ.setdefault("INVOICE_PROVIDER_MODE", "stub")
 os.environ.setdefault("LOCAL_BILLING_ENABLED", "false")
+os.environ.setdefault("LOCAL_INVOICE_AUTO_ENABLED", "false")
 os.environ.setdefault("AGREEMENT_PROVIDER_MODE", "stub")
 os.environ.setdefault("OCR_PROVIDER_MODE", "stub")
 # Analytics is opt-in and disabled by default; a developer's .env must not

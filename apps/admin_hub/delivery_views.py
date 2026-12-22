@@ -1,4 +1,4 @@
-"""Admin Hub selection, preview and explicit synthetic invoice delivery."""
+"""Admin Hub selection, preview and staff-confirmed invoice delivery."""
 
 from django.contrib.admin.views.decorators import staff_member_required
 from django.core.paginator import Paginator
@@ -40,7 +40,7 @@ def delivery_batch(request):
                 request.POST.getlist("documents"), request.user
             )
         except batch.InvalidSelection:
-            error = "Izvēlieties vismaz vienu testa rēķinu no saraksta (līdz 50)."
+            error = "Izvēlieties vismaz vienu rēķinu no saraksta (līdz 50)."
         else:
             return _page(request, "preview", rows, preview_token=token)
 

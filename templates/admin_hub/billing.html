@@ -191,7 +191,7 @@
                   <thead>
                     <tr>
                       <th>Numurs</th><th>Mēnesis</th><th class="num">Summa</th>
-                      <th>PDF</th>{% if not local_billing_enabled %}<th>Piegāde</th>{% endif %}
+                      <th>PDF</th>{% if not local_billing_enabled or native_delivery_enabled %}<th>Piegāde</th>{% endif %}
                     </tr>
                   </thead>
                   <tbody>
@@ -201,15 +201,15 @@
                         <td>{{ row.document.covered_month }}</td>
                         <td class="num">{{ row.document.amount }} €</td>
                         <td>{% include "admin_hub/_invoice_pdf.html" with href=row.download_url number=row.document.number_display label="Lejupielādēt PDF" only %}</td>
-                        {% if not local_billing_enabled %}
+                        {% if not local_billing_enabled or native_delivery_enabled %}
                         <td>
                           {% if row.attempt %}
                             <span class="badge badge--sm badge--neutral" data-delivery-status="{{ row.attempt.status }}">
                               {{ row.attempt.delivery_label }} ({{ row.attempt.status }})
                             </span>
                           {% endif %}
-                          {% if native_can_deliver or native_can_recover %}
-                            <a class="btn btn-secondary btn-sm" href="{{ row.delivery_url }}">Piegādes vēsture</a>
+                          {% if row.delivery_url %}
+                            <a class="btn btn-secondary btn-sm" href="{{ row.delivery_url }}">{% if local_billing_enabled and not row.attempt %}Nosūtīt rēķinu{% else %}Piegādes vēsture{% endif %}</a>
                           {% else %}
                             <span class="hint">Nav piegādes tiesību</span>
                           {% endif %}
@@ -279,11 +279,10 @@
         </section>
       {% endif %}
 
-      {% if native_recovery_panel and not native_panel and not local_billing_enabled %}
+      {% if native_recovery_panel and not native_panel %}
         {% comment %}
         Narrow discovery for recovery-only staff: delivery history of issued
-        TEST documents that already have an attempt, while the test-delivery
-        gate is on. No issuance preview, no initial send and no PDF link.
+        invoices with an existing attempt, while delivery is enabled. No issuance preview, no initial send and no PDF link.
         {% endcomment %}
         <section class="card">
           <div class="card__head">
@@ -294,8 +293,7 @@
             <div class="callout" style="margin-bottom:14px">
               <span class="callout__icon">i</span>
               <span>
-                Vietējie, sintētiskie testa rēķini ar jau noturīgu piegādes
-                mēģinājumu. Piegādes vēsture un iznākuma atzīmes ir redzamas bez
+                Tikai rēķini, kuriem jau reģistrēts piegādes mēģinājums. Piegādes vēsture un iznākuma atzīmes ir redzamas bez
                 izrakstīšanas un sūtīšanas tiesībām.
               </span>
             </div>

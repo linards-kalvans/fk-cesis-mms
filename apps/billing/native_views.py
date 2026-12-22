@@ -20,6 +20,7 @@ from collections.abc import Callable
 from datetime import date
 from decimal import Decimal
 
+from django.conf import settings
 from django.contrib.auth.views import redirect_to_login
 from django.core import signing
 from django.http import Http404, HttpResponse, HttpResponseNotFound
@@ -349,12 +350,14 @@ def delivery_response(
     # attempt: the identical fixed plain 404 applies uniformly before GET and
     # POST dispatch (never a raised technical 404 body) — the service guards
     # still run after it.
+    if settings.LOCAL_BILLING_ENABLED and not native_delivery.delivery_allowed_for(document):
+        return recovery_scope_not_found()
     can_deliver = native_delivery.user_can_deliver(request.user)
     if not can_deliver:
         has_attempt = NativeInvoiceDeliveryAttempt.objects.filter(
             document=document
         ).exists()
-        if not has_attempt or not native_delivery.is_test_document(document):
+        if not has_attempt or not native_delivery.delivery_allowed_for(document):
             return recovery_scope_not_found()
 
     if request.method == "POST":
@@ -411,7 +414,7 @@ def delivery_response(
     smtp_preview = ""
     if can_deliver:
         try:
-            if not attempt and native_delivery.is_test_document(document):
+            if not attempt and native_delivery.delivery_allowed_for(document):
                 prepared = native_delivery.prepare(document, allow_smtp=True)
                 recipient = prepared.recipient
                 if prepared.smtp:
@@ -452,13 +455,13 @@ def delivery_response(
 
 @require_http_methods(["GET", "POST"])
 def native_invoice_delivery(request, document_id: int) -> HttpResponse:
-    """Staff-confirmed synthetic delivery of one issued document."""
+    """Staff-confirmed delivery of one issued document."""
     if not native_delivery.delivery_enabled():
-        raise Http404("native invoice test delivery is disabled")
+        raise Http404("native invoice delivery is disabled")
     if not request.user.is_authenticated:
         return redirect_to_login(request.get_full_path(), reverse("admin:login"))
     if not native_delivery.user_can_use_delivery_surface(request.user):
-        raise Http404("native invoice test delivery")
+        raise Http404("native invoice delivery")
 
     documents = NativeInvoiceDocument.objects.select_related(
         "billing_record__member__guardian__parent_account",

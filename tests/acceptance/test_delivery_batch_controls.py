@@ -5,8 +5,8 @@ from email import policy
 from email.parser import BytesParser
 
 import pytest
-from playwright.sync_api import sync_playwright
 from django.urls import reverse
+from playwright.sync_api import sync_playwright
 
 from tests.acceptance.w2_native.test_native_issuance import browser_path
 from tests.billing.test_native_delivery import (
@@ -21,23 +21,27 @@ from tests.billing.test_native_delivery import (
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("width", (390, 1440))
-@pytest.mark.parametrize("smtp", (False, True))
+@pytest.mark.parametrize("profile", ("synthetic", "dev-smtp", "local-smtp"))
 def test_delivery_batch_browser(
-    live_server, scenario, staff_client, settings, tmp_path, width, smtp, monkeypatch
+    live_server, scenario, staff_client, settings, tmp_path, width, profile, monkeypatch
 ):
     from apps.billing.models import NativeInvoiceDeliveryAttempt
 
+    local = profile == "local-smtp"
+    smtp = profile != "synthetic"
     mail_dir = tmp_path / "mail"
     mail_dir.mkdir(mode=0o700)
-    settings.W2_TEST_MAIL_DIRECTORY = str(mail_dir)
+    settings.W2_TEST_MAIL_DIRECTORY = "" if local else str(mail_dir)
     settings.W2_NATIVE_ONLY = width == 390
     settings.W2_OPERATIONS_READY = True
     settings.W2_DELIVERY_ENABLED = True
     outgoing = []
     if smtp:
         settings.W2_NATIVE_ONLY = True
-        settings.NATIVE_INVOICE_SERIES = "TEST-DEV"
-        settings.W2_DEV_SMTP_VERIFIED_FROM = datetime(2026, 1, 1, tzinfo=UTC)
+        settings.LOCAL_BILLING_ENABLED = local
+        settings.NATIVE_INVOICE_TEST_DELIVERY_ENABLED = not local
+        settings.NATIVE_INVOICE_SERIES = "FKC" if local else "TEST-DEV"
+        settings.W2_DEV_SMTP_VERIFIED_FROM = None if local else datetime(2026, 1, 1, tzinfo=UTC)
         settings.EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
         settings.EMAIL_USE_TLS = True
         settings.EMAIL_USE_SSL = False
@@ -68,8 +72,11 @@ def test_delivery_batch_browser(
         )
         page = context.new_page()
         if smtp:
-            page.goto(live_server.url + reverse("billing:native-delivery", args=[single.pk]))
-            assert page.locator("input[name=smtp_preview]").input_value()
+            response = page.goto(
+                live_server.url + reverse("billing:native-delivery", args=[single.pk])
+            )
+            assert response is not None and response.ok
+            assert page.locator("input[name=smtp_preview]").input_value(timeout=5000)
             assert not outgoing
             page.get_by_role("button", name="Nosūtīt īstu e-pastu").click()
             page.locator('[data-delivery-status="accepted"]').wait_for(timeout=5000)
@@ -77,7 +84,9 @@ def test_delivery_batch_browser(
             assert "SMTP serveris pieņēma" in page.content()
             assert len(outgoing) == 1
         page.goto(live_server.url + reverse("admin_hub:invoices"))
-        page.get_by_role("link", name="Testa rēķinu piegāde").click()
+        page.get_by_role(
+            "link", name="Rēķinu piegāde" if local else "Testa rēķinu piegāde", exact=True
+        ).click()
         assert page.url.endswith(reverse("admin_hub:native-delivery-batch"))
         page.add_style_tag(path="static/admin_hub/hub.css")
         assert page.evaluate("document.documentElement.scrollWidth") <= width

@@ -509,11 +509,9 @@ def test_delivery_only_history_returns_to_overview(scenario, staff_client, setti
 
 
 @pytest.fixture
-def dev_invoice(scenario, settings):
+def verified_smtp_record(scenario, settings):
     settings.W2_NATIVE_ONLY = True
     settings.W2_OPERATIONS_READY = settings.W2_DELIVERY_ENABLED = True
-    settings.NATIVE_INVOICE_SERIES = "TEST-DEV"
-    settings.W2_DEV_SMTP_VERIFIED_FROM = datetime(2026, 1, 1, tzinfo=UTC)
     settings.EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
     settings.EMAIL_USE_TLS = True
     settings.EMAIL_USE_SSL = False
@@ -521,7 +519,86 @@ def dev_invoice(scenario, settings):
     account.email = "owner+dev@example.org"
     account.save(update_fields=["email"])
     consume_verification_code(account.email)
-    return make_document(scenario, series="TEST-DEV")
+    return scenario
+
+
+@pytest.fixture
+def dev_invoice(verified_smtp_record, settings):
+    settings.NATIVE_INVOICE_SERIES = "TEST-DEV"
+    settings.W2_DEV_SMTP_VERIFIED_FROM = datetime(2026, 1, 1, tzinfo=UTC)
+    return make_document(verified_smtp_record, series="TEST-DEV")
+
+
+@pytest.fixture
+def local_invoice(verified_smtp_record, settings, sender):
+    sender.user_permissions.add(Permission.objects.get(codename="email_local_invoice"))
+    settings.LOCAL_BILLING_ENABLED = True
+    settings.NATIVE_INVOICE_SERIES = "FKC"
+    settings.NATIVE_INVOICE_TEST_DELIVERY_ENABLED = False
+    settings.W2_DEV_SMTP_VERIFIED_FROM = None
+    return make_document(verified_smtp_record, series="FKC")
+
+
+@pytest.mark.parametrize("route", ["individual", "batch"])
+def test_local_smtp_requires_confirmation_and_replays(
+    local_invoice, staff_client, sender, monkeypatch, route
+):
+    sent = []
+    monkeypatch.setattr(mail.EmailMessage, "send", lambda self: sent.append(self) or 1)
+    with pytest.raises(native_delivery.DeliveryRejected):
+        native_delivery.deliver(local_invoice, actor=sender)
+    assert not NativeInvoiceDeliveryAttempt.objects.exists()
+    before = snapshot(local_invoice.billing_record)
+
+    if route == "individual":
+        url = reverse("billing:native-delivery", args=[local_invoice.pk])
+        response = staff_client.get(url)
+        assert response.status_code == 200
+        data = page(response).inputs
+        assert data["smtp_preview"]
+    else:
+        response, data = confirmation(staff_client, local_invoice)
+        assert statuses(response) == {local_invoice.pk: "ready"}
+        url = confirm_url()
+
+    assert not sent
+    assert not NativeInvoiceDeliveryAttempt.objects.exists()
+    for _ in range(2):
+        result = staff_client.post(url, {**data, "recipient": "outside@example.net"})
+        assert result.status_code == (302 if route == "individual" else 200)
+        if route == "batch":
+            assert statuses(result) == {local_invoice.pk: "accepted"}
+
+    message, = sent
+    assert message.recipients() == ["owner+dev@example.org"]
+    assert message.attachments[0].content == PDF
+    assert native_delivery.portal_link(local_invoice) in message.body
+    attempt = NativeInvoiceDeliveryAttempt.objects.get(document=local_invoice)
+    assert attempt.outcome_code == "smtp_accepted"
+    assert not native_delivery.retry_allowed(attempt)
+    assert snapshot(local_invoice.billing_record) == before
+
+
+@pytest.mark.parametrize(
+    "change", ["disable_delivery", "revoke_verification", "change_series", "revoke_permission"]
+)
+def test_local_smtp_refuses_stale_confirmation(
+    local_invoice, staff_client, sender, settings, monkeypatch, change
+):
+    from apps.accounts.models import EmailVerificationCode
+
+    monkeypatch.setattr(mail.EmailMessage, "send", lambda self: pytest.fail("unexpected SMTP"))
+    _, data = confirmation(staff_client, local_invoice)
+    if change == "disable_delivery":
+        settings.W2_DELIVERY_ENABLED = False
+    elif change == "revoke_verification":
+        EmailVerificationCode.objects.all().delete()
+    elif change == "change_series":
+        settings.NATIVE_INVOICE_SERIES = "OTHER"
+    else:
+        sender.user_permissions.clear()
+    staff_client.post(confirm_url(), data)
+    assert not NativeInvoiceDeliveryAttempt.objects.exists()
 
 
 def test_dev_smtp_requires_preview(dev_invoice, staff_client, sender, monkeypatch):

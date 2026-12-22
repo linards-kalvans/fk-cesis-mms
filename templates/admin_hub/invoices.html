@@ -13,8 +13,8 @@
       {% if native_batch_url %}
         <a class="btn btn-secondary" href="{{ native_batch_url }}">{% if local_billing_enabled %}Rēķinu partija{% else %}Testa rēķinu partija{% endif %}</a>
       {% endif %}
-      {% if can_batch_deliver and not local_billing_enabled %}
-        <a class="btn btn-secondary" href="{% url 'admin_hub:native-delivery-batch' %}">Testa rēķinu piegāde</a>
+      {% if can_batch_deliver %}
+        <a class="btn btn-secondary" href="{% url 'admin_hub:native-delivery-batch' %}">{% if local_billing_enabled %}Rēķinu piegāde{% else %}Testa rēķinu piegāde{% endif %}</a>
       {% endif %}
     </div>
   </div>

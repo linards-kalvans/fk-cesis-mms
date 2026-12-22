@@ -6,7 +6,7 @@ On an existing configured MMS installation set one environment variable and rest
 LOCAL_BILLING_ENABLED=true
 ```
 
-The default is off. This setting selects native monthly invoices, the guardian portal, reconciliation, the register and private CSV export. Staff retain their existing permissions. It grants no permissions and sends no email. The switch does not issue invoices automatically. Legacy Invoice Ninja credentials, live provider mode, autosend, TEST configuration files, TEST mail directories and DEV SMTP opt-in conflict with local billing. Use a separate database for DEV. The older TEST profile remains available with local billing off.
+The default is off. This setting selects native monthly invoices, the guardian portal, reconciliation, the register and private CSV export. Staff retain their existing permissions. By itself it grants no permissions and sends no email. The switch does not issue invoices automatically. Legacy Invoice Ninja credentials, live provider mode, Invoice Ninja autosend, TEST configuration files, TEST mail directories and DEV SMTP opt-in conflict with local billing. Use a separate database for DEV. The older TEST profile remains available with local billing off.
 
 ## Before the first real invoice
 
@@ -22,6 +22,16 @@ Issue a confirmed monthly charge individually or in a batch. Verify the PDF and 
 Preview and confirm a Swedbank FiDAViSta file. Review any suspected duplicates before confirmation. Use short non-sensitive references for manual entries. A matching bank amount and date require staff to confirm that the manual payment is distinct. Suggestions never allocate money on their own. Verify the receipt, allocation and remaining balance in the register and portal. A link between local and foreign evidence holds operations and balance reporting for investigation, including historical links with reversals.
 
 Explicit W2_OPERATIONS_READY=false or W2_ISSUANCE_ENABLED=false overrides the corresponding default. Remove obsolete false overrides from copied TEST settings when enabling. For an emergency stop use W2_FINANCIAL_PAUSED=true and restart all processes. Recovery holds still apply. Switching profiles is not a rollback and does not undo issued invoices, receipts or allocations.
+
+## Invoice email
+
+Local invoice email is off by default. Activation requires separate approval. Apply billing migration 0037 and review staff access first. The TEST sender and recovery permissions do not authorize local email or recovery. No grants are assigned by the migration.
+
+1. For manual delivery, set `W2_DELIVERY_ENABLED=true` with local billing on. Use `DJANGO_DEBUG=false`, an HTTPS `SITE_URL` origin, `EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend`, the authorized SMTP relay and exactly one of TLS or SSL. Set `INVOICE_FROM_EMAIL` or verify the fallback `DEFAULT_FROM_EMAIL`. Leave TEST configuration, mail directory and `W2_DEV_SMTP_VERIFIED_FROM` unset. Restart web and worker processes with matching settings.
+2. Authorized active staff with `billing.email_local_invoice` can preview and confirm a single invoice or a batch in **Rēķinu piegāde**. The original PDF and authenticated portal link go to the active guardian's verified current address. Verification has no DEV date cutoff. Check recipient, series, PDF and any previous delivery outside MMS before enabling the schedule.
+3. For automatic delivery, set `LOCAL_INVOICE_AUTO_ENABLED=true` and `LOCAL_INVOICE_AUTO_USER_ID` to the numeric ID of an authorized staff account with that local email grant. Keep production workers asynchronous. With `TIME_ZONE=Europe/Riga`, run `uv run python manage.py schedule_local_invoice_delivery` once and keep `qcluster` running. The command schedules the next 09:00 Riga run without sending. The scheduler may catch up after downtime.
+4. **The first run includes the entire unsent backlog** in the configured local series, including zero-value and paid invoices. There is no issue-date cutoff. No invoices are issued by this job. Voided invoices and all prior attempts are excluded. Rows without verified recipients or intact PDFs stay unsent and are checked again on later runs. Review them in **Bez piegādes mēģinājuma**. SMTP acceptance does not prove inbox arrival.
+5. Check **Jāpārbauda** for ambiguous or failed attempts. Staff with `billing.recover_local_invoice_delivery` can review and close eligible attempts without resending. No automatic retry follows an existing reservation. To pause automation, disable `LOCAL_INVOICE_AUTO_ENABLED` and restart workers. To stop manual delivery too, disable `W2_DELIVERY_ENABLED` and restart all processes. A registered schedule remains in the database. Review queued work before re-enabling or restoring a backup.
 
 ## Browser acceptance
 

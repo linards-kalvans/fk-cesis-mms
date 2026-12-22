@@ -412,6 +412,8 @@ class NativeInvoiceDocument(TimeStampedModel):
         permissions = [
             ("issue_native_invoice", "Can issue native invoices"),
             ("deliver_native_invoice", "Can deliver native invoices (test sink)"),
+            ("email_local_invoice", "Can email local invoices to verified guardians"),
+            ("recover_local_invoice_delivery", "Can review and close local invoice delivery attempts"),
             (
                 "recover_native_invoice_delivery",
                 "Can recover native invoice test delivery (test sink)",

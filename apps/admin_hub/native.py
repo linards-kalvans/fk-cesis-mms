@@ -1,15 +1,8 @@
-"""Derived presentation for the Hub's local TEST-only native invoicing block.
-
-The block shows eligible months from the shared issuance decision, issued
-documents from the evidence table, and delivery status from the attempt row.
-
-
-Visibility is capability-gated: without the issuance capability, or without an
-explicit TEST series, the block does not render at all, mirroring the direct
-staff endpoints which 404 in the same situations.
-"""
+"""Derived presentation for Hub invoice issuance, documents and delivery."""
 
 from __future__ import annotations
+
+from django.conf import settings
 
 from apps.billing import native_batch, native_corrections, native_delivery, native_issuance
 from apps.billing.models import BillingRecord
@@ -29,11 +22,7 @@ def _pending_month_details(
 def _recovery_history(request, application, record: BillingRecord | None) -> dict:
     """Narrow delivery-history discovery for recovery-only staff.
 
-    A recovery-only viewer cannot issue, send or download anything; they may
-    only reach the durable delivery history of an issued **TEST** document that
-    already has a delivery attempt, and only while the local test-delivery gate
-    is enabled. Non-TEST documents and documents without an attempt are never
-    listed here, and no issuance/preview/PDF link is produced.
+    Show only in-scope invoices with an existing delivery attempt.
     """
     from django.urls import reverse
 
@@ -61,7 +50,7 @@ def _recovery_history(request, application, record: BillingRecord | None) -> dic
             "attempt": getattr(document, "delivery_attempt", None),
         }
         for document in documents
-        if native_delivery.is_test_document(document)
+        if native_delivery.delivery_allowed_for(document)
     ]
     return {"native_recovery_panel": bool(rows), "native_recovery_documents": rows}
 
@@ -147,16 +136,23 @@ def native_panel(request, application, record: BillingRecord | None) -> dict:
     for document in documents:
         if not native_issuance.series_allowed(document.series):
             continue
+        attempt = getattr(document, "delivery_attempt", None)
         rows.append(
             {
                 "document": document,
                 "download_url": reverse(
                     "admin_hub:native-download", args=[application.pk, document.pk]
                 ),
-                "delivery_url": reverse(
-                    "admin_hub:native-delivery", args=[application.pk, document.pk]
+                "delivery_url": (
+                    reverse("admin_hub:native-delivery", args=[application.pk, document.pk])
+                    if native_delivery.delivery_allowed_for(document)
+                    and (
+                        can_deliver
+                        or (can_recover and (attempt or not settings.LOCAL_BILLING_ENABLED))
+                    )
+                    else ""
                 ),
-                "attempt": getattr(document, "delivery_attempt", None),
+                "attempt": attempt,
                 "correction_url": (
                     reverse(
                         "admin_hub:native-correction",
@@ -173,8 +169,7 @@ def native_panel(request, application, record: BillingRecord | None) -> dict:
         "native_panel": True,
         "native_series_enabled": True,
         "native_series": series,
-        "native_can_deliver": can_deliver,
-        "native_can_recover": can_recover,
+        "native_delivery_enabled": native_delivery.delivery_enabled(),
         "native_preview_url": reverse(
             "admin_hub:native-preview", args=[application.pk, record.pk]
         ),

@@ -1,6 +1,6 @@
-"""Staff-confirmed TEST delivery. Manual retries stay synthetic.
+"""Native invoice delivery. Manual retries stay synthetic.
 
-Only signed previews can deliver TEST-DEV to verified owners via SMTP. Synthetic recipients always remain in the local sinks.
+Local and TEST-DEV profiles can deliver to verified owners via SMTP. Synthetic recipients always remain in the local sinks.
 
 Boundaries the acceptance contract depends on:
 
@@ -78,7 +78,7 @@ from apps.billing.models import (
     NativeInvoiceDocument,
 )
 from apps.billing import native_issuance
-from apps.billing.native_issuance import SERIES_PATTERN, configured_series
+from apps.billing.native_issuance import SERIES_PATTERN, configured_series, series_allowed
 from apps.core.audit import record_audit_event
 from apps.core.models import AuditEvent
 
@@ -167,11 +167,9 @@ class PreparedDelivery:
 
 
 def delivery_enabled() -> bool:
-    """True only when the local test-delivery gate is explicitly enabled."""
-    return bool(
-        not settings.LOCAL_BILLING_ENABLED
-        and getattr(settings, "NATIVE_INVOICE_TEST_DELIVERY_ENABLED", False)
-    )
+    if settings.LOCAL_BILLING_ENABLED:
+        return smtp_configured()
+    return bool(getattr(settings, "NATIVE_INVOICE_TEST_DELIVERY_ENABLED", False))
 
 
 def _require_delivery_operation(*, send: bool = True) -> None:
@@ -193,11 +191,15 @@ def _staff_capability(user, permission: str) -> bool:
 
 def user_can_deliver(user) -> bool:
     """True only for an authenticated, active staff user with the permission."""
+    if settings.LOCAL_BILLING_ENABLED:
+        return _staff_capability(user, "billing.email_local_invoice")
     return _staff_capability(user, DELIVERY_PERMISSION)
 
 
 def user_can_recover(user) -> bool:
     """True only for staff allowed to recover/close an ambiguous attempt."""
+    if settings.LOCAL_BILLING_ENABLED:
+        return _staff_capability(user, "billing.recover_local_invoice_delivery")
     return _staff_capability(user, RECOVERY_PERMISSION)
 
 
@@ -213,7 +215,8 @@ def is_test_document(document) -> bool:
 
 
 def delivery_allowed_for(document) -> bool:
-    """The gate and series boundary for synthetic delivery."""
+    if settings.LOCAL_BILLING_ENABLED:
+        return delivery_enabled() and series_allowed(document.series)
     return delivery_enabled() and is_test_document(document)
 
 
@@ -388,13 +391,21 @@ def canonical_pdf(document) -> bytes:
 
 
 def build_message(document, *, recipient=None, link=None, pdf=None) -> EmailMessage:
-    """Build the one synthetic message: canonical PDF plus the single link."""
+    """Build the invoice message: canonical PDF plus the single link."""
     recipient = recipient_for(document) if recipient is None else recipient
     link = portal_link(document) if link is None else link
     pdf = canonical_pdf(document) if pdf is None else pdf
+    subject = SUBJECT_PREFIX
+    body = MESSAGE_BODY
+    if settings.LOCAL_BILLING_ENABLED:
+        subject = "FK Cēsis — rēķins"
+        body = (
+            "Sveiki!\n\nPielikumā ir rēķins {number} par {covered_month}.\n"
+            "Rēķins vecāku portālā: {link}\n"
+        )
     message = EmailMessage(
-        subject=f"{SUBJECT_PREFIX} {document.number_display}",
-        body=MESSAGE_BODY.format(
+        subject=f"{subject} {document.number_display}",
+        body=body.format(
             number=document.number_display,
             covered_month=document.covered_month,
             link=link,
@@ -523,18 +534,24 @@ def _audit_delivery(document, actor, request, outcome: str) -> bool:
 
 
 def dev_smtp_configured() -> bool:
+    return not settings.LOCAL_BILLING_ENABLED and smtp_configured()
+
+
+def smtp_configured() -> bool:
+    if settings.LOCAL_BILLING_ENABLED:
+        enabled = settings.W2_DELIVERY_ENABLED and bool(configured_series())
+    else:
+        enabled = settings.W2_DEV_SMTP_VERIFIED_FROM is not None and configured_series() == "TEST-DEV"
     return bool(
-        not settings.LOCAL_BILLING_ENABLED
-        and settings.W2_DEV_SMTP_VERIFIED_FROM is not None
+        enabled
         and settings.W2_NATIVE_ONLY is True
         and settings.DEBUG is False
-        and configured_series() == "TEST-DEV"
         and settings.EMAIL_BACKEND == "django.core.mail.backends.smtp.EmailBackend"
         and settings.EMAIL_USE_TLS != settings.EMAIL_USE_SSL
     )
 
 
-def _dev_recipient(document) -> str:
+def _smtp_recipient(document) -> str:
     """One exact verified owner, no lists, display names or wildcard domains."""
     account = document.billing_record.member.guardian.parent_account
     email = str(account.email or "").strip().lower() if account else ""
@@ -543,15 +560,15 @@ def _dev_recipient(document) -> str:
     except ValidationError:
         raise DeliveryRejected("recipient_unavailable", 422) from None
     if not (
-        dev_smtp_configured()
-        and document.series == "TEST-DEV"
+        smtp_configured()
+        and document.series == configured_series()
         and account and account.is_active
         and document.guardian_name == document.billing_record.member.guardian.display_name
         and document.member_name == document.billing_record.member.full_name
         and not is_synthetic_recipient(email)
         and not any(c in email for c in ',;<>:"\\')
     ):
-        raise DeliveryRejected("recipient_not_synthetic", 422)
+        raise DeliveryRejected("recipient_unavailable" if settings.LOCAL_BILLING_ENABLED else "recipient_not_synthetic", 422)
     if not recipient_verified(account, email, issued_since=settings.W2_DEV_SMTP_VERIFIED_FROM):
         raise DeliveryRejected("recipient_unverified", 422)
     return email
@@ -561,13 +578,18 @@ def prepare(document, *, recipient=None, link=None, pdf=None, allow_smtp=False) 
     """Validate every server-derived input from the given (fresh) document."""
     _synthetic_mail_directory()
     smtp = False
-    if recipient is None:
+    if settings.LOCAL_BILLING_ENABLED:
+        if not allow_smtp:
+            raise DeliveryRejected("delivery_changed", 409)
+        recipient = _smtp_recipient(document)
+        smtp = True
+    elif recipient is None:
         try:
             recipient = recipient_for(document)
         except DeliveryRejected as exc:
             if not allow_smtp or exc.code != "recipient_not_synthetic":
                 raise
-            recipient = _dev_recipient(document)
+            recipient = _smtp_recipient(document)
             smtp = True
     return PreparedDelivery(
         document=document,
@@ -601,7 +623,7 @@ def reserve_intent(
     try:
         with transaction.atomic(durable=True):
             document = _locked_document(document_pk)
-            if not is_test_document(document):
+            if not delivery_allowed_for(document):
                 raise DeliveryRejected("not_test_series", 409)
             if NativeInvoiceCorrection.objects.filter(
                 document_id=document.pk,
@@ -630,7 +652,8 @@ def reserve_intent(
                 attempt, str(NativeInvoiceDeliveryEvent.Kind.RESERVED),
                 outcome_code=attempt.outcome_code, actor=actor
             )
-            if not _audit_delivery(document, actor, request, "reserved"):
+            outcome = "scheduled_reserved" if settings.LOCAL_BILLING_ENABLED and request is None else "reserved"
+            if not _audit_delivery(document, actor, request, outcome):
                 # The reservation audit is part of reserving delivery: abort
                 # (rolling the intent back) rather than send un-audited.
                 raise DeliveryRejected("delivery_audit_unavailable", 409)
@@ -752,11 +775,12 @@ def _send_and_record(attempt, prepared: PreparedDelivery, *, actor, request) -> 
             fresh = prepare(_fresh_document(prepared.document.pk), allow_smtp=True)
             if not constant_time_compare(fresh.fingerprint(), prepared.fingerprint()):
                 raise DeliveryRejected("delivery_changed", 409)
-            message.body = (
-                f"TEST — {prepared.document.number_display}\n"
-                "Šis ir testa rēķins. Lūdzu, neveiciet maksājumu.\n"
-                f"Rēķins vecāku portālā: {prepared.link}\n"
-            )
+            if not settings.LOCAL_BILLING_ENABLED:
+                message.body = (
+                    f"TEST — {prepared.document.number_display}\n"
+                    "Šis ir testa rēķins. Lūdzu, neveiciet maksājumu.\n"
+                    f"Rēķins vecāku portālā: {prepared.link}\n"
+                )
             _require_delivery_operation()
             # Bound socket waits independently of the login mail timeout.
             from django.core.mail.backends.smtp import EmailBackend
@@ -818,9 +842,9 @@ def _send_and_record(attempt, prepared: PreparedDelivery, *, actor, request) -> 
 
 
 def deliver(document, *, actor=None, request=None, expected_fingerprint: str | None = None):
-    """Perform the single TEST delivery, returning ``(attempt, created)``.
+    """Perform the single invoice delivery, returning ``(attempt, created)``.
 
-    Capability, gate and TEST-series boundaries are re-checked here, not trusted
+    Capability, gate and active series boundaries are re-checked here, not trusted
     from the view. Every refusal is raised before the intent row exists (and
     therefore before the sink is reached). The sink runs outside any transaction
     and any row lock. A sink exception or an uncertain result is recorded as
@@ -831,7 +855,7 @@ def deliver(document, *, actor=None, request=None, expected_fingerprint: str | N
         raise DeliveryRejected("delivery_disabled", 404)
     if not user_can_deliver(actor):
         raise DeliveryRejected("delivery_forbidden", 403)
-    if not is_test_document(document):
+    if not delivery_allowed_for(document):
         raise DeliveryRejected("not_test_series", 409)
     _require_delivery_operation()
 
@@ -973,7 +997,7 @@ def retry_attempt(
 
     with transaction.atomic(durable=True):
         document = _locked_document(document_pk)
-        if not is_test_document(document):
+        if settings.LOCAL_BILLING_ENABLED or not is_test_document(document):
             raise DeliveryRejected("not_test_series", 409)
         if NativeInvoiceCorrection.objects.filter(
             document_id=document.pk,
@@ -1038,7 +1062,7 @@ def close_attempt(
 
     with transaction.atomic(durable=True):
         document = _fresh_document(document_pk)
-        if not is_test_document(document):
+        if not delivery_allowed_for(document):
             raise DeliveryRejected("not_test_series", 409)
         attempt = _locked_attempt(document, attempt_id)
         reason = close_blocked_reason(attempt)

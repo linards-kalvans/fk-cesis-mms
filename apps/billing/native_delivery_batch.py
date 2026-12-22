@@ -1,8 +1,9 @@
-"""Staff-selected first delivery of issued TEST documents through the D3 service."""
+"""Staff-selected first delivery of issued documents through the D3 service."""
 
 from dataclasses import dataclass
 from time import monotonic
 
+from django.conf import settings
 from django.core import signing
 from django.db.models import Exists, OuterRef
 from django.urls import reverse
@@ -14,7 +15,7 @@ from apps.billing.models import (
     NativeInvoiceDeliveryAttempt,
     NativeInvoiceDocument,
 )
-from apps.billing.native_issuance import SERIES_PATTERN, format_money
+from apps.billing.native_issuance import SERIES_PATTERN, configured_series, format_money
 
 LIMIT = 50
 SALT = "w2.delivery.batch.v1"
@@ -60,8 +61,13 @@ def documents(status="all"):
     voids = NativeInvoiceCorrection.objects.filter(
         document_id=OuterRef("pk"), kind=NativeInvoiceCorrection.Kind.VOID
     )
+    scope = (
+        NativeInvoiceDocument.objects.filter(series=configured_series())
+        if settings.LOCAL_BILLING_ENABLED
+        else NativeInvoiceDocument.objects.filter(series__regex=SERIES_PATTERN.pattern)
+    )
     docs = (
-        NativeInvoiceDocument.objects.filter(series__regex=SERIES_PATTERN.pattern)
+        scope
         .select_related(
             "billing_record__member__guardian__parent_account", "delivery_attempt"
         )
@@ -193,7 +199,7 @@ def confirm_batch(token, *, actor, request):
             results.append(_history(doc, attempt))
         elif not fingerprint:
             results.append(_row(doc, "blocked", "Izlaists priekšskatījumā"))
-        elif delivery.dev_smtp_configured() and monotonic() >= deadline:
+        elif delivery.smtp_configured() and monotonic() >= deadline:
             results.append(_row(doc, "deferred", "Nav nosūtīts. Atlasiet vēlreiz."))
         else:
             results.append(_deliver_one(doc, fingerprint, actor, request))

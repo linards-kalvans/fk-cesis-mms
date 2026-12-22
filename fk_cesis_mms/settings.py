@@ -452,6 +452,17 @@ W2_FINANCIAL_PAUSED = _w2_switch("W2_FINANCIAL_PAUSED")
 W2_OPERATIONS_READY = _w2_switch("W2_OPERATIONS_READY", default=LOCAL_BILLING_ENABLED)
 W2_ISSUANCE_ENABLED = _w2_switch("W2_ISSUANCE_ENABLED", default=LOCAL_BILLING_ENABLED)
 W2_DELIVERY_ENABLED = _w2_switch("W2_DELIVERY_ENABLED")
+LOCAL_INVOICE_AUTO_ENABLED = _w2_switch("LOCAL_INVOICE_AUTO_ENABLED")
+LOCAL_INVOICE_AUTO_USER_ID = None
+if LOCAL_INVOICE_AUTO_ENABLED:
+    try:
+        LOCAL_INVOICE_AUTO_USER_ID = int(os.getenv("LOCAL_INVOICE_AUTO_USER_ID", ""))
+        if not LOCAL_BILLING_ENABLED or LOCAL_INVOICE_AUTO_USER_ID <= 0:
+            raise ValueError
+    except ValueError:
+        raise ImproperlyConfigured(
+            "Scheduled local delivery requires local billing and a staff ID"
+        ) from None
 W2_DEV_SMTP_VERIFIED_FROM = None
 if _smtp_start := os.getenv("W2_DEV_SMTP_VERIFIED_FROM"):
     try:
@@ -478,7 +489,7 @@ if LOCAL_BILLING_ENABLED:
     ):
         raise ImproperlyConfigured("Invalid local invoice series")
     W2_NATIVE_ONLY = True
-    W2_DELIVERY_ENABLED = NATIVE_INVOICE_TEST_DELIVERY_ENABLED = False
+    NATIVE_INVOICE_TEST_DELIVERY_ENABLED = False
     NATIVE_INVOICE_TEST_CORRECTIONS_ENABLED = False
     NATIVE_INVOICE_TEST_RECONCILIATION_ENABLED = True
     NATIVE_INVOICE_TEST_PARENT_BALANCES_ENABLED = True

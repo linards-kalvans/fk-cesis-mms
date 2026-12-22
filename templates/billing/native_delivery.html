@@ -1,5 +1,5 @@
 {% comment %}
-Staff confirmation for one synthetic test delivery (W2 D3). Read-only facts and
+Staff confirmation for invoice delivery. Read-only facts and
 one CSRF-protected POST: the recipient and the only link are derived on the
 server, never from this form.
 {% endcomment %}
@@ -8,7 +8,7 @@ server, never from this form.
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Testa rēķina piegāde — {{ document.number_display }}</title>
+  <title>{% if local_billing_enabled %}Rēķina piegāde{% else %}Testa rēķina piegāde{% endif %} — {{ document.number_display }}</title>
   <style>
     body {font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 46rem; color: #1c1c1c;}
     h1 {font-size: 1.4rem; margin-bottom: .25rem;}
@@ -23,12 +23,13 @@ server, never from this form.
   </style>
 </head>
 <body>
-  <h1>Testa rēķina piegāde</h1>
+  <h1>{% if local_billing_enabled %}Rēķina piegāde{% else %}Testa rēķina piegāde{% endif %}</h1>
   <p class="sub">{{ document.series }} · {{ document.number_display }} · {{ document.covered_month }}</p>
 
   <div class="notice">
     {% if smtp_preview %}Uz norādīto adresi tiks nosūtīts īsts e-pasts ar rēķina PDF (SMTP).
               {% elif smtp_attempt %}Šis ir īsta e-pasta piegādes mēģinājums (SMTP).
+              {% elif local_billing_enabled %}Rēķinu var nosūtīt uz verificētu vecāka e-pasta adresi.
               {% else %}Vietējā testa piegāde. Vēstule paliek MMS testa vidē.
               {% endif %}
   </div>
@@ -113,7 +114,7 @@ server, never from this form.
   <form method="post">
     {% csrf_token %}
     {% if attempt %}
-    <button type="submit" disabled>Piegādāt testa rēķinu</button>
+    <button type="submit" disabled>{% if local_billing_enabled %}Nosūtīt rēķinu{% else %}Piegādāt testa rēķinu{% endif %}</button>
     <p class="sub">
       Šim rēķinam jau ir viens piegādes mēģinājums. Automātiska atkārtošana nav
       pieejama; mēģinājums paliek nemainīgs.
@@ -122,14 +123,14 @@ server, never from this form.
     {% if smtp_preview %}
               <input type="hidden" name="smtp_preview" value="{{ smtp_preview }}">
               <button type="submit" class="btn btn-red">Nosūtīt īstu e-pastu (SMTP)</button>
-              {% else %}<button type="submit">Piegādāt testa rēķinu</button>{% endif %}
+              {% elif not local_billing_enabled %}<button type="submit">Piegādāt testa rēķinu</button>{% endif %}
     {% endif %}
   </form>
 
   <p>
     {% if can_download_pdf %}<a href="{{ download_url }}">Lejupielādēt rēķina PDF</a> ·{% endif %}
     {% if perms.billing.deliver_native_invoice %}
-      <a href="{% url 'admin_hub:native-delivery-batch' %}">Atgriezties pie testa rēķinu piegādes</a>
+      <a href="{% url 'admin_hub:native-delivery-batch' %}">Atgriezties pie {% if not local_billing_enabled %}testa {% endif %}rēķinu piegādes</a>
     {% endif %}
     {% if perms.billing.view_billingrecord or perms.billing.change_billingrecord %}
       <a href="{{ record_url }}">Atgriezties pie norēķinu ieraksta</a>

@@ -1,7 +1,7 @@
 {% extends "admin_hub/base_hub.html" %}
 {% load hub_tags %}
 
-{% block hub_title %}FK Cēsis Admin — Testa rēķinu piegāde{% endblock %}
+{% block hub_title %}FK Cēsis Admin — {% if local_billing_enabled %}Rēķinu piegāde{% else %}Testa rēķinu piegāde{% endif %}{% endblock %}
 
 {% block hub_content %}
   {% url 'admin_hub:native-delivery-batch' as selection_url %}
@@ -11,9 +11,9 @@
       <h1 class="page-title">
         {% if phase == "preview" %}Piegādes priekšskatījums
         {% elif phase == "result" %}Piegādes rezultāti
-        {% else %}Testa rēķinu piegāde{% endif %}
+        {% else %}{% if local_billing_enabled %}Rēķinu piegāde{% else %}Testa rēķinu piegāde{% endif %}{% endif %}
       </h1>
-      <p class="page-sub">{% if smtp %}Rindām ar atzīmi SMTP pēc apstiprināšanas nosūtīs īstu e-pastu ar rēķina PDF.{% else %}Testa rēķinu piegāde{% endif %}</p>
+      <p class="page-sub">{% if phase == "preview" and smtp %}Rindām ar atzīmi SMTP pēc apstiprināšanas nosūtīs īstu e-pastu ar rēķina PDF.{% elif not local_billing_enabled %}Testa rēķinu piegāde{% endif %}</p>
     </div>
   </div>
 
@@ -82,7 +82,7 @@
               </td>
             </tr>
           {% empty %}
-            <tr><td colspan="{% if phase == 'result' %}5{% else %}6{% endif %}">Šajā skatā nav testa rēķinu.</td></tr>
+            <tr><td colspan="{% if phase == 'result' %}5{% else %}6{% endif %}">Šajā skatā nav {% if not local_billing_enabled %}testa {% endif %}rēķinu.</td></tr>
           {% endfor %}
         </tbody>
       </table>
@@ -99,7 +99,7 @@
         <button type="submit" class="btn btn-primary">Priekšskatīt izvēli</button>
       {% endif %}
     {% else %}
-      <a class="btn btn-secondary" href="{{ selection_url }}">← Testa rēķinu piegāde</a>
+      <a class="btn btn-secondary" href="{{ selection_url }}">← {% if local_billing_enabled %}Rēķinu piegāde{% else %}Testa rēķinu piegāde{% endif %}</a>
       {% if phase == "preview" and ready_count and preview_token %}
         <form method="post" action="{% url 'admin_hub:native-delivery-batch-confirm' %}">
           {% csrf_token %}

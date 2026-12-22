@@ -1,7 +1,7 @@
-"""Admin Hub surface for the local, TEST-only native invoice workflow.
+"""Admin Hub surface for the native invoice workflow.
 
 The Hub is a skin, not a second billing implementation. Eligibility, the signed
-preview token, the single writer, the immutable evidence row, the synthetic sink
+preview token, the single writer, the immutable evidence row, the delivery service
 and the redacted audit all stay in :mod:`apps.billing`. This module adds only
 what is Hub-specific:
 
@@ -16,7 +16,8 @@ what is Hub-specific:
 
 Capabilities are the existing ones: issuance/download needs
 ``billing.issue_native_invoice`` and synthetic delivery needs the distinct
-``billing.deliver_native_invoice``. Nothing here calls a provider, mail, the
+``billing.deliver_native_invoice``. Local SMTP requires ``billing.email_local_invoice``.
+Nothing here calls a provider, mail, the
 queue or a payment service.
 """
 
@@ -194,11 +195,11 @@ def native_download(request, application_pk: int, document_pk: int) -> HttpRespo
 
 @staff_member_required
 def native_delivery(request, application_pk: int, document_pk: int) -> HttpResponse:
-    """The synthetic test delivery, scoped to this application and gated."""
+    """Staff-confirmed delivery, scoped to this application."""
     if not delivery_service.delivery_enabled():
-        raise Http404("native invoice test delivery is disabled")
+        raise Http404("native invoice delivery is disabled")
     if not delivery_service.user_can_use_delivery_surface(request.user):
-        raise Http404("native invoice test delivery")
+        raise Http404("native invoice delivery")
     if not delivery_service.user_can_deliver(request.user):
         # A recovery-only caller gets the same fixed plain 404 for a missing
         # or out-of-scope document (and for a missing application) as for the

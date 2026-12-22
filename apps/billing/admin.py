@@ -260,29 +260,23 @@ class BillingRecordAdmin(admin.ModelAdmin):
         return fields
 
     def change_view(self, request, object_id, form_url="", extra_context=None):
-        """Expose the test-delivery link only where it can actually be used.
-
-        The link needs both the local test-delivery gate and the distinct
-        active-staff delivery capability; the issuance PDF links and every other
-        staff permission path stay exactly as they were. A recovery-only viewer
-        (who may not send or download) additionally gets the durable delivery
-        history of issued TEST documents that already have an attempt — never
-        the initial-send block and never non-TEST documents.
-        """
+        """Expose delivery and recovery links to staff with the relevant capability."""
         from apps.billing import native_delivery
+        from apps.billing.native_issuance import configured_series
 
         extra_context = dict(extra_context or {})
         extra_context["native_delivery_allowed"] = bool(
             native_delivery.delivery_enabled()
             and native_delivery.user_can_deliver(request.user)
         )
+        extra_context["native_delivery_series"] = configured_series()
         extra_context["native_recovery_documents"] = self._native_recovery_documents(
             request, object_id
         )
         return super().change_view(request, object_id, form_url, extra_context)
 
     def _native_recovery_documents(self, request, object_id):
-        """Issued TEST documents with an attempt, for a recovery-only viewer.
+        """In-scope invoices with an attempt, for a recovery-only viewer.
 
         Only reached from the (permission-checked) billing-record change page;
         the viewer must still hold the recovery capability, lack the delivery
@@ -312,7 +306,7 @@ class BillingRecordAdmin(admin.ModelAdmin):
         return [
             document
             for document in documents
-            if native_delivery.is_test_document(document)
+            if native_delivery.delivery_allowed_for(document)
         ]
 
     def save_model(self, request, obj, form, change):
