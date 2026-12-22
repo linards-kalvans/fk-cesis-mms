@@ -121,15 +121,28 @@ def test_correction_only_read_fenced(issued, settings, gate, series, surface):
     assert response.status_code in (403, 404)
 
 
-@pytest.mark.parametrize("gate,series", [(True, "LIVE"), (False, "TEST-W2")], ids=["non-test", "closed-gate"])
+@pytest.mark.parametrize("gate", [True, False], ids=["open-gate", "closed-gate"])
 @pytest.mark.parametrize("surface", ["direct", "hub"])
-def test_issuer_original_pdf_access_is_preserved(issued, settings, gate, series, surface):
+def test_issuer_original_pdf_access_requires_allowed_series(issued, settings, gate, surface):
+    from apps.core.models import AuditEvent
+
     app, _, issuer, _, doc, pdf = issued
-    type(doc).objects.filter(pk=doc.pk).update(series=series)
-    doc.refresh_from_db()
     settings.NATIVE_INVOICE_TEST_CORRECTIONS_ENABLED = gate
     url = (reverse("billing:native-download", args=[doc.pk]) if surface == "direct" else
            reverse("admin_hub:native-download", args=[app.pk, doc.pk]))
+    downloads = AuditEvent.objects.filter(action=AuditEvent.Action.NATIVE_INVOICE_DOWNLOADED)
+    before = downloads.count()
+
+    # Issuers can read the original TEST invoice even when corrections are closed.
     response = issuer.get(url)
     assert response.status_code == 200 and "no-store" in response.get("Cache-Control", "")
     assert body(response) == pdf
+    assert downloads.count() == before + 1
+
+    # The same issuer and URL must not expose a document outside TEST mode.
+    type(doc).objects.filter(pk=doc.pk).update(series="LIVE")
+    denied = issuer.get(url)
+    assert denied.status_code == 404
+    assert "Content-Disposition" not in denied
+    assert b"%PDF-" not in body(denied)
+    assert downloads.count() == before + 1
