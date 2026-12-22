@@ -55,6 +55,9 @@
     {% endfor %}
   {% endif %}
   {% block hub_content %}{% endblock %}
+  {% if build_revision %}
+    <footer class="hint" style="margin-top:24px;overflow-wrap:anywhere">Versija <code>{{ build_revision }}</code></footer>
+  {% endif %}
 </main>
 
 {% block hub_actionbar %}{% endblock %}

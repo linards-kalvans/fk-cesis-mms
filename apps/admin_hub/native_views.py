@@ -40,11 +40,11 @@ from apps.admin_hub.pipeline import (
     load_pipeline_objects,
     pipeline_progress,
 )
+from apps.billing.staff_responses import staff_error
 from apps.billing import native_batch
 from apps.billing import native_corrections
 from apps.billing import native_delivery as delivery_service
 from apps.billing import native_issuance, native_views
-from apps.billing.controls import staff_message
 from apps.billing.models import (
     BillingInvoice,
     BillingRecord,
@@ -435,18 +435,18 @@ def native_batch_confirm(request) -> HttpResponse:
     try:
         selection = native_batch.load_preview(request.POST.get("preview_token", ""))
     except native_batch.InvalidPreviewToken:
-        return HttpResponse("preview_token", status=400, content_type="text/plain")
+        return staff_error(request, "preview_token", 400)
     except native_issuance.InvalidMonth:
-        return HttpResponse("month", status=400, content_type="text/plain")
+        return staff_error(request, "month", 400)
 
     if selection.series and selection.series != series:
         # A different TEST series means the previewed numbers are obsolete.
-        return HttpResponse("series_changed", status=409, content_type="text/plain")
+        return staff_error(request, "series_changed", 409)
 
     parts = selection.confirmation_parts()
     part_text = request.POST.get("part", "1")
     if part_text not in {str(number) for number in range(1, len(parts) + 1)}:
-        return HttpResponse("part", status=400, content_type="text/plain")
+        return staff_error(request, "part", 400)
     part = int(part_text)
     outcomes = native_batch.confirm_batch(
         selection=parts[part - 1], series=series, actor=request.user, request=request
@@ -580,10 +580,8 @@ def native_correction(
                 render(request, "admin_hub/native_correction.html", context)
             )
     except native_corrections.CorrectionRejected as exc:
-        return _no_store(
-            HttpResponse(staff_message(exc.code), status=exc.status, content_type="text/plain")
-        )
-    return HttpResponse("intent", status=400, content_type="text/plain")
+        return staff_error(request, exc.code, exc.status)
+    return staff_error(request, "intent", 400)
 
 
 @require_http_methods(["GET", "POST"])
@@ -691,7 +689,5 @@ def native_termination_correction(
                 )
             )
     except native_corrections.CorrectionRejected as exc:
-        return _no_store(
-            HttpResponse(staff_message(exc.code), status=exc.status, content_type="text/plain")
-        )
-    return HttpResponse("intent", status=400, content_type="text/plain")
+        return staff_error(request, exc.code, exc.status)
+    return staff_error(request, "intent", 400)

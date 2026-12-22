@@ -29,8 +29,9 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 
 from apps.accounts.models import ParentAccount
 from apps.accounts.session import PARENT_ACCOUNT_SESSION_KEY
+from apps.billing.staff_responses import staff_error
 from apps.billing import native_batch, native_corrections, native_delivery, native_issuance
-from apps.billing.controls import SAFETY_LABELS, staff_message
+from apps.billing.controls import SAFETY_LABELS
 from apps.billing.models import (
     BillingRecord,
     NativeInvoiceDeliveryAttempt,
@@ -116,16 +117,14 @@ def preview_response(
     try:
         month = native_issuance.parse_month(request.GET.get("month", ""))
     except native_issuance.InvalidMonth:
-        return HttpResponse("month", status=400, content_type="text/plain")
+        return staff_error(request, "month", 400)
 
     existing = native_issuance.issued_document(record.pk, month)
     if existing is None:
         try:
             state = native_issuance.build_state(record, month=month, series=series)
         except native_issuance.IneligibleInstallment as exc:
-            return _no_store(HttpResponse(
-                native_batch.reason_label(str(exc)), status=409, content_type="text/plain"
-            ))
+            return staff_error(request, native_batch.reason_label(str(exc)), 409)
         state_hash = native_issuance.state_fingerprint(state)
         member = record.member
         guardian = record.member.guardian
@@ -194,7 +193,7 @@ def confirm_response(
 
     token = request.POST.get("preview_token", "")
     if not token:
-        return HttpResponse("preview_token", status=400, content_type="text/plain")
+        return staff_error(request, "preview_token", 400)
     try:
         payload = signing.loads(
             token,
@@ -202,17 +201,17 @@ def confirm_response(
             max_age=native_issuance.PREVIEW_MAX_AGE_SECONDS,
         )
     except signing.BadSignature:
-        return HttpResponse("preview_token", status=400, content_type="text/plain")
+        return staff_error(request, "preview_token", 400)
 
     if not isinstance(payload, dict) or payload.get("record") != record_id:
-        return HttpResponse("preview_token", status=409, content_type="text/plain")
+        return staff_error(request, "preview_token", 409)
     state_hash = payload.get("state_hash")
     if not isinstance(state_hash, str):
-        return HttpResponse("preview_token", status=400, content_type="text/plain")
+        return staff_error(request, "preview_token", 400)
     try:
         month = native_issuance.parse_month(payload.get("month"))
     except native_issuance.InvalidMonth:
-        return HttpResponse("month", status=400, content_type="text/plain")
+        return staff_error(request, "month", 400)
 
     try:
         document, _created = native_issuance.issue_native_invoice(
@@ -227,16 +226,12 @@ def confirm_response(
         raise Http404("billing record")
     except native_issuance.IssuanceDisabled as exc:
         if str(exc) in SAFETY_LABELS:
-            return _no_store(
-                HttpResponse(staff_message(str(exc)), status=409, content_type="text/plain")
-            )
+            return staff_error(request, str(exc), 409)
         raise Http404("native invoice issuance is disabled")
     except native_issuance.StalePreview:
-        return HttpResponse("stale", status=409, content_type="text/plain")
+        return staff_error(request, "stale", 409)
     except native_issuance.IneligibleInstallment as exc:
-        return _no_store(HttpResponse(
-            native_batch.reason_label(str(exc)), status=409, content_type="text/plain"
-        ))
+        return staff_error(request, native_batch.reason_label(str(exc)), 409)
 
     resolver = download_url_for or billing_download_url
     return redirect(resolver(document))
@@ -258,9 +253,7 @@ def download_response(request, document: NativeInvoiceDocument) -> HttpResponse:
     try:
         pdf = native_delivery.canonical_pdf(document)
     except native_delivery.DeliveryRejected:
-        return _no_store(HttpResponse(
-            "Neizdevās pārbaudīt rēķina PDF integritāti.", status=409, content_type="text/plain"
-        ))
+        return staff_error(request, "Neizdevās pārbaudīt rēķina PDF integritāti.", 409)
 
     event = record_audit_event(
         action=str(AuditEvent.Action.NATIVE_INVOICE_DOWNLOADED),
@@ -370,7 +363,7 @@ def delivery_response(
         # the link, the PDF and the attempt identity are all re-derived.
         action = (request.POST.get("action") or "deliver").strip().lower()
         if action not in DELIVERY_ACTIONS:
-            return HttpResponse("action", status=400, content_type="text/plain")
+            return staff_error(request, "action", 400)
         try:
             if action == "deliver":
                 fingerprint = None
@@ -402,7 +395,7 @@ def delivery_response(
                     request=request,
                 )
         except native_delivery.DeliveryRejected as exc:
-            return _no_store(HttpResponse(staff_message(exc.code), status=exc.status, content_type="text/plain"))
+            return staff_error(request, exc.code, exc.status)
         return redirect(
             redirect_url or reverse("billing:native-delivery", args=[document.pk])
         )

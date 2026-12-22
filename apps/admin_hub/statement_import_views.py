@@ -28,10 +28,11 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt, csrf_protect
 from django.views.decorators.http import require_http_methods
 
+from apps.billing.staff_responses import staff_error
 from apps.billing import statement_details
 from apps.billing import native_statement_import as statement_import
 from apps.billing import native_reconciliation as ledger, quarantine_review as review
-from apps.billing.controls import SAFETY_LABELS, staff_message
+from apps.billing.controls import SAFETY_LABELS
 from apps.billing.models import NativeStatementOriginal
 from apps.billing.statement_retention import decrypt
 from apps.core.models import AuditEvent
@@ -136,13 +137,7 @@ def _forbidden() -> HttpResponse:
 
 def _generic_failure() -> HttpResponse:
     return _no_store(
-        HttpResponse("statement_import_failed", status=500, content_type="text/plain")
-    )
-
-
-def _rejected(exc: statement_import.StatementRejected) -> HttpResponse:
-    return _no_store(
-        HttpResponse(staff_message(exc.code), status=exc.status, content_type="text/plain")
+        HttpResponse("statement_import_failed", status=500, content_type="text/plain; charset=utf-8")
     )
 
 
@@ -198,17 +193,13 @@ def native_statement_import(request) -> HttpResponse:
         return _forbidden()
     raw_length = request.META.get("CONTENT_LENGTH")
     if raw_length in (None, ""):
-        return _rejected(
-            statement_import.StatementRejected("content_length_required", 400)
-        )
+        return staff_error(request, "content_length_required", 400, "statement_import")
     try:
         content_length = int(raw_length)
     except (TypeError, ValueError):
-        return _rejected(
-            statement_import.StatementRejected("content_length_invalid", 400)
-        )
+        return staff_error(request, "content_length_invalid", 400, "statement_import")
     if content_length < 0 or content_length > MAX_REQUEST_BYTES:
-        return _rejected(statement_import.StatementRejected("request_too_large", 413))
+        return staff_error(request, "request_too_large", 413, "statement_import")
 
     # Install the memory-only handler before any POST/FILES access so even
     # Django's CSRF middleware/parser never reaches the temporary-file handler.
@@ -216,7 +207,7 @@ def native_statement_import(request) -> HttpResponse:
     try:
         return csrf_protect(_post_dispatcher)(request)
     except RequestDataTooBig:
-        return _rejected(statement_import.StatementRejected("request_too_large", 413))
+        return staff_error(request, "request_too_large", 413, "statement_import")
     except Exception:
         return _generic_failure()
 
@@ -226,7 +217,7 @@ def _post_dispatcher(request) -> HttpResponse:
     if intent == "confirm":
         return _confirm_post(request)
     if intent != "preview":
-        return _no_store(HttpResponse("intent", status=400, content_type="text/plain"))
+        return _no_store(HttpResponse("intent", status=400, content_type="text/plain; charset=utf-8"))
     return _preview_post(request)
 
 
@@ -255,7 +246,7 @@ def _preview_post(request) -> HttpResponse:
             render(request, "admin_hub/native_statement_import.html", context)
         )
     except statement_import.StatementRejected as exc:
-        return _rejected(exc)
+        return staff_error(request, exc.code, exc.status, "statement_import")
     except Exception:
         return _generic_failure()
     return response
@@ -277,7 +268,7 @@ def _confirm_post(request) -> HttpResponse:
             HttpResponseRedirect(reverse("admin_hub:native-statement-import"))
         )
     except statement_import.StatementRejected as exc:
-        return _rejected(exc)
+        return staff_error(request, exc.code, exc.status, "statement_import")
     except Exception:
         # Transaction errors have already rolled back inside the service.
         # Never expose raw exception text, statement data or bank details.

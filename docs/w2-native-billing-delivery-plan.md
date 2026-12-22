@@ -1,6 +1,8 @@
 # W2 Native Financial Administration — Phase A Delivery Plan
 
-**22 December 2026 local billing change.** [Local billing](local-billing.md) adds an opt-in real-data profile alongside the existing TEST workflow. The supplied DEV acceptance report is a conditional pass on an unverified revision. It reconciled €240 issued less €40 allocated to €200 outstanding. Original byte comparisons, completed delivery replay, CSV and restricted staff checks remain open on DEV. Manual overrides left automatic discounts unverified. No live activation, SMTP approval or deployment is recorded here.
+**22 December 2026 local billing acceptance.** The owner-supplied DEV report records a conditional pass on an unverified revision of the [local profile](local-billing.md). Four invoices, one receipt and one allocation reconciled to €240 issued, €40 paid and €200 outstanding. LB07 separately verified a €300 first child and a €150 second child without manual overrides. The earlier SMTP walkthrough still has its own delivery replay gap. No invoice emails were sent in this local-profile run.
+
+**Follow-up candidate.** LB04 reproduced in Chromium at both widths. The Hub now keeps the validated inputs and displays a Latvian warning on a refused manual duplicate. Isolated tests cover restricted staff and downloaded files. The [browser plan](acceptance/local-billing-browser.md) records how to recheck the deployed build, the warning and the original evidence. DEV checks remain open for the revised UI, restricted users, original PDF and XML comparison, and CSV contents. No live activation, SMTP approval or deployment is recorded here.
 
 **21 December 2026 scope update.** The owner dropped upfront invoicing from W2, including D10. Earlier upfront proposals below are historical. Existing billing records and advisory preflight figures remain available. Never convert an upfront obligation into monthly charges automatically.
 

@@ -196,10 +196,16 @@
     status.textContent = 'Sagatavo priekšskatījumu…';
     try {
       const response = await fetch(form.action, {
-        method: 'POST', body, redirect: 'error', cache: 'no-store'
+        method: 'POST', body, redirect: 'error', cache: 'no-store',
+        headers: {Accept: 'text/html'}
       });
       if (!response.ok) {
-        status.textContent = 'Izrakstu nevar priekšskatīt. Pārbaudiet avotu un XML failu. (' + response.status + ')';
+        const notice = response.headers.get('Content-Type')?.startsWith('text/html')
+          ? new DOMParser().parseFromString(await response.text(), 'text/html')
+              .querySelector('[data-billing-warning]')
+          : null;
+        status.textContent = notice?.textContent ||
+          'Izrakstu nevar priekšskatīt. Pārbaudiet avotu un XML failu. (' + response.status + ')';
         return;
       }
       const result = new DOMParser().parseFromString(await response.text(), 'text/html');

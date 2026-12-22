@@ -29,6 +29,7 @@ from apps.billing import native_statement_import as bank
 from apps.billing import native_corrections
 from apps.billing import native_reconciliation as reconciliation
 from apps.billing.controls import SAFETY_LABELS, allocation_scope_conflict, staff_message
+from apps.billing.staff_responses import hub_page, staff_error
 from apps.billing.models import (
     BillingRecord,
     NativeInvoiceDocument,
@@ -415,7 +416,7 @@ def native_reconciliation(request) -> HttpResponse:
         return _no_store(HttpResponse(status=404))
 
     if allocation_scope_conflict():
-        return _no_store(HttpResponse(staff_message("allocation_scope_conflict"), status=409))
+        return staff_error(request, "allocation_scope_conflict", 409, "reconciliation")
     if request.method == "GET":
         if not reconciliation.reconciliation_boundary_open():
             return _no_store(HttpResponse(status=404))
@@ -428,9 +429,7 @@ def native_reconciliation(request) -> HttpResponse:
                     receipt_raw, code="receipt_invalid"
                 )
             except reconciliation.ReconciliationRejected as exc:
-                return _no_store(
-                    HttpResponse(staff_message(exc.code), status=exc.status, content_type="text/plain")
-                )
+                return staff_error(request, exc.code, exc.status, "reconciliation")
             receipt = NativePaymentReceipt.objects.filter(
                 pk=receipt_pk, source__in=sorted(sources)
             ).first()
@@ -465,15 +464,10 @@ def native_reconciliation(request) -> HttpResponse:
             )
         except (reconciliation.ReconciliationRejected, payer_memory.Rejected) as exc:
             if isinstance(exc, reconciliation.ReconciliationRejected) and exc.code in SAFETY_LABELS:
-                return _no_store(HttpResponse(staff_message(exc.code), status=exc.status))
-            return _no_store(
-                HttpResponse(
-                    "Sadalījums nav saglabāts. Atjaunojiet lapu un pārbaudiet atlikumus un maksātāju.",
-                    status=409,
-                )
-            )
+                return staff_error(request, exc.code, exc.status, "reconciliation")
+            return staff_error(request, "Sadalījums nav saglabāts. Atjaunojiet lapu un pārbaudiet atlikumus un maksātāju.", 409, "reconciliation")
         except Exception:
-            return _no_store(HttpResponse("Sadalījumu neizdevās saglabāt.", status=503))
+            return staff_error(request, "Sadalījumu neizdevās saglabāt.", 503, "reconciliation")
         return _no_store(HttpResponseRedirect(_receipt_url(receipt)))
     if intent == "payer_revoke":
         try:
@@ -484,11 +478,11 @@ def native_reconciliation(request) -> HttpResponse:
             )
         except (reconciliation.ReconciliationRejected, payer_memory.Rejected) as exc:
             if isinstance(exc, reconciliation.ReconciliationRejected) and exc.code in SAFETY_LABELS:
-                return _no_store(HttpResponse(staff_message(exc.code), status=exc.status))
-            return _no_store(HttpResponse("Darbību neizdevās saglabāt.", status=409))
+                return staff_error(request, exc.code, exc.status, "reconciliation")
+            return staff_error(request, "Darbību neizdevās saglabāt.", 409, "reconciliation")
         except Exception:
             # Do not expose private evidence or ORM parameters in DEBUG.
-            return _no_store(HttpResponse("Darbību neizdevās saglabāt.", status=503))
+            return staff_error(request, "Darbību neizdevās saglabāt.", 503, "reconciliation")
         return _no_store(
             HttpResponseRedirect(reverse("admin_hub:native-reconciliation"))
         )
@@ -505,13 +499,11 @@ def native_reconciliation(request) -> HttpResponse:
                     request.POST.get("reason", ""),
                 )
         except reconciliation.ReconciliationRejected as exc:
-            return _no_store(HttpResponse(staff_message(exc.code), status=exc.status))
+            return staff_error(request, exc.code, exc.status, "reconciliation")
         except receipt_review.Rejected:
-            return _no_store(
-                HttpResponse("Lēmumu neizdevās saglabāt. Atjaunojiet lapu.", status=409)
-            )
+            return staff_error(request, "Lēmumu neizdevās saglabāt. Atjaunojiet lapu.", 409, "reconciliation")
         except Exception:
-            return _no_store(HttpResponse("Izvērtējums nav pieejams.", status=503))
+            return staff_error(request, "Izvērtējums nav pieejams.", 503, "reconciliation")
         return _no_store(
             HttpResponseRedirect(
                 reverse("admin_hub:native-reconciliation") + "?tab=review"
@@ -539,11 +531,9 @@ def native_reconciliation(request) -> HttpResponse:
                 request.user, selections, request.POST.get("action", "")
             )
         except reconciliation.ReconciliationRejected as exc:
-            return _no_store(HttpResponse(staff_message(exc.code), status=exc.status))
+            return staff_error(request, exc.code, exc.status, "reconciliation")
         except (ValueError, receipt_classification.Rejected):
-            return _no_store(
-                HttpResponse("Lēmumu neizdevās saglabāt. Atjaunojiet lapu.", status=409)
-            )
+            return staff_error(request, "Lēmumu neizdevās saglabāt. Atjaunojiet lapu.", 409, "reconciliation")
         tab = request.POST.get("tab", "all")
         if tab not in ("open", "other", "invoice", "unknown", "all"):
             tab = "all"
@@ -665,11 +655,7 @@ def native_reconciliation(request) -> HttpResponse:
                         request.POST.get("receipt", ""), code="receipt_invalid"
                     )
                 except reconciliation.ReconciliationRejected as exc:
-                    return _no_store(
-                        HttpResponse(
-                            staff_message(exc.code), status=exc.status, content_type="text/plain"
-                        )
-                    )
+                    return staff_error(request, exc.code, exc.status, "reconciliation")
                 receipt = NativePaymentReceipt.objects.filter(pk=receipt_pk).first()
                 if receipt is None:
                     return _no_store(HttpResponse(status=404))
@@ -709,7 +695,16 @@ def native_reconciliation(request) -> HttpResponse:
             )
             return _no_store(HttpResponseRedirect(_receipt_url(receipt)))
     except reconciliation.ReconciliationRejected as exc:
-        return _no_store(
-            HttpResponse(staff_message(exc.code), status=exc.status, content_type="text/plain")
-        )
+        if intent == "record" and exc.code == "bank_overlap" and hub_page(request):
+            # The service has validated these fields. Never replay the override
+            # checkbox, raw POST data, or any other confirmation inputs.
+            context = _receipt_context(request, receipt=None)
+            context["record_error"] = staff_message(exc.code)
+            context["record_values"] = {
+                name: request.POST[name] for name in ("source", "reference", "amount", "value_date")
+            }
+            return _no_store(render(
+                request, "admin_hub/native_reconciliation.html", context, status=exc.status
+            ))
+        return staff_error(request, exc.code, exc.status, "reconciliation")
     return _no_store(HttpResponse("intent", status=400, content_type="text/plain"))

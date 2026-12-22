@@ -3,6 +3,10 @@
 import pytest
 from django.contrib.auth import get_user_model
 from django.urls import reverse
+from django.utils import timezone
+
+from apps.billing.models import NativePaymentReceipt
+from tests.billing.test_fidavista_statement_import import statement, transaction
 
 from tests.acceptance.test_invoice_actions import authenticated_page
 from tests.acceptance.w2_native.test_native_issuance import browser_path
@@ -29,6 +33,11 @@ def test_local_billing_staff_pages(live_server, client, settings, width, height)
         "local:bank": settings.LOCAL_BILLING_IBAN
     }
     settings.NATIVE_INVOICE_TEST_FIDAVISTA_KEYS = {"local:bank": "1a" * 32}
+    today = timezone.localdate().isoformat()
+    raw = statement(
+        transaction(amount="40.00").replace("2026-05-08", today),
+        account=settings.LOCAL_BILLING_IBAN,
+    )
     client.force_login(get_user_model().objects.create_superuser(username="local-billing"))
     with playwright.sync_playwright() as manager:
         browser = manager.chromium.launch(headless=True, executable_path=browser_path())
@@ -51,22 +60,67 @@ def test_local_billing_staff_pages(live_server, client, settings, width, height)
         assert "FiDAViSta 1.01" in page.locator("main").inner_text()
         assert "camt.053" not in page.locator("main").inner_text()
 
-        from django.utils import timezone
+        page.set_input_files("#d7-statement", {
+            "name": "wrong-account.xml", "mimeType": "application/xml",
+            "buffer": statement(transaction()),
+        })
+        for code, warning in [(422, "Izraksta konts neatbilst"), (413, "fails ir pārāk liels")]:
+            if code == 413:
+                page.set_input_files("#d7-statement", {
+                    "name": "large.xml", "mimeType": "application/xml", "buffer": b"x" * 1048576,
+                })
+            with page.expect_response(page.url) as upload:
+                page.click('[data-d7-form="preview"] button[type="submit"]')
+            assert upload.value.status == code
+            playwright.expect(page.locator('[data-d7-form="preview"] [role=status]')).to_contain_text(warning)
+            assert "1200000000000001" not in page.content()
+            assert page.locator("#d7-statement").is_visible()
 
-        from apps.billing.models import NativePaymentReceipt
+        page.set_input_files("#d7-statement", {
+            "name": "synthetic.xml", "mimeType": "application/xml", "buffer": raw,
+        })
+        page.click('[data-d7-form="preview"] button[type="submit"]')
+        page.click('[data-d7-form="confirm"] button[type="submit"]')
+        with page.expect_download() as original:
+            page.locator("a", has_text="Lejupielādēt #").first.click()
+        assert original.value.path().read_bytes() == raw
+
+        register = live_server.url + reverse("admin_hub:native-register")
+        assert page.goto(register + "?start=invalid").status == 400
+        assert "sākuma datumu" in page.get_by_role("alert").inner_text()
+        page.get_by_text("Atgriezties reģistrā").click()
+        assert page.locator("main h1").is_visible()
 
         page.goto(live_server.url + reverse("admin_hub:native-reconciliation"))
+        page.fill("#d5-reference", "QA-MANUAL-01")
+        page.fill("#d5-amount", "40,00")
+        page.fill("#d5-value-date", today)
+        with page.expect_navigation() as navigation:
+            page.click('[data-d5-form="record"] button[type="submit"]')
+        refused = navigation.value
+        assert refused.status == 409
+        assert page.evaluate("document.characterSet") == "UTF-8"
+        assert "no-store" in refused.headers["cache-control"]
+        alert = page.locator("main [role=alert]")
+        assert "Šajā datumā bankas izrakstā" in alert.inner_text()
+        assert alert.evaluate("el => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().bottom <= innerHeight")
+        assert page.locator("#d5-reference").input_value() == "QA-MANUAL-01"
+        assert page.locator("#d5-amount").input_value() == "40,00"
+        assert page.locator("#d5-value-date").input_value() == today
+        assert not page.locator('[name="distinct_from_bank"]').is_checked()
+        assert page.locator("main h1").is_visible()
+        # Correct the inputs and submit a genuinely distinct payment.
         page.fill("#d5-reference", "LOCAL-REF-01")
         page.fill("#d5-amount", "17,00")
         page.fill("#d5-value-date", timezone.localdate().isoformat())
         page.click('[data-d5-form="record"] button[type="submit"]')
         page.wait_for_url("**?receipt=*")
         assert page.reload().status == 200
-        today = timezone.localdate().isoformat()
-        page.goto(live_server.url + reverse("admin_hub:native-register") + f"?start={today}&end={today}")
+        page.goto(register + f"?start={today}&end={today}")
         with page.expect_download() as downloaded:
             page.get_by_text("Lejupielādēt CSV").click()
         csv_text = downloaded.value.path().read_text(encoding="utf-8-sig")
         assert "closing_balance" in csv_text and "17.00" in csv_text
         assert "LOCAL-REF-01" not in csv_text
+    assert NativePaymentReceipt.objects.count() == 2
     assert NativePaymentReceipt.objects.filter(source="local:manual").count() == 1

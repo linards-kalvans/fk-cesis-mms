@@ -112,6 +112,7 @@ TEMPLATES = [
                 "django.template.context_processors.debug",
                 "django.template.context_processors.request",
                 "apps.core.context_processors.local_billing",
+                "apps.core.context_processors.build_revision",
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
             ],

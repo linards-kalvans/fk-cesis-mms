@@ -178,6 +178,7 @@ jobs:
         with:
           context: .
           file: Dockerfile
+          build-args: BUILD_REVISION=${{ github.sha }}
           pull: true
           load: true
           platforms: linux/amd64

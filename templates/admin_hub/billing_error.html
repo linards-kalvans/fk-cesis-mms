@@ -1,0 +1,17 @@
+{% extends "admin_hub/base_hub.html" %}
+{% block hub_title %}FK Cēsis Admin — Pārbaudiet datus{% endblock %}
+{% block hub_content %}
+  <h1 class="page-title">Darbību neizdevās pabeigt</h1>
+  <div class="callout callout--warn" role="alert" data-billing-warning style="margin:16px 0">{{ warning }}</div>
+  {% if hub_section == "register" and d6_register_visible %}
+    <a class="btn btn-primary" href="{% url 'admin_hub:native-register' %}">Atgriezties reģistrā</a>
+  {% elif hub_section == "statement_import" and d7_statement_import_visible %}
+    <a class="btn btn-primary" href="{% url 'admin_hub:native-statement-import' %}">Atgriezties pie izraksta importa</a>
+  {% elif hub_section == "reconciliation" and d5_reconciliation_visible %}
+    <a class="btn btn-primary" href="{% url 'admin_hub:native-reconciliation' %}">Atgriezties pie saskaņošanas</a>
+  {% elif hub_section == "invoices" and invoices_visible %}
+    <a class="btn btn-primary" href="{% url 'admin_hub:invoices' %}">Atgriezties pie rēķiniem</a>
+  {% else %}
+    <a class="btn btn-primary" href="{% url 'admin_hub:queue' %}">Atgriezties pie pieteikumiem</a>
+  {% endif %}
+{% endblock %}

@@ -278,6 +278,10 @@
     <section class="card" style="margin-bottom:18px">
       <div class="card__body">
         <h2>Manuāls ieņēmums</h2>
+        {% if record_error %}
+          <div class="callout callout--warn" role="alert" tabindex="-1" autofocus
+               style="margin-bottom:16px;scroll-margin-top:100px">{{ record_error }}</div>
+        {% endif %}
         <form method="post" action="{{ endpoint }}" data-d5-form="record">
           {% csrf_token %}
           <input type="hidden" name="intent" value="record">
@@ -285,17 +289,17 @@
             <label for="d5-source">Avots / konts</label>
             <select id="d5-source" name="source" required>
               {% for key, label in sources.items %}
-                <option value="{{ key }}">{{ label }} ({{ key }})</option>
+                <option value="{{ key }}"{% if record_values.source == key %} selected{% endif %}>{{ label }} ({{ key }})</option>
               {% endfor %}
             </select>
           </div>
           <div class="field-inline">
             <label for="d5-reference">Darījuma atsauce</label>
-            <input {% if not local_billing_enabled %}placeholder="fixture:…" {% endif %}id="d5-reference" type="text" name="reference" value="" autocomplete="off" required>
+            <input {% if not local_billing_enabled %}placeholder="fixture:…" {% endif %}id="d5-reference" type="text" name="reference" value="{{ record_values.reference }}" autocomplete="off" required>
           </div>
           <div class="field-inline">
             <label for="d5-amount">Summa</label>
-            <input placeholder="0,00" id="d5-amount" pattern="[0-9]{1,9}([.,][0-9]{1,2})?" title="Piemēram, 35,00" type="text" name="amount" value="" inputmode="decimal" autocomplete="off" required>
+            <input placeholder="0,00" id="d5-amount" pattern="[0-9]{1,9}([.,][0-9]{1,2})?" title="Piemēram, 35,00" type="text" name="amount" value="{{ record_values.amount }}" inputmode="decimal" autocomplete="off" required>
           </div>
           <div class="field-inline">
             <label for="d5-currency">Valūta</label>
@@ -305,7 +309,7 @@
           </div>
           <div class="field-inline">
             <label for="d5-value-date">Vērtības datums</label>
-            <input id="d5-value-date" type="date" name="value_date" value="" required>
+            <input id="d5-value-date" type="date" name="value_date" value="{{ record_values.value_date }}" required>
           </div>
           {% if local_billing_enabled %}
           <label><input type="checkbox" name="distinct_from_bank" value="yes">
