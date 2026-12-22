@@ -18,6 +18,7 @@ def _page(request, phase, rows, *, status=200, **extra):
             "hub_section": "invoices",
             "phase": phase,
             "rows": rows,
+            "smtp": any(row.smtp for row in rows),
             "ready_count": sum(row.status == "ready" for row in rows),
             "sent_count": sum(row.sent_now for row in rows),
             **extra,

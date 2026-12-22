@@ -101,3 +101,50 @@ PY
 The independent review reproduced receipt amount corruption, swapped quarantine associations and payer key drift on retained statements. Regression tests and an independent recheck confirmed the refusals. The remaining cases requiring independent controls are listed above.
 
 Run the separately collected Chromium suite with `uv run --no-sync pytest -q tests/acceptance/dec6_browser.py`. All 10 tests passed on standalone runs including 1440 × 900 and 390 × 844 search journeys. One overlapping run with other suites timed out waiting for desktop search results. The final standalone run passed in 50.50 seconds. Warnings included the absent local collected static directory and the WeasyPrint fontTools fallback.
+
+## TEST-DEV email to verified guardians
+
+Leave `W2_DEV_SMTP_VERIFIED_FROM` empty to keep all invoices local. With a
+timestamp set, **any verified owner** on the isolated TEST-DEV instance can
+receive the original PDF by real email. There is no mailbox allowlist or
+forwarding. Each invoice goes to one current guardian. Use synthetic families
+whose inboxes you control. Check their PDF contents, including any printed
+child ID. Do not copy production data into this environment.
+
+1. Use the existing native-only TEST-DEV configuration, HTTPS SITE_URL and
+   financial gates. Set `DJANGO_DEBUG=false` and configure Django's SMTP
+   email backend with TLS or SSL, the sender and relay credentials privately.
+   This backend also carries registration and login messages. Verify normal
+   OTP mail with a controlled mailbox. A clean instance is simplest. If
+   browser-visible debug links were previously enabled, retire old sessions
+   through the approved operator procedure before rehearsal.
+2. Once every process uses secure login mail, record that instant as
+   `W2_DEV_SMTP_VERIFIED_FROM` in ISO 8601 with timezone (UTC suffix Z
+   or explicit offset). Use the same fixed value across restarts and services.
+   Re-establish the cutoff after any return to debug or test authentication.
+   Run the normal held and test startup checks. Preflight checks configuration
+   offline. It cannot verify relay reachability or mailbox delivery.
+3. For each family, verify the guardian's address via /register/ after the
+   cutoff. Older challenges and ordinary login links without a claimed
+   address cannot enable email. A missing or mismatched name, stale preview,
+   unverified address or changed owner blocks sending. Verified .invalid
+   addresses always use the local sink. The original signed document stays
+   unchanged. No migration or new permission is required.
+4. Use the individual delivery page or Rēķini → Testa rēķinu piegāde.
+   Inspect each recipient and the SMTP warning. Confirm within 15 minutes.
+   The server rechecks the signed preview and reserves one attempt per
+   invoice. HTTP submission is synchronous. SMTP socket waits are limited
+   to five seconds each. After 12 seconds the batch defers remaining rows.
+   Reopen the unsent list for a fresh preview. Set the web worker and proxy
+   timeout above measured delivery times. A socket timeout is not a hard
+   deadline for the whole SMTP handshake.
+5. Check history, inbox, original PDF and protected link. SMTP acceptance
+   does not establish inbox receipt. No local MIME copy is made for SMTP.
+   On interruption or ambiguous status investigate the existing attempt.
+   Never reset it to resend. Register payment separately by importing the
+   synthetic statement, checking the exact reference and confirming allocation.
+   Compare the parent balance with the financial register.
+6. Clear the setting and restart both services to return to local delivery.
+   Existing history and accepted-document access persist.
+
+This DEV profile does not activate production billing or automatic delivery.

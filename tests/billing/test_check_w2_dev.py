@@ -1,6 +1,7 @@
 import json
 import secrets
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 
 import pytest
 from cryptography.fernet import Fernet
@@ -150,3 +151,13 @@ def test_previous_schema_denied(profile):
     check()
     with pytest.raises(CommandError, match="migration"):
         check(pre=False)
+
+
+def test_dev_smtp_preflight(profile):
+    profile.W2_DEV_SMTP_VERIFIED_FROM = datetime(2026, 1, 1, tzinfo=UTC)
+    profile.EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+    profile.EMAIL_USE_TLS = profile.EMAIL_USE_SSL = False
+    with pytest.raises(CommandError, match="SMTP"):
+        check()
+    profile.EMAIL_USE_TLS = True
+    check()

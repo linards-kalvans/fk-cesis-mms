@@ -20,7 +20,7 @@
       </p>
     </div>
     <div class="row">
-      <span class="badge badge--neutral">Vietējais sintētiskais sūtījums</span>
+      <span class="badge badge--neutral">Testa rēķins</span>
     </div>
   </div>
 
@@ -35,14 +35,14 @@
           <div class="callout" style="margin-bottom:14px">
             <span class="callout__icon">i</span>
             <span>
-              Šis ir vietējs un sintētisks testa sūtījums. Adresāts un vienīgā saite
-              tiek noteikti serverī (aktuālais verificētais vecāka konts un SITE_URL).
-              Sūtījums nekad nenonāk pie īsta adresāta un neizmanto SMTP vai
-              pakalpojumu sniedzēju.
+              {% if smtp_preview %}Uz norādīto adresi tiks nosūtīts īsts e-pasts ar rēķina PDF (SMTP).
+              {% elif smtp_attempt %}Šis ir īsta e-pasta piegādes mēģinājums (SMTP).
+              {% else %}Vietējā testa piegāde. Vēstule paliek MMS testa vidē.
+              {% endif %}
             </span>
           </div>
 
-          {% if not recipient and not recipient_redacted %}
+          {% if not attempt and not recipient and not recipient_redacted %}
             <div class="callout callout--warn" style="margin-bottom:14px">
               <span class="callout__icon">i</span>
               <span>
@@ -60,12 +60,12 @@
               <tr><th>Rēķina numurs</th><td>{{ document.number_display }}</td></tr>
               <tr><th>Pārklātais mēnesis</th><td>{{ document.covered_month }}</td></tr>
               <tr><th>Summa</th><td class="num">{{ amount }}</td></tr>
-              <tr><th>Adresāts (sintētisks)</th><td>{% if recipient_redacted %}—{% else %}{{ recipient|default:"—" }}{% endif %}</td></tr>
+              <tr><th>Adresāts</th><td>{% if recipient_redacted %}—{% else %}{{ recipient|default:"—" }}{% endif %}</td></tr>
               {% if attempt %}
                 <tr>
                   <th>Piegādes statuss</th>
                   <td data-delivery-status="{{ attempt.status }}">
-                    {{ attempt.get_status_display }} ({{ attempt.status }})
+                    {{ attempt.delivery_label }} ({{ attempt.status }})
                   </td>
                 </tr>
               {% endif %}
@@ -76,7 +76,7 @@
             <div class="callout" style="margin-top:14px">
               <span class="callout__icon">i</span>
               <span>
-                Sintētiskais sinks ir pieņēmis sūtījumu. Tas nav apstiprinājums par
+                Sūtījums ir pieņemts. Tas nav apstiprinājums par
                 reālu piegādi un nemaina maksājuma statusu.
               </span>
             </div>
@@ -131,11 +131,14 @@
               <button type="button" class="btn btn-secondary" disabled>Piegādāt testa rēķinu</button>
             </form>
           {% else %}
-            <span class="hint">Solis 6 no 7 · viena sintētiskā piegāde</span>
+            <span class="hint">Solis 6 no 7 · viena piegāde</span>
             <span class="card__spacer"></span>
             <form method="post">
               {% csrf_token %}
-              <button type="submit" class="btn btn-red">Piegādāt testa rēķinu</button>
+              {% if smtp_preview %}
+              <input type="hidden" name="smtp_preview" value="{{ smtp_preview }}">
+              <button type="submit" class="btn btn-red">Nosūtīt īstu e-pastu (SMTP)</button>
+              {% else %}<button type="submit" class="btn btn-red">Piegādāt testa rēķinu</button>{% endif %}
             </form>
           {% endif %}
         </div>
@@ -156,7 +159,7 @@
                 <tbody>
                   {% for event in attempt_events %}
                     <tr data-delivery-event="{{ event.kind }}">
-                      <td>{{ event.get_kind_display }}</td>
+                      <td>{% if event.outcome_code == "smtp_accepted" %}SMTP serveris pieņēma{% else %}{{ event.get_kind_display }}{% endif %}</td>
                       <td><code>{{ event.token }}</code></td>
                       <td>{{ event.created_at|date:"d.m.Y H:i" }}</td>
                     </tr>
@@ -169,7 +172,7 @@
               </table>
             </div>
             <p class="hint" style="margin-top:12px">
-              Vēsturē redzamie iznākumi ir tikai vietējā atmiņas sinka rezultāti.
+              SMTP servera atbilde neapstiprina saņemšanu iesūtnē.
               Sintētiska pieņemšana nav reāla piegāde un nemaina maksājuma statusu.
             </p>
 
@@ -221,7 +224,7 @@
           <dt>Numurs</dt><dd>{{ document.number_display }}</dd>
           <dt>Mēnesis</dt><dd>{{ document.covered_month }}</dd>
           <dt>Summa</dt><dd>{{ amount }}</dd>
-          <dt>Statuss</dt><dd>{{ attempt.get_status_display|default:"Nav piegādāts" }}</dd>
+          <dt>Statuss</dt><dd>{{ attempt.delivery_label|default:"Nav piegādāts" }}</dd>
         </dl>
         {% if can_download_pdf %}
           <p class="hint" style="margin-top:10px">

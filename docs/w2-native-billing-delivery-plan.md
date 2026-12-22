@@ -82,6 +82,8 @@ D1 is a foundation rather than a complete user-facing workflow: splitting it out
 
 ### Staff-confirmed batch email in local TEST
 
+[TEST-DEV SMTP](w2-dev-integration.md#test-dev-email-to-verified-guardians) supports staff-confirmed individual and batch email to each verified guardian. The local-only steps below remain the default with SMTP disabled. The DEV journey covers issuance, original PDF delivery, statement matching, explicit allocation and register and portal totals.
+
 Open **Rēķini → Testa rēķinu piegāde** at `/hub/rekini/piegade/`. Staff with delivery permission but no access to the native invoice list have a direct **Rēķinu piegāde** link. Access requires `billing.deliver_native_invoice` and `NATIVE_INVOICE_TEST_DELIVERY_ENABLED`. Existing financial holds and delivery controls apply. No permission grants, background schedule or live transport are added.
 
 1. Choose **Bez piegādes mēģinājuma** and select individual invoices or all eligible invoices on the current page (up to 50). Check the reasons for any blocked rows. The list includes issued TEST documents regardless of the currently configured issuance series.

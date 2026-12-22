@@ -13,7 +13,7 @@
         {% elif phase == "result" %}Piegādes rezultāti
         {% else %}Testa rēķinu piegāde{% endif %}
       </h1>
-      <p class="page-sub">Testa vēstules ar PDF paliek MMS testa vidē.</p>
+      <p class="page-sub">{% if smtp %}Rindām ar atzīmi SMTP pēc apstiprināšanas nosūtīs īstu e-pastu ar rēķina PDF.{% else %}Testa rēķinu piegāde{% endif %}</p>
     </div>
   </div>
 
@@ -37,7 +37,7 @@
   {% elif phase == "preview" %}
     <p>Gatavi piegādei {{ ready_count }} no {{ rows|length }} rēķiniem.</p>
   {% elif phase == "result" %}
-    <p>Šajā apstiprinājumā testa pasts pieņēma {{ sent_count }} no {{ rows|length }} rēķiniem.</p>
+    <p>Šajā apstiprinājumā pieņemti {{ sent_count }} no {{ rows|length }} rēķiniem.</p>
   {% endif %}
 
   <div class="tablecard">
@@ -49,7 +49,7 @@
             <th>Rēķins</th>
             <th>Periods</th>
             <th class="num">Summa</th>
-            {% if phase == "preview" %}<th>Testa adrese</th>{% endif %}
+            {% if phase == "preview" %}<th>Adresāts</th>{% endif %}
             <th>Piegādes statuss</th>
             <th>Vēsture</th>
           </tr>
@@ -70,7 +70,7 @@
               <td data-label="Periods">{{ row.month }}</td>
               <td data-label="Summa" class="num">{{ row.amount }}</td>
               {% if phase == "preview" %}
-                <td data-label="Testa adrese">{{ row.recipient|default:"—" }}</td>
+                <td data-label="Adresāts">{{ row.recipient|default:"—" }}</td>
               {% endif %}
               <td data-label="Piegādes statuss">{{ row.label }}</td>
               <td data-label="Vēsture">
@@ -104,7 +104,7 @@
         <form method="post" action="{% url 'admin_hub:native-delivery-batch-confirm' %}">
           {% csrf_token %}
           <input type="hidden" name="preview_token" value="{{ preview_token }}">
-          <button type="submit" class="btn btn-red">Apstiprināt testa piegādi ({{ ready_count }})</button>
+          <button type="submit" class="btn btn-red">{% if smtp %}Nosūtīt īstu e-pastu (SMTP){% else %}Apstiprināt testa piegādi{% endif %} ({{ ready_count }})</button>
         </form>
       {% endif %}
     {% endif %}

@@ -202,7 +202,7 @@
                         <td>
                           {% if row.attempt %}
                             <span class="badge badge--sm badge--neutral" data-delivery-status="{{ row.attempt.status }}">
-                              {{ row.attempt.get_status_display }} ({{ row.attempt.status }})
+                              {{ row.attempt.delivery_label }} ({{ row.attempt.status }})
                             </span>
                           {% endif %}
                           {% if native_can_deliver or native_can_recover %}
@@ -312,7 +312,7 @@
                       <td>
                         {% if row.attempt %}
                           <span class="badge badge--sm badge--neutral" data-delivery-status="{{ row.attempt.status }}">
-                            {{ row.attempt.get_status_display }} ({{ row.attempt.status }})
+                            {{ row.attempt.delivery_label }} ({{ row.attempt.status }})
                           </span>
                         {% endif %}
                         <a class="btn btn-secondary btn-sm" href="{{ row.delivery_url }}">Piegādes vēsture</a>

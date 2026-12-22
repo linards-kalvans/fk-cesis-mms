@@ -1,6 +1,7 @@
 """Staff-selected first delivery of issued TEST documents through the D3 service."""
 
 from dataclasses import dataclass
+from time import monotonic
 
 from django.core import signing
 from django.db.models import Exists, OuterRef
@@ -47,6 +48,7 @@ class DeliveryRow:
     detail_url: str = ""
     recipient: str = ""
     sent_now: bool = False
+    smtp: bool = False
 
 
 def can_access(user):
@@ -100,7 +102,9 @@ def _row(doc, status, label, **kwargs):
 def _history(doc, attempt, created=False):
     accepted = attempt.status == NativeInvoiceDeliveryAttempt.Status.ACCEPTED
     label = attempt.get_status_display()
-    if accepted:
+    if attempt.outcome_code == "smtp_accepted":
+        label = "SMTP serveris pieņēma"
+    elif accepted:
         label = "Testa pasts pieņēma" if created else "Jau pieņemts testa pastā"
     return _row(doc, attempt.status, label, sent_now=created and accepted)
 
@@ -127,14 +131,15 @@ def inspect_rows(docs, *, preview=False):
             row = _blocked(doc, "invoice_voided" if doc.voided else pause)
         else:
             try:
-                prepared = delivery.prepare(doc)
+                prepared = delivery.prepare(doc, allow_smtp=True)
             except delivery.DeliveryRejected as exc:
                 row = _blocked(doc, exc.code)
             else:
                 row = _row(
                     doc,
                     "ready",
-                    "Gatavs testa piegādei",
+                    "Īsts e-pasts (SMTP)" if prepared.smtp else "Gatavs testa piegādei",
+                    smtp=prepared.smtp,
                     recipient=prepared.recipient if preview else "",
                 )
                 if preview:
@@ -174,6 +179,8 @@ def confirm_batch(token, *, actor, request):
         raise InvalidSelection
     docs = documents().defer("pdf_bytes").in_bulk(pk for pk, _ in selection)
     results = []
+    # Leave time for the response and for an in-flight SMTP submission.
+    deadline = monotonic() + 12
     for pk, fingerprint in selection:
         doc = docs.get(pk)
         if doc is None:
@@ -186,6 +193,8 @@ def confirm_batch(token, *, actor, request):
             results.append(_history(doc, attempt))
         elif not fingerprint:
             results.append(_row(doc, "blocked", "Izlaists priekšskatījumā"))
+        elif delivery.dev_smtp_configured() and monotonic() >= deadline:
+            results.append(_row(doc, "deferred", "Nav nosūtīts. Atlasiet vēlreiz."))
         else:
             results.append(_deliver_one(doc, fingerprint, actor, request))
     return results

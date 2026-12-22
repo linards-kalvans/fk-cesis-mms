@@ -492,6 +492,12 @@ class NativeInvoiceDeliveryAttempt(TimeStampedModel):
     class Meta:
         verbose_name = "native invoice test delivery attempt"
 
+    @property
+    def delivery_label(self) -> str:
+        if self.outcome_code == "smtp_accepted":
+            return "SMTP serveris pieņēma"
+        return str(self.get_status_display())
+
     def __str__(self) -> str:
         return f"{self.document_id} — {self.status}"
 
@@ -550,6 +556,8 @@ class NativeInvoiceDeliveryEvent(TimeStampedModel):
 
     @property
     def token(self) -> str:
+        if self.outcome_code.startswith("smtp_"):
+            return str(self.outcome_code)
         return str(self.TOKENS.get(self.kind, self.kind))
 
     def __str__(self) -> str:

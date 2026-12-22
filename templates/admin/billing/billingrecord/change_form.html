@@ -14,8 +14,7 @@
   <div class="module" style="margin-bottom:1rem">
     <h2>Testa rēķina piegāde</h2>
     <p class="help">
-      Vietējs un sintētisks testsūtījums: adresāts un saite tiek noteikti
-      serverī, un sūtījums nenonāk pie īsta adresāta.
+      Pirms apstiprināšanas pārbaudiet adresātu. SMTP režīmā rēķinu nosūta pa e-pastu.
     </p>
     {% for document in original.native_invoices.all %}
       <p><a href="{% url 'billing:native-delivery' document.pk %}">{{ document.number_display }} — {{ document.covered_month }}</a></p>
@@ -27,7 +26,6 @@
   <div class="module" style="margin-bottom:1rem">
     <h2>Piegādes vēsture</h2>
     <p class="help">
-      Vietējs un sintētisks testsūtījums ar jau noturīgu piegādes mēģinājumu.
       Šeit ir tikai izrakstīto TEST rēķinu piegādes vēsture.
     </p>
     {% for document in native_recovery_documents %}

@@ -363,7 +363,7 @@ def delivery_response(
             return recovery_scope_not_found()
 
     if request.method == "POST":
-        # The action is the only thing read from the body, and it can only ever
+        # Only the action and signed preview may
         # select one of the three server-side operations below. The recipient,
         # the link, the PDF and the attempt identity are all re-derived.
         action = (request.POST.get("action") or "deliver").strip().lower()
@@ -371,7 +371,20 @@ def delivery_response(
             return HttpResponse("action", status=400, content_type="text/plain")
         try:
             if action == "deliver":
-                native_delivery.deliver(document, actor=request.user, request=request)
+                fingerprint = None
+                if token := request.POST.get("smtp_preview"):
+                    try:
+                        actor_id, fingerprint = signing.loads(
+                            token, salt="w2.delivery.single", max_age=900
+                        )
+                    except signing.BadSignature:
+                        return _no_store(HttpResponse(status=409))
+                    if actor_id != request.user.pk:
+                        return _no_store(HttpResponse(status=409))
+                native_delivery.deliver(
+                    document, actor=request.user, request=request,
+                    expected_fingerprint=fingerprint,
+                )
             elif action == "retry":
                 native_delivery.retry_attempt(
                     document.pk,
@@ -397,18 +410,30 @@ def delivery_response(
         .prefetch_related("events")
         .first()
     )
-    # The synthetic recipient is only shown to a viewer who may actually send
+    # The recipient is only shown to a viewer who may actually send
     # (deliver). A recovery-only viewer (close/audit) sees it redacted.
     recipient = ""
+    smtp_preview = ""
     if can_deliver:
         try:
-            recipient = native_delivery.recipient_for(document)
+            if not attempt and native_delivery.is_test_document(document):
+                prepared = native_delivery.prepare(document, allow_smtp=True)
+                recipient = prepared.recipient
+                if prepared.smtp:
+                    smtp_preview = signing.dumps(
+                        (request.user.pk, prepared.fingerprint()), salt="w2.delivery.single"
+                    )
+            else:
+                recipient = native_delivery.recipient_for(document)
         except native_delivery.DeliveryRejected:
             recipient = ""
+    events = list(attempt.events.all()) if attempt else []
     context = {
         "document": document,
         "attempt": attempt,
-        "attempt_events": list(attempt.events.all()) if attempt else [],
+        "attempt_events": events,
+        "smtp_preview": smtp_preview,
+        "smtp_attempt": any(event.outcome_code.startswith("smtp_") for event in events),
         "recipient": recipient,
         "recipient_redacted": not can_deliver,
         "amount": native_issuance.format_money(

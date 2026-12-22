@@ -1,6 +1,7 @@
 """Regression coverage for staff-confirmed synthetic batch invoice delivery."""
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from threading import Barrier, Lock
 
 import pytest
@@ -507,3 +508,147 @@ def test_delivery_only_history_returns_to_overview(scenario, staff_client, setti
     assert f'href="{batch_url()}"' in history.content.decode()
     assert reverse("admin:billing_billingrecord_change", args=[scenario.pk]) not in history.content.decode()
     assert staff_client.get(batch_url()).status_code == 200
+
+
+@pytest.fixture
+def dev_invoice(scenario, settings):
+    settings.W2_NATIVE_ONLY = True
+    settings.W2_OPERATIONS_READY = settings.W2_DELIVERY_ENABLED = True
+    settings.NATIVE_INVOICE_SERIES = "TEST-DEV"
+    settings.W2_DEV_SMTP_VERIFIED_FROM = datetime(2026, 1, 1, tzinfo=UTC)
+    settings.EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+    settings.EMAIL_USE_TLS = True
+    settings.EMAIL_USE_SSL = False
+    account = scenario.member.guardian.parent_account
+    account.email = "owner+dev@example.org"
+    account.save(update_fields=["email"])
+    consume_verification_code(account.email)
+    return make_document(scenario, series="TEST-DEV")
+
+
+def test_dev_smtp_requires_preview(dev_invoice, staff_client, sender, monkeypatch):
+    sent = []
+    monkeypatch.setattr(mail.EmailMessage, "send", lambda self: sent.append(self) or 1)
+    with pytest.raises(native_delivery.DeliveryRejected):
+        native_delivery.deliver(dev_invoice, actor=sender)
+    response, data = confirmation(staff_client, dev_invoice)
+    assert "SMTP" in response.content.decode() and not sent
+    data["recipient"] = "other@example.org"
+    for _ in range(2):
+        result = staff_client.post(confirm_url(), data)
+        assert statuses(result)[dev_invoice.pk] == "accepted"
+    message, = sent
+    assert message.connection.timeout == 5
+    assert message.recipients() == ["owner+dev@example.org"]
+    assert message.attachments[0].content == PDF
+    assert native_delivery.portal_link(dev_invoice) in message.body
+    assert dev_invoice.delivery_attempt.outcome_code == "smtp_accepted"
+
+
+@pytest.mark.parametrize("setting,value", [
+    ("W2_DEV_SMTP_VERIFIED_FROM", None),
+    ("DEBUG", True),
+    ("W2_NATIVE_ONLY", False), ("EMAIL_USE_TLS", False),
+    ("EMAIL_BACKEND", "django.core.mail.backends.locmem.EmailBackend"),
+    ("NATIVE_INVOICE_SERIES", "TEST-W2"),
+])
+def test_dev_smtp_rechecks_gate(dev_invoice, staff_client, settings, setting, value, monkeypatch):
+    monkeypatch.setattr(mail.EmailMessage, "send", lambda self: pytest.fail("unexpected SMTP"))
+    _, data = confirmation(staff_client, dev_invoice)
+    setattr(settings, setting, value)
+    staff_client.post(confirm_url(), data)
+    assert not NativeInvoiceDeliveryAttempt.objects.exists()
+
+
+def test_dev_smtp_failure_is_not_retried(dev_invoice, staff_client, monkeypatch, caplog):
+    sent = []
+
+    def fail(message):
+        sent.append(message)
+        raise OSError("private SMTP detail")
+
+    monkeypatch.setattr(mail.EmailMessage, "send", fail)
+    _, data = confirmation(staff_client, dev_invoice)
+    for _ in range(2):
+        result = staff_client.post(confirm_url(), data)
+        assert statuses(result)[dev_invoice.pk] == "failed"
+    assert len(sent) == 1
+    assert "private SMTP detail" not in caplog.text
+    assert not native_delivery.retry_allowed(dev_invoice.delivery_attempt)
+
+
+def test_dev_smtp_requires_current_verified_owner(dev_invoice, staff_client, monkeypatch):
+    from apps.accounts.models import EmailVerificationCode
+
+    monkeypatch.setattr(mail.EmailMessage, "send", lambda self: pytest.fail("unexpected SMTP"))
+    _, data = confirmation(staff_client, dev_invoice)
+    EmailVerificationCode.objects.all().delete()
+    staff_client.post(confirm_url(), data)
+    assert not NativeInvoiceDeliveryAttempt.objects.exists()
+
+
+def test_dev_smtp_changed_guardian_snapshot_is_blocked(dev_invoice, staff_client, monkeypatch):
+    monkeypatch.setattr(mail.EmailMessage, "send", lambda self: pytest.fail("unexpected SMTP"))
+    guardian = dev_invoice.billing_record.member.guardian
+    guardian.family_name = "Different"
+    guardian.save(update_fields=["family_name"])
+    assert statuses(preview(staff_client, dev_invoice))[dev_invoice.pk] == "blocked"
+
+
+def test_dev_smtp_two_guardians_receive_only_their_own_pdf(dev_invoice, staff_client, monkeypatch):
+    from copy import copy
+
+    from apps.members.models import Member
+    from tests.support import make_guardian
+
+    other = copy(dev_invoice.billing_record)
+    other.pk = None
+    guardian = make_guardian(full_name="Second Family", email="second@example.net")
+    consume_verification_code(guardian.parent_account.email)
+    other.member = Member.objects.create(full_name="Second Child", guardian=guardian)
+    other.save(force_insert=True)
+    second = make_document(other, number=2, series="TEST-DEV", pdf=PDF + b"\n% second")
+    sent = []
+    monkeypatch.setattr(mail.EmailMessage, "send", lambda self: sent.append(self) or 1)
+    _, data = confirmation(staff_client, dev_invoice, second)
+    staff_client.post(confirm_url(), data)
+    assert [(m.recipients(), m.attachments[0].content) for m in sent] == [
+        (["owner+dev@example.org"], PDF),
+        (["second@example.net"], PDF + b"\n% second"),
+    ]
+
+
+def test_single_dev_smtp_stale_address(dev_invoice, staff_client, monkeypatch):
+    monkeypatch.setattr(mail.EmailMessage, "send", lambda self: pytest.fail("unexpected SMTP"))
+    url = reverse("billing:native-delivery", args=[dev_invoice.pk])
+    data = page(staff_client.get(url)).inputs
+    assert data["smtp_preview"]
+    account = dev_invoice.billing_record.member.guardian.parent_account
+    account.email = "replacement@example.net"
+    account.save(update_fields=["email"])
+    consume_verification_code(account.email)
+    assert staff_client.post(url, data).status_code == 409
+    assert not NativeInvoiceDeliveryAttempt.objects.exists()
+
+
+def test_dev_smtp_requires_new_proof(dev_invoice, staff_client, settings):
+    from django.utils import timezone
+
+    settings.W2_DEV_SMTP_VERIFIED_FROM = timezone.now()
+    assert statuses(preview(staff_client, dev_invoice))[dev_invoice.pk] == "blocked"
+    consume_verification_code(dev_invoice.billing_record.member.guardian.parent_account.email)
+    assert statuses(preview(staff_client, dev_invoice))[dev_invoice.pk] == "ready"
+
+
+def test_dev_smtp_slow_batch_defers_unsent(dev_invoice, staff_client, monkeypatch):
+    second = make_document(dev_invoice.billing_record, month="2026-06", number=2, series="TEST-DEV")
+    sent = []
+    monkeypatch.setattr(mail.EmailMessage, "send", lambda self: sent.append(self) or 1)
+    monkeypatch.setattr(native_delivery_batch, "monotonic", lambda: len(sent) * 15)
+    _, data = confirmation(staff_client, dev_invoice, second)
+    response = staff_client.post(confirm_url(), data)
+    assert statuses(response) == {dev_invoice.pk: "accepted", second.pk: "deferred"}
+    assert not NativeInvoiceDeliveryAttempt.objects.filter(document=second).exists()
+    _, data = confirmation(staff_client, second)
+    staff_client.post(confirm_url(), data)
+    assert len(sent) == 2

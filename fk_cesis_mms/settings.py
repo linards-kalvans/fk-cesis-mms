@@ -6,6 +6,7 @@ Task 1: minimal scaffold. Full settings will be fleshed out in later tasks.
 
 import os
 import sys
+from datetime import datetime
 from urllib.parse import urlparse
 
 import dj_database_url
@@ -254,8 +255,7 @@ NATIVE_INVOICE_SERIES = os.environ.get("NATIVE_INVOICE_SERIES", "")
 
 # Native invoice synthetic test delivery (W2 D3). Off by default: the local,
 # test-only delivery endpoint fails closed (404) until this is explicitly
-# enabled. Delivery never reaches SMTP or a provider — the sink is hardwired to
-# Django's in-memory backend regardless of EMAIL_BACKEND.
+# enabled. Only signed TEST-DEV previews can opt into W2_DEV_SMTP_VERIFIED_FROM.
 NATIVE_INVOICE_TEST_DELIVERY_ENABLED = (
     os.environ.get("NATIVE_INVOICE_TEST_DELIVERY_ENABLED", "false").lower()
     in {"1", "true", "yes"}
@@ -445,6 +445,16 @@ W2_FINANCIAL_PAUSED = _w2_switch("W2_FINANCIAL_PAUSED")
 W2_OPERATIONS_READY = _w2_switch("W2_OPERATIONS_READY")
 W2_ISSUANCE_ENABLED = _w2_switch("W2_ISSUANCE_ENABLED")
 W2_DELIVERY_ENABLED = _w2_switch("W2_DELIVERY_ENABLED")
+W2_DEV_SMTP_VERIFIED_FROM = None
+if _smtp_start := os.getenv("W2_DEV_SMTP_VERIFIED_FROM"):
+    try:
+        W2_DEV_SMTP_VERIFIED_FROM = datetime.fromisoformat(_smtp_start)
+        if W2_DEV_SMTP_VERIFIED_FROM.tzinfo is None:
+            raise ValueError
+    except ValueError:
+        raise ImproperlyConfigured(
+            "W2_DEV_SMTP_VERIFIED_FROM requires an ISO timestamp with time zone"
+        ) from None
 W2_TEST_MAIL_DIRECTORY = os.getenv("W2_TEST_MAIL_DIRECTORY", "")
 
 if W2_NATIVE_ONLY and (
@@ -453,7 +463,8 @@ if W2_NATIVE_ONLY and (
 ):
     raise ImproperlyConfigured("Remove legacy provider configuration before native startup")
 if not W2_NATIVE_ONLY and (
-    W2_OPERATIONS_READY or W2_ISSUANCE_ENABLED or W2_DELIVERY_ENABLED or W2_TEST_MAIL_DIRECTORY
+    W2_DEV_SMTP_VERIFIED_FROM
+    or W2_OPERATIONS_READY or W2_ISSUANCE_ENABLED or W2_DELIVERY_ENABLED or W2_TEST_MAIL_DIRECTORY
 ):
     raise ImproperlyConfigured("W2 operating switches require W2_NATIVE_ONLY")
 

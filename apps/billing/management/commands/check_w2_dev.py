@@ -36,6 +36,8 @@ def check_profile(expected_mode: str) -> None:
         raise CommandError("W2 mode or legacy provider fence mismatch")
     validate_dev_config(settings)
     native_delivery.site_origin()
+    if settings.W2_DEV_SMTP_VERIFIED_FROM and not native_delivery.dev_smtp_configured():
+        raise CommandError("Invalid TEST-DEV invoice SMTP configuration")
     if (
         settings.DEBUG
         or settings.SECRET_KEY.startswith("django-insecure-")

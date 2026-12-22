@@ -1,10 +1,10 @@
-"""One persistent synthetic invoice-to-register cycle on the TEST-DEV series."""
+"""Persistent TEST-DEV invoice-to-register cycles through local and SMTP mail."""
 
 import csv
 import io
 import json
 import secrets
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from email import policy
 from email.parser import BytesParser
@@ -59,22 +59,38 @@ REGISTER_QUERY = {
 }
 
 
-@pytest.fixture
-def sink(settings, tmp_path, monkeypatch):
+@pytest.fixture(params=[False, True], ids=["local", "smtp"])
+def sink(settings, tmp_path, monkeypatch, request):
+    smtp = request.param
+    outgoing = []
+
     def forbidden(*args, **kwargs):
         pytest.fail("unexpected provider or SMTP call")
 
+    def capture(backend, messages):
+        outgoing.extend(message.message().as_bytes() for message in messages)
+        return len(messages)
+
     monkeypatch.setattr("requests.sessions.Session.request", forbidden)
     monkeypatch.setattr(
-        "django.core.mail.backends.smtp.EmailBackend.send_messages", forbidden
+        "django.core.mail.backends.smtp.EmailBackend.send_messages",
+        capture if smtp else forbidden,
     )
     settings.EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+    settings.EMAIL_USE_TLS = True
+    settings.EMAIL_USE_SSL = False
+    settings.DEBUG = False
+    settings.INVOICE_PROVIDER_MODE = "stub"
+    settings.INVOICE_NINJA_API_KEY = ""
+    settings.INVOICE_NINJA_API_URL = ""
+    settings.BILLING_AUTOSEND_ENABLED = False
     settings.W2_NATIVE_ONLY = True
     settings.W2_FINANCIAL_PAUSED = False
     settings.W2_RECOVERY_REQUIRED = False
     settings.W2_OPERATIONS_READY = True
     settings.W2_ISSUANCE_ENABLED = True
     settings.W2_DELIVERY_ENABLED = True
+    settings.W2_DEV_SMTP_VERIFIED_FROM = datetime(2026, 1, 1, tzinfo=UTC) if smtp else None
     settings.NATIVE_INVOICE_SERIES = "TEST-DEV"
     settings.AGREEMENT_DOCUMENT_MODE = "local"
     settings.NATIVE_INVOICE_TEST_DELIVERY_ENABLED = True
@@ -111,11 +127,12 @@ def sink(settings, tmp_path, monkeypatch):
     settings.W2_TEST_MAIL_DIRECTORY = str(path)
     settings.SITE_URL = "https://club.example.invalid"
     call_command("check_w2_dev", expected_mode="test")
-    return path
+    return path, outgoing, smtp
 
 
-def family(label, discount, plan):
-    email = f"w2-dev-family-{label}@example.invalid"
+def family(label, discount, plan, *, smtp=False):
+    domain = "example.org" if smtp else "example.invalid"
+    email = f"w2-dev-family-{label}@{domain}"
     guardian = make_guardian(full_name=f"TEST Family {label}", email=email)
     account = verify_one_time_code(email, issue_one_time_code(email))
     assert account.pk == guardian.parent_account_id
@@ -169,6 +186,7 @@ def assert_register(client):
 
 @pytest.mark.django_db(transaction=True)
 def test_persistent_synthetic_lifecycle(sink, caplog):
+    mail_directory, outgoing, smtp = sink
     _, issuer = grant("test-dev-issuer", "issue_native_invoice")
     _, sender = grant("test-dev-sender", "deliver_native_invoice")
     importer, import_client = grant(
@@ -191,7 +209,7 @@ def test_persistent_synthetic_lifecycle(sink, caplog):
             first_installment_month=5,
             skip_months="7,12",
         )
-        discounted, owner_account = family("a", Decimal("60"), plan)
+        discounted, owner_account = family("a", Decimal("60"), plan, smtp=smtp)
         zero, other_account = family("b", Decimal("300"), plan)
         owner, other = parent(owner_account), parent(other_account)
         inputs, download, pdf, _ = issue(issuer, discounted, "2026-05")
@@ -200,22 +218,33 @@ def test_persistent_synthetic_lifecycle(sink, caplog):
         assert doc.amount == 80
         assert NativeInvoiceDocument.objects.get(billing_record=zero).amount == 0
         _, delivery_inputs = confirmation(sender, doc)
+        assert not outgoing and not list(mail_directory.glob("*.eml"))
+        if smtp:
+            assert delivery_inputs["smtp_preview"]
         assert send(sender, doc, delivery_inputs).status_code in (200, 302, 303)
-        (mime_path,) = sink.glob("*.eml")
-        assert S_IMODE(mime_path.stat().st_mode) == 0o600
-        mime_bytes = mime_path.read_bytes()
+        if smtp:
+            (mime_bytes,) = outgoing
+            assert not list(mail_directory.glob("*.eml"))
+            assert NativeInvoiceDeliveryAttempt.objects.get().outcome_code == "smtp_accepted"
+        else:
+            (mime_path,) = mail_directory.glob("*.eml")
+            assert S_IMODE(mime_path.stat().st_mode) == 0o600
+            mime_bytes = mime_path.read_bytes()
         message = BytesParser(policy=policy.default).parsebytes(mime_bytes)
         assert message["To"] == owner_account.email
         (attachment,) = message.iter_attachments()
         assert attachment.get_payload(decode=True) == pdf
+        parent_download = reverse("billing:native-parent-download", args=[doc.pk])
+        assert f"https://club.example.invalid{parent_download}" in message.get_body().get_content()
 
         data = statement(
             transaction(BANK_REFERENCE, "40.00").replace(
-                "TEST-W2-001", PRIVATE_SENTINEL
+                "TEST-W2-001", doc.number_display if smtp else PRIVATE_SENTINEL
             )
         )
         preview = bank.preview_statement(actor=importer, source=BANK_SOURCE, raw=data)
         assert NativePaymentReceipt.objects.count() == 0
+        assert preview.receipts[0].suggested_document == (doc if smtp else None)
         bank.confirm_statement(actor=importer, token=preview.token, data=data)
         receipt = NativePaymentReceipt.objects.get()
         assert not receipt.allocations.exists()
@@ -243,8 +272,12 @@ def test_persistent_synthetic_lifecycle(sink, caplog):
         sender = Client()
         sender.force_login(user_model.objects.get(username="test-dev-sender"))
         assert send(sender, doc, delivery_inputs).status_code in (200, 302, 303, 409)
-        assert list(sink.glob("*.eml")) == [mime_path]
-        assert mime_path.read_bytes() == mime_bytes
+        if smtp:
+            assert outgoing == [mime_bytes]
+            assert not list(mail_directory.glob("*.eml"))
+        else:
+            assert list(mail_directory.glob("*.eml")) == [mime_path]
+            assert mime_path.read_bytes() == mime_bytes
         importer = user_model.objects.get(pk=importer.pk)
         imported = bank.preview_statement(actor=importer, source=BANK_SOURCE, raw=data)
         assert [row.action for row in imported.receipts] == ["existing"]
@@ -263,7 +296,8 @@ def test_persistent_synthetic_lifecycle(sink, caplog):
         original_response = import_client.get(original_url)
         assert original_response.status_code == 200 and body(original_response) == data
         assert other.get(original_url).status_code in (302, 403, 404)
-        assert Client().get(f"/media/w2-mail/{mime_path.name}").status_code == 404
+        if not smtp:
+            assert Client().get(f"/media/w2-mail/{mime_path.name}").status_code == 404
         assert Client().get(f"/media/{doc.number_display}.pdf").status_code == 404
         assert Client().get("/media/synthetic.xml").status_code == 404
 
@@ -272,7 +306,6 @@ def test_persistent_synthetic_lifecycle(sink, caplog):
         values = finance_rows(owner.get(portal))[doc.number_display]
         assert amounts(values) == {"paid": 40, "balance": 40, "credits": 0}
         assert doc.number_display not in finance_rows(other.get(portal))
-        parent_download = reverse("billing:native-parent-download", args=[doc.pk])
         assert body(owner.get(parent_download)) == pdf
         assert other.get(parent_download).status_code in (403, 404)
         assert_register(exporter)

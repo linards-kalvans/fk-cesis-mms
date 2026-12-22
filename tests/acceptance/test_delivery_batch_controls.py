@@ -1,5 +1,6 @@
 """Synthetic batch delivery through a real browser at phone and desktop widths."""
 
+from datetime import UTC, datetime
 from email import policy
 from email.parser import BytesParser
 
@@ -10,6 +11,7 @@ from django.urls import reverse
 from tests.acceptance.w2_native.test_native_issuance import browser_path
 from tests.billing.test_native_delivery import (
     PDF,
+    consume_verification_code,
     make_document,
     scenario as scenario,
     staff as staff,
@@ -19,8 +21,9 @@ from tests.billing.test_native_delivery import (
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("width", (390, 1440))
+@pytest.mark.parametrize("smtp", (False, True))
 def test_delivery_batch_browser(
-    live_server, scenario, staff_client, settings, tmp_path, width
+    live_server, scenario, staff_client, settings, tmp_path, width, smtp, monkeypatch
 ):
     from apps.billing.models import NativeInvoiceDeliveryAttempt
 
@@ -30,8 +33,27 @@ def test_delivery_batch_browser(
     settings.W2_NATIVE_ONLY = width == 390
     settings.W2_OPERATIONS_READY = True
     settings.W2_DELIVERY_ENABLED = True
-    first = make_document(scenario, month="2026-05", number=1)
-    second = make_document(scenario, month="2026-06", number=2)
+    outgoing = []
+    if smtp:
+        settings.W2_NATIVE_ONLY = True
+        settings.NATIVE_INVOICE_SERIES = "TEST-DEV"
+        settings.W2_DEV_SMTP_VERIFIED_FROM = datetime(2026, 1, 1, tzinfo=UTC)
+        settings.EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+        settings.EMAIL_USE_TLS = True
+        settings.EMAIL_USE_SSL = False
+        account = scenario.member.guardian.parent_account
+        account.email = "guardian+test@example.org"
+        account.save(update_fields=["email"])
+        consume_verification_code(account.email)
+        monkeypatch.setattr(
+            "django.core.mail.backends.smtp.EmailBackend.send_messages",
+            lambda self, messages: outgoing.extend(messages) or len(messages),
+        )
+    series = settings.NATIVE_INVOICE_SERIES
+    first = make_document(scenario, month="2026-05", number=1, series=series)
+    second = make_document(scenario, month="2026-06", number=2, series=series)
+    if smtp:
+        single = make_document(scenario, month="2026-08", number=3, series=series)
     with sync_playwright() as manager:
         browser = manager.chromium.launch(headless=True, executable_path=browser_path())
         context = browser.new_context(viewport={"width": width, "height": 900})
@@ -45,6 +67,15 @@ def test_delivery_batch_browser(
             ]
         )
         page = context.new_page()
+        if smtp:
+            page.goto(live_server.url + reverse("billing:native-delivery", args=[single.pk]))
+            assert page.locator("input[name=smtp_preview]").input_value()
+            assert not outgoing
+            page.get_by_role("button", name="Nosūtīt īstu e-pastu").click()
+            page.locator('[data-delivery-status="accepted"]').wait_for(timeout=5000)
+            page.reload()
+            assert "SMTP serveris pieņēma" in page.content()
+            assert len(outgoing) == 1
         page.goto(live_server.url + reverse("admin_hub:invoices"))
         page.get_by_role("link", name="Testa rēķinu piegāde").click()
         assert page.url.endswith(reverse("admin_hub:native-delivery-batch"))
@@ -59,6 +90,9 @@ def test_delivery_batch_browser(
         assert page.locator("input[name=preview_token]").input_value()
         page.add_style_tag(path="static/admin_hub/hub.css")
         assert page.evaluate("document.documentElement.scrollWidth") <= width
+        if smtp:
+            assert page.get_by_role("button", name="Nosūtīt īstu e-pastu").is_visible()
+            assert len(outgoing) == 1
         page.locator("form:has(input[name=preview_token]) button[type=submit]").click()
         page.add_style_tag(path="static/admin_hub/hub.css")
         assert page.evaluate("document.documentElement.scrollWidth") <= width
@@ -72,6 +106,13 @@ def test_delivery_batch_browser(
         == 2
     )
     messages = list(mail_dir.glob("*.eml"))
+    if smtp:
+        assert not messages
+        assert len(outgoing) == 3
+        for item in outgoing:
+            assert item.recipients() == ["guardian+test@example.org"]
+            assert item.attachments[0].content == PDF
+        return
     assert len(messages) == 2
     for path in messages:
         message = BytesParser(policy=policy.default).parsebytes(path.read_bytes())
