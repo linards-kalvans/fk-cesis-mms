@@ -173,14 +173,14 @@
 
 {% if native_deliveries %}
 <div class="fk-section-head">
-  <h2>Vietējie testa rēķini</h2>
+  <h2>{% if native_deliveries.0.is_local %}Rēķini{% else %}Vietējie testa rēķini{% endif %}</h2>
 </div>
 <section class="fk-invoice-groups">
   {% if native_summary %}
   <div class="fk-family-summary">
     <h3>Ģimenes kopsavilkums</h3>
     {% include "parent_ui/includes/invoice_amounts.html" with amounts=native_summary only %}
-    <p>Apkopoti tikai šeit redzamie testa rēķini eiro. Ja maksājums vēl nav piesaistīts rēķinam, tas atlikumā nav ņemts vērā.</p>
+    <p>Apkopoti tikai šeit redzamie {% if not native_deliveries.0.is_local %}testa {% endif %}rēķini eiro. Ja maksājums vēl nav piesaistīts rēķinam, tas atlikumā nav ņemts vērā.</p>
   </div>
   {% endif %}
   {% for row in native_deliveries %}
@@ -205,7 +205,7 @@
     {% endif %}
     {% else %}
     <p class="fk-invoice-muted">
-      Šis ir vietējs sintētisks testa rēķins. Maksājuma statuss nav pārbaudīts.
+      {% if not row.is_local %}Šis ir vietējs sintētisks testa rēķins. {% endif %}Maksājuma statuss nav pārbaudīts.
     </p>
     {% endif %}
     <a class="fk-button fk-button--secondary fk-button--small" href="{{ row.download_url }}">Lejupielādēt rēķinu</a>

@@ -46,6 +46,8 @@ from weasyprint import HTML
 from weasyprint.text.fonts import FontConfiguration
 from weasyprint.urls import FatalURLFetchingError, URLFetcherResponse
 
+from apps.billing.club import SWEDBANK_IBAN
+
 # The PDF stack is loaded at import time. WeasyPrint's import performs native
 # library discovery (cffi -> ctypes.util.find_library -> ldconfig), i.e.
 # third-party import work, not rendering. Keeping it here leaves the audited
@@ -81,7 +83,7 @@ APPROVED_FIELDS: Mapping[str, str] = MappingProxyType(
         "seller_web": "www.fkcesis.lv",
         "bank_name": "AS Swedbank",
         "bank_swift": "HABALV22",
-        "bank_iban": "LV79HABA0551054670511",
+        "bank_iban": SWEDBANK_IBAN,
         "invoice_number": "PARAUGS-0000",
         "guardian_name": "Līga Parauga",
         "child_name": "Rūdis Paraugs",

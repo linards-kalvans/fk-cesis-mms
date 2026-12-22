@@ -16,6 +16,7 @@ class W2ExceptionReporterFilter(SafeExceptionReporterFilter):
                 *W2TestConfig.__required_keys__,
                 "W2_TEST_CONFIG_FILE",
                 "W2_TEST_MAIL_DIRECTORY",
+                "LOCAL_BILLING_IBAN",
             )
         ),
         flags=re.IGNORECASE,

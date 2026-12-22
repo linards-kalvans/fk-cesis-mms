@@ -77,6 +77,7 @@ from apps.billing.models import (
     NativeInvoiceDeliveryEvent,
     NativeInvoiceDocument,
 )
+from apps.billing import native_issuance
 from apps.billing.native_issuance import SERIES_PATTERN, configured_series
 from apps.core.audit import record_audit_event
 from apps.core.models import AuditEvent
@@ -167,7 +168,10 @@ class PreparedDelivery:
 
 def delivery_enabled() -> bool:
     """True only when the local test-delivery gate is explicitly enabled."""
-    return bool(getattr(settings, "NATIVE_INVOICE_TEST_DELIVERY_ENABLED", False))
+    return bool(
+        not settings.LOCAL_BILLING_ENABLED
+        and getattr(settings, "NATIVE_INVOICE_TEST_DELIVERY_ENABLED", False)
+    )
 
 
 def _require_delivery_operation(*, send: bool = True) -> None:
@@ -209,20 +213,19 @@ def is_test_document(document) -> bool:
 
 
 def delivery_allowed_for(document) -> bool:
-    """The gate + TEST-series boundary shared by the listing and the download."""
+    """The gate and series boundary for synthetic delivery."""
     return delivery_enabled() and is_test_document(document)
 
 
 def parent_can_read(document, account) -> bool:
-    """One access rule for a delivered document, checked live per request.
-
-    The gate must be on, the document must stay inside the TEST series, the
-    account must be active, it must currently own the document through
-    ParentAccount → Guardian → Member → BillingRecord, and the single delivery
-    attempt must have been accepted by the synthetic sink. Anything else —
-    including an inactive account holding an existing session — fails closed.
-    """
-    if not delivery_allowed_for(document):
+    """Authorize a verified owner for an issued local PDF or accepted TEST PDF."""
+    local = settings.LOCAL_BILLING_ENABLED
+    eligible = (
+        native_issuance.series_allowed(document.series)
+        if local
+        else delivery_allowed_for(document)
+    )
+    if not eligible:
         return False
     if account is None or not getattr(account, "is_active", False):
         return False
@@ -235,12 +238,12 @@ def parent_can_read(document, account) -> bool:
         canonical_pdf(document)
     except DeliveryRejected:
         return False
-    return bool(
-        NativeInvoiceDeliveryAttempt.objects.filter(
-            document=document,
-            status=NativeInvoiceDeliveryAttempt.Status.ACCEPTED,
-        ).exists()
-    )
+    if local:
+        return True
+    return bool(NativeInvoiceDeliveryAttempt.objects.filter(
+        document=document,
+        status=NativeInvoiceDeliveryAttempt.Status.ACCEPTED,
+    ).exists())
 
 
 # ---------------------------------------------------------------------------
@@ -521,7 +524,8 @@ def _audit_delivery(document, actor, request, outcome: str) -> bool:
 
 def dev_smtp_configured() -> bool:
     return bool(
-        settings.W2_DEV_SMTP_VERIFIED_FROM is not None
+        not settings.LOCAL_BILLING_ENABLED
+        and settings.W2_DEV_SMTP_VERIFIED_FROM is not None
         and settings.W2_NATIVE_ONLY is True
         and settings.DEBUG is False
         and configured_series() == "TEST-DEV"

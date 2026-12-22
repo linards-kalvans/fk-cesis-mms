@@ -143,7 +143,7 @@ def _parse_config(data: bytes) -> W2TestConfig:
     evidence = config["NATIVE_INVOICE_TEST_EVIDENCE_FIXTURES"]
     termination = config["NATIVE_INVOICE_TEST_TERMINATION_FIXTURES"]
     if not sources or any(
-        not _matches(_SOURCE, source) or not _valid_text(label)
+        not _matches(_SOURCE, source) or source.casefold().startswith("local:") or not _valid_text(label)
         for source, label in sources.items()
     ):
         raise _config_error("contains invalid reconciliation sources")

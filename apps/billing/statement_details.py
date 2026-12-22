@@ -22,7 +22,7 @@ def audit(actor, original):
         actor_label="",
         target_type="native_statement_import",
         target_id=str(original.statement_id),
-        target_repr="TEST payment details",
+        target_repr="payment details",
         metadata={},
         ip_address=None,
         user_agent="",

@@ -1,5 +1,7 @@
 # W2 Native Financial Administration — Phase A Delivery Plan
 
+**22 December 2026 local billing change.** [Local billing](local-billing.md) adds an opt-in real-data profile alongside the existing TEST workflow. The supplied DEV acceptance report is a conditional pass on an unverified revision. It reconciled €240 issued less €40 allocated to €200 outstanding. Original byte comparisons, completed delivery replay, CSV and restricted staff checks remain open on DEV. Manual overrides left automatic discounts unverified. No live activation, SMTP approval or deployment is recorded here.
+
 **21 December 2026 scope update.** The owner dropped upfront invoicing from W2, including D10. Earlier upfront proposals below are historical. Existing billing records and advisory preflight figures remain available. Never convert an upfront obligation into monthly charges automatically.
 
 **Owner LAN TEST acceptance, 21 December 2026.** The owner reported all nine financial integrity checks passed on the isolated staff instance on port 8768. The [acceptance record](w2-readiness.md#financial-integrity-candidate) covers the candidate committed on local `dev` as `35f1856`, including billing migrations 0035 and 0036. Formal F1, accountant approval, deployment and live activation remain open.

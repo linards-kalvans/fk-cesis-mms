@@ -38,7 +38,11 @@ def _not_found() -> HttpResponse:
 
 
 def _rejected(exc: register.RegisterRejected) -> HttpResponse:
-    message = exc.code
+    from apps.billing.controls import staff_message
+
+    message = staff_message(exc.code)
+    if exc.code == "invoice_series_missing":
+        message = "Trūkst vēsturiskas rēķinu sērijas. Pārbaudiet sērijas iestatījumus."
     if exc.code == "receipt_source_missing":
         message = "Trūkst vēsturiska maksājuma avota. Lūdziet operatoram atjaunot avota iestatījumus."
     return _no_store(

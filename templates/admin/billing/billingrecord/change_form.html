@@ -10,7 +10,7 @@
             formmethod="post">Apstiprināt ierakstu</button>
   </div>
   {% endif %}
-  {% if native_delivery_allowed and original %}
+  {% if native_delivery_allowed and original and not local_billing_enabled %}
   <div class="module" style="margin-bottom:1rem">
     <h2>Testa rēķina piegāde</h2>
     <p class="help">
@@ -22,7 +22,7 @@
       <p>Nav izrakstītu native rēķinu.</p>
     {% endfor %}
   </div>
-  {% elif native_recovery_documents %}
+  {% elif native_recovery_documents and not local_billing_enabled %}
   <div class="module" style="margin-bottom:1rem">
     <h2>Piegādes vēsture</h2>
     <p class="help">

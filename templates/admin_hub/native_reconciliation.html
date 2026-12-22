@@ -1,13 +1,13 @@
 {% extends "admin_hub/base_hub.html" %}
 {% block hub_page_class %}finance{% endblock %}
 
-{% block hub_title %}FK Cēsis Admin — Bankas ieņēmumu saskaņošana (TEST){% endblock %}
+{% block hub_title %}FK Cēsis Admin — Bankas ieņēmumu saskaņošana{% if not local_billing_enabled %} (TEST){% endif %}{% endblock %}
 
 {% block hub_content %}
   <div class="page-head">
     <div>
       <h1 class="page-title">Bankas ieņēmumu saskaņošana</h1>
-      <p class="page-sub">TEST · Sadaliet saņemtos maksājumus pa rēķiniem vai reģistrējiet jaunu ieņēmumu.</p>
+      <p class="page-sub">{% if not local_billing_enabled %}TEST · {% endif %}Sadaliet saņemtos maksājumus pa rēķiniem vai reģistrējiet jaunu ieņēmumu.</p>
     </div>
     {% if receipt %}
       <div>
@@ -19,7 +19,7 @@
   {% if not gate_open %}
     <div class="callout callout--warn" style="margin-bottom:16px">
       <span class="callout__icon">i</span>
-      <span>D5 saskaņošana šobrīd ir slēgta (nepieciešams ieslēgts režīms, TEST sērija un avotu kartējums).</span>
+      <span>{% if local_billing_enabled %}Maksājumu saskaņošana šobrīd nav pieejama.{% else %}D5 saskaņošana šobrīd ir slēgta (nepieciešams ieslēgts režīms, TEST sērija un avotu kartējums).{% endif %}</span>
     </div>
   {% endif %}
 
@@ -114,7 +114,7 @@
                   {% endif %}
                 </tr>
               {% empty %}
-                <tr><td colspan="5" class="muted">Nav izsniegtu TEST rēķinu.</td></tr>
+                <tr><td colspan="5" class="muted">Nav izsniegtu {% if not local_billing_enabled %}TEST {% endif %}rēķinu.</td></tr>
               {% endfor %}
             </tbody>
           </table>
@@ -291,7 +291,7 @@
           </div>
           <div class="field-inline">
             <label for="d5-reference">Darījuma atsauce</label>
-            <input placeholder="fixture:…" id="d5-reference" type="text" name="reference" value="" autocomplete="off" required>
+            <input {% if not local_billing_enabled %}placeholder="fixture:…" {% endif %}id="d5-reference" type="text" name="reference" value="" autocomplete="off" required>
           </div>
           <div class="field-inline">
             <label for="d5-amount">Summa</label>
@@ -307,6 +307,12 @@
             <label for="d5-value-date">Vērtības datums</label>
             <input id="d5-value-date" type="date" name="value_date" value="" required>
           </div>
+          {% if local_billing_enabled %}
+          <label><input type="checkbox" name="distinct_from_bank" value="yes">
+            Ja bankas izrakstā ir tāda pati summa šajā datumā, esmu pārbaudījis,
+            ka šis ir cits maksājums.
+          </label>
+          {% endif %}
           <button type="submit" class="btn btn-primary">Reģistrēt ieņēmumu</button>
         </form>
       </div>

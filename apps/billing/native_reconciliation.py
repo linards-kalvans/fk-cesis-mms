@@ -1,6 +1,6 @@
-"""Local TEST-only manual payment reconciliation (W2 D5).
+"""Local manual payment reconciliation (W2 D5).
 
-This module owns the durable synthetic receipt ledger and its two dependent
+This module owns the durable receipt ledger and its two dependent
 append-only rows (:class:`NativePaymentReceipt`, :class:`NativePaymentAllocation`
 and :class:`NativePaymentAllocationReversal`), the signed previews and the
 single-writer allocation/reversal operations.
@@ -70,6 +70,9 @@ _AMOUNT_PATTERN = re.compile(r"^[0-9]{1,9}(?:[.,][0-9]{1,2})?$")
 _DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ID_PATTERN = re.compile(r"^[0-9]{1,19}$")
 MAX_ID = 2**63 - 1
+LOCAL_SOURCE_PREFIX = "local:"
+_LOCAL_MANUAL_REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,63}")
+_SENSITIVE_REFERENCE = re.compile(r"[A-Za-z]{2}[0-9]{2}[A-Za-z0-9]{11,34}|[0-9]{11,34}")
 
 
 class ReconciliationRejected(Exception):
@@ -146,14 +149,24 @@ def configured_sources() -> dict[str, str]:
             continue
         if not key or key != key.strip() or len(key) > 255:
             continue
+        if key.casefold().startswith(LOCAL_SOURCE_PREFIX) != settings.LOCAL_BILLING_ENABLED:
+            continue
         if not label.strip():
             continue
         result[key] = label
     return result
 
 
+def source_partition(queryset):
+    """Keep real and synthetic receipt histories in separate namespaces."""
+    namespace = {"source__istartswith": LOCAL_SOURCE_PREFIX}
+    if settings.LOCAL_BILLING_ENABLED:
+        return queryset.filter(**namespace)
+    return queryset.exclude(**namespace)
+
+
 def reconciliation_boundary_open() -> bool:
-    """True only for the explicit local TEST gate, series and source map."""
+    """Require the feature gate, an invoice series and configured receipt sources."""
     return bool(
         reconciliation_enabled()
         and native_issuance.configured_series()
@@ -305,7 +318,13 @@ def _valid_reference(value: Any) -> str:
         raise ReconciliationRejected("reference_invalid", 422)
     if any(ord(char) < 32 for char in value):
         raise ReconciliationRejected("reference_invalid", 422)
-    if not value.startswith("fixture:") or len(value) <= len("fixture:"):
+    if settings.LOCAL_BILLING_ENABLED:
+        if (
+            not _LOCAL_MANUAL_REFERENCE.fullmatch(value)
+            or _SENSITIVE_REFERENCE.search(re.sub(r"[._/-]", "", value))
+        ):
+            raise ReconciliationRejected("reference_invalid", 422)
+    elif not value.startswith("fixture:") or len(value) <= len("fixture:"):
         raise ReconciliationRejected("reference_invalid", 422)
     return value
 
@@ -373,7 +392,7 @@ def _eligibility_error(
     if not series:
         return "series_unavailable"
     if (
-        not native_corrections.is_test_document(document)
+        not native_issuance.series_allowed(document.series)
         or document.series != series
     ):
         return "wrong_series"
@@ -758,6 +777,7 @@ def record_receipt(
     amount: Any,
     currency: Any,
     value_date: Any,
+    distinct_from_bank: bool = False,
     request: Any = None,
 ) -> NativePaymentReceipt:
     _require_boundary()
@@ -806,6 +826,18 @@ def record_receipt(
                 raise ReconciliationRejected("receipt_identity_conflict", 409)
             if currency_text != "EUR":
                 raise ReconciliationRejected("currency_invalid", 422)
+            # Statement confirmation also locks this manual source before
+            # checking the converse overlap. Equal dates and amounts alone
+            # cannot establish identity, so require a staff decision.
+            bank_overlap = (
+                settings.LOCAL_BILLING_ENABLED
+                and NativePaymentReceipt.objects.filter(
+                    source__in=settings.NATIVE_INVOICE_TEST_FIDAVISTA_KEYS.keys(),
+                    amount=amount_value, value_date=date_value, currency=currency_text,
+                ).exists()
+            )
+            if bank_overlap and distinct_from_bank is not True:
+                raise ReconciliationRejected("bank_overlap", 409)
             _require_operations_open()
             receipt = NativePaymentReceipt.objects.create(
                 source=source_text,
@@ -826,6 +858,7 @@ def record_receipt(
                     "amount": _money_text(amount_value),
                     "currency": currency_text,
                     "value_date": date_value.isoformat(),
+                    **({"bank_overlap_reviewed": True} if bank_overlap else {}),
                 },
                 request=request,
             )

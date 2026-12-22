@@ -1,6 +1,6 @@
 """Querysets, totals and paging for the outstanding-invoice review page.
 
-Native-only mode reads issued TEST evidence. Legacy mode reads sync state that the nightly sweeps and the per-record
+Native-only mode reads issued native evidence. Legacy mode reads sync state that the nightly sweeps and the per-record
 push write; it never calls the provider itself.
 
 Two deliberate shapes here, both the result of review findings:
@@ -21,6 +21,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
+from django.conf import settings
 from django.core.paginator import EmptyPage, PageNotAnInteger, Paginator
 from django.db.models import (
     BooleanField,
@@ -175,14 +176,17 @@ NATIVE_TABS = {
 
 
 def native_list(raw_tab, page_number):
-    """EUR TEST documents, with D4 corrections and unreversed D5 allocations."""
+    """EUR documents in the active profile, with D4 corrections and unreversed D5 allocations."""
     from apps.billing.native_balances import with_balances
     from apps.billing.models import NativeInvoiceDocument
-    from apps.billing.native_issuance import SERIES_PATTERN
+    from apps.billing.native_issuance import SERIES_PATTERN, configured_series
 
-    docs = NativeInvoiceDocument.objects.filter(
-        series__regex=SERIES_PATTERN.pattern, currency__iexact="EUR"
-    ).only(
+    docs = NativeInvoiceDocument.objects.filter(currency__iexact="EUR")
+    if settings.LOCAL_BILLING_ENABLED:
+        docs = docs.filter(series=configured_series())
+    else:
+        docs = docs.filter(series__regex=SERIES_PATTERN.pattern)
+    docs = docs.only(
         "series", "number", "member_name", "covered_month", "amount", "due_date",
     )
     docs = with_balances(docs).annotate(

@@ -570,3 +570,16 @@ def test_bulk_delete_rechecks_after_confirmation(active_plan, staff_client, monk
     assert response.status_code == 403
     assert MembershipPlan.objects.filter(pk=active_plan.pk).exists()
     assert LogEntry.objects.count() == count
+
+
+def test_recompute_refuses_allocation_scope_conflict(active_plan, guardian, monkeypatch):
+    from apps.billing import controls, services
+
+    member = _member_with_app(guardian, "Sintētisks")
+    record = services.create_draft_billing_for_member(member, agreement=None)
+    active_plan.annual_amount = Decimal("400.00")
+    active_plan.save()
+    monkeypatch.setattr(controls, "allocation_scope_conflict", lambda: True)
+    assert services.recompute_billing_record(record) == "allocation_scope_conflict"
+    record.refresh_from_db()
+    assert record.final_amount == Decimal("300.00")

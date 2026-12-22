@@ -86,7 +86,7 @@ def _audit(actor, link, action):
         actor_label="",
         target_type="native_payer_link",
         target_id=str(link.pk),
-        target_repr="TEST payer link",
+        target_repr="payer link",
         metadata={"action": action},
         ip_address=None,
         user_agent="",

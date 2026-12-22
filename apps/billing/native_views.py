@@ -253,6 +253,8 @@ def native_invoice_confirm(request, record_id: int) -> HttpResponse:
 
 def download_response(request, document: NativeInvoiceDocument) -> HttpResponse:
     """Stream the private immutable PDF with no-store and an audit record."""
+    if not native_issuance.series_allowed(document.series):
+        raise Http404("native invoice")
     try:
         pdf = native_delivery.canonical_pdf(document)
     except native_delivery.DeliveryRejected:

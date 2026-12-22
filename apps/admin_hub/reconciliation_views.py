@@ -28,7 +28,7 @@ from apps.billing import receipt_classification
 from apps.billing import native_statement_import as bank
 from apps.billing import native_corrections
 from apps.billing import native_reconciliation as reconciliation
-from apps.billing.controls import SAFETY_LABELS, staff_message
+from apps.billing.controls import SAFETY_LABELS, allocation_scope_conflict, staff_message
 from apps.billing.models import (
     BillingRecord,
     NativeInvoiceDocument,
@@ -414,6 +414,8 @@ def native_reconciliation(request) -> HttpResponse:
     if not reconciliation.user_can_read(request.user):
         return _no_store(HttpResponse(status=404))
 
+    if allocation_scope_conflict():
+        return _no_store(HttpResponse(staff_message("allocation_scope_conflict"), status=409))
     if request.method == "GET":
         if not reconciliation.reconciliation_boundary_open():
             return _no_store(HttpResponse(status=404))
@@ -622,6 +624,7 @@ def native_reconciliation(request) -> HttpResponse:
             receipt = reconciliation.record_receipt(
                 actor=request.user,
                 source=request.POST.get("source", ""),
+                distinct_from_bank=request.POST.get("distinct_from_bank") == "yes",
                 reference=request.POST.get("reference", ""),
                 amount=request.POST.get("amount", ""),
                 currency=request.POST.get("currency", ""),

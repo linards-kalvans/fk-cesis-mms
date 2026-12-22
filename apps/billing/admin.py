@@ -678,9 +678,12 @@ class BillingRecordAdmin(admin.ModelAdmin):
         TEST series is configured and the record is a confirmed monthly record.
         """
         from apps.billing.native_batch import reason_label
-        from apps.billing.native_issuance import configured_series, pending_installments
+        from apps.billing.native_issuance import configured_series, pending_installments, series_allowed
 
-        issued = {doc.covered_month: doc for doc in obj.native_invoices.all()}
+        issued = {
+            doc.covered_month: doc for doc in obj.native_invoices.all()
+            if series_allowed(doc.series)
+        }
         selections, exclusions = pending_installments(obj) if configured_series() else ([], [])
         months = sorted(issued.keys() | {selection.month for selection in selections})
         pieces = []
@@ -793,6 +796,7 @@ class BillingRecordAdmin(admin.ModelAdmin):
             (RecomputeRefusal.MISSING, "ieraksts vairs neeksistē"),
             (RecomputeRefusal.FINANCIAL_PAUSED, staff_message("financial_paused")),
             (RecomputeRefusal.RECOVERY_REQUIRED, staff_message("recovery_required")),
+            (RecomputeRefusal.ALLOCATION_SCOPE_CONFLICT, staff_message("allocation_scope_conflict")),
         ):
             skipped = refusals.get(refusal, 0)
             if skipped:

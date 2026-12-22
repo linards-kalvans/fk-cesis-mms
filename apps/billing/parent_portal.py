@@ -17,7 +17,7 @@ from django.db.models import Q
 from django.urls import reverse
 
 from apps.accounts.models import ParentAccount
-from apps.billing import native_delivery, native_reconciliation
+from apps.billing import native_delivery, native_issuance, native_reconciliation
 from apps.billing.controls import safety_blocked_reason
 from apps.billing.native_balances import with_balances
 from apps.billing.messages import PAYMENT_STATUS_LABELS
@@ -88,40 +88,38 @@ def parent_invoice_groups(account: ParentAccount) -> list[dict[str, Any]]:
 
 
 def parent_native_deliveries(account: ParentAccount) -> list[dict[str, Any]]:
-    """Accepted synthetic test deliveries for the parent's family.
-
-    The listing applies the same rule as the private download
-    (``native_delivery.parent_can_read``): the local test-delivery gate must be
-    on, the document must stay inside the TEST series, the account must be
-    active and must currently own the document through ParentAccount → Guardian
-    → Member → BillingRecord, and the single attempt must be accepted. A
-    pending/failed/unknown attempt is never listed as delivered, and the portal
-    never infers a payment or overdue state from a test delivery.
-    """
-    if not native_delivery.delivery_enabled() or not getattr(
-        account, "is_active", False
-    ):
+    """List local invoices or accepted TEST deliveries for the owning family."""
+    local = settings.LOCAL_BILLING_ENABLED
+    if not account.is_active or not (local or native_delivery.delivery_enabled()):
         return []
     documents = (
         NativeInvoiceDocument.objects.filter(
             billing_record__member__guardian__parent_account=account,
-            delivery_attempt__status=NativeInvoiceDeliveryAttempt.Status.ACCEPTED,
         )
         .select_related(
             "billing_record__member__guardian__parent_account", "billing_record__plan"
         )
         .order_by("-issue_date", "-pk")
     )
+    if local:
+        documents = documents.filter(series=native_issuance.configured_series())
+    else:
+        documents = documents.filter(
+            delivery_attempt__status=NativeInvoiceDeliveryAttempt.Status.ACCEPTED,
+        )
     enabled = (
-        settings.NATIVE_INVOICE_TEST_PARENT_BALANCES_ENABLED
-        and native_reconciliation.reconciliation_enabled()
-        and not safety_blocked_reason()
-    )
+        local
+        or (
+            settings.NATIVE_INVOICE_TEST_PARENT_BALANCES_ENABLED
+            and native_reconciliation.reconciliation_enabled()
+        )
+    ) and not safety_blocked_reason()
     if enabled:
         documents = with_balances(documents)
     return [
         {
             "finance": _finance(document) if enabled else None,
+            "is_local": local,
             "document": document,
             "member_name": document.member_name,
             "number_display": document.number_display,
@@ -172,7 +170,7 @@ def _finance(document: Any) -> dict[str, Any] | None:
 
 
 def family_summary(rows: list[dict[str, Any]]) -> dict[str, Decimal] | None:
-    """Never total a subset when one delivered EUR balance is unavailable."""
+    """Never total a subset when one listed EUR balance is unavailable."""
     entries = [row["finance"] for row in rows if row["currency"].upper() == "EUR"]
     if not entries or not all(entries):
         return None

@@ -18,17 +18,15 @@ Boundaries that the acceptance contract depends on:
   therefore leaves no document, no bytes and no consumed number behind.
 * The preview token carries only a hash of the complete preview state
   (:func:`state_fingerprint`), so it never exposes names or personal IDs, while
-  a changed amount, discount, plan, party, month, series or clock-derived date
-  still rejects the stale confirmation.
+  a changed amount, discount, plan, party, month, series, payment account or
+  clock-derived date still rejects the stale confirmation.
 
 The PDF layout mirrors the approved revision-3 synthetic sample
 (``apps.billing.example_invoice`` + ``templates/billing/example_invoice.html``):
 club logo and issuer block, labelled meta block, item table, totals and
-a non-payment warning. Only the asset stack (pinned fonts and crest) is reused
-from the sample module; the sample's fixed example contract is untouched. All
-printed facts come from the selected record snapshot, and every page makes the
-test-series / non-issued status explicit. Legal series and VAT wording remain
-open for live activation.
+a payment section. The layouts share the pinned fonts and crest. TEST invoices
+carry the sample warnings. Local billing invoices print the configured payment
+account and use the issued number as the payment reference.
 """
 
 from __future__ import annotations
@@ -65,6 +63,7 @@ from apps.billing.example_invoice import (
     _pin_font_timestamps,
     _read_logo,
 )
+from apps.billing.test_contract import LOCAL_SERIES_PATTERN
 from apps.billing.test_contract import TEST_SERIES_PATTERN as SERIES_PATTERN
 from apps.core.audit import record_audit_event
 from apps.core.models import AuditEvent
@@ -159,6 +158,7 @@ class NativeInvoiceData:
     plan_name: str
     season: str
     member_personal_id: str = ""
+    payment_iban: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -167,17 +167,25 @@ class NativeInvoiceData:
 
 
 def configured_series() -> str:
-    """Return the configured TEST series, or ``""`` when issuance is disabled.
-
-    Issuance is disabled by default. A blank, malformed or non-``TEST-`` value
-    fails closed: no preview, confirmation or number can exist without an
-    explicit local test series.
-    """
+    """Return the valid series for the active billing mode, or disable issuance."""
     raw = getattr(settings, "NATIVE_INVOICE_SERIES", "") or ""
     series = str(raw).strip()
-    if not series or not SERIES_PATTERN.match(series):
+    if getattr(settings, "LOCAL_BILLING_ENABLED", False):
+        if (
+            LOCAL_SERIES_PATTERN.fullmatch(series)
+            and not series.startswith("TEST-")
+            and series != "TEST"
+        ):
+            return series
         return ""
-    return series
+    return series if SERIES_PATTERN.fullmatch(series) else ""
+
+
+def series_allowed(series: str) -> bool:
+    """Check that saved evidence is in scope for the active billing mode."""
+    if getattr(settings, "LOCAL_BILLING_ENABLED", False):
+        return bool(series) and series == configured_series()
+    return bool(SERIES_PATTERN.fullmatch(series))
 
 
 def user_can_issue(user: Any) -> bool:
@@ -533,12 +541,17 @@ class InstallmentEligibility:
         self.issue_date = issue_date
         self.excluded_months = EXCLUDED_MONTHS.union(record.plan.skip_months_list)
         self.rows = list(record.invoices.all())
-        evidence = list(
-            NativeInvoiceDocument.objects.filter(billing_record=record)
-            .values_list("covered_month", "amount", "currency")
-        )
+        evidence = []
+        for series, month, amount, currency in NativeInvoiceDocument.objects.filter(
+            billing_record=record
+        ).values_list("series", "covered_month", "amount", "currency"):
+            if not series_allowed(series):
+                raise IneligibleInstallment("foreign_invoice_series")
+            evidence.append((month, amount, currency))
         self.issued = {month for month, _, _ in evidence}
         self.cancelled = _cancelled_covered_months(record)
+        if settings.LOCAL_BILLING_ENABLED and self.cancelled:
+            raise IneligibleInstallment("test_cancellation")
         try:
             all_obligations = installment_obligations(
                 record, rows=self.rows, cancelled=set(),
@@ -656,10 +669,8 @@ def _money_text(value: Any) -> str:
 def build_state(record: Any, *, month: object, series: str) -> dict[str, Any]:
     """Return the complete preview state: every input the PDF depends on.
 
-    The guardian personal ID is deliberately absent. The member personal ID is
-    part of the printed snapshot (when the synthetic member has one) but never
-    leaves this mapping: the signed token carries only its hash and audit
-    metadata/logs carry none of it.
+    Local billing PDFs omit both personal IDs. The member's ID is a printed
+    fact for TEST PDFs only. The signed token carries only the state hash.
     """
     eligibility = InstallmentEligibility(record, timezone.localdate())
     selection = eligibility.select(month)
@@ -667,7 +678,8 @@ def build_state(record: Any, *, month: object, series: str) -> dict[str, Any]:
     plan = record.plan
     member = record.member
     guardian = member.guardian
-    return {
+    local_billing = getattr(settings, "LOCAL_BILLING_ENABLED", False)
+    state: dict[str, Any] = {
         "version": 2,
         "record": record.pk,
         "agreement": (
@@ -706,13 +718,19 @@ def build_state(record: Any, *, month: object, series: str) -> dict[str, Any]:
         "plan_skip_months": plan.skip_months,
         "member": member.pk,
         "member_name": member.full_name,
-        "member_personal_id": member.personal_id or "",
+        "member_personal_id": "" if local_billing else member.personal_id or "",
         "guardian": guardian.pk,
         "guardian_name": guardian.display_name,
         "amount": _money_text(selection.amount),
         "issue_date": selection.issue_date.isoformat(),
         "due_date": selection.due_date.isoformat(),
     }
+    if local_billing:
+        iban = getattr(settings, "LOCAL_BILLING_IBAN", "")
+        if not iban:
+            raise IneligibleInstallment("payment_account_missing")
+        state["payment_iban"] = iban
+    return state
 
 
 def state_fingerprint(state: dict[str, Any]) -> str:
@@ -756,6 +774,7 @@ def _display(invoice: NativeInvoiceData) -> dict[str, str]:
         "plan_name": invoice.plan_name,
         "season": invoice.season,
         "service": SERVICE_LABEL,
+        "payment_iban": invoice.payment_iban,
     }
 
 
@@ -816,9 +835,12 @@ def issued_document(record_id: int, month: str):
     """Return the evidence for ``(record, covered month)`` or ``None``."""
     from apps.billing.models import NativeInvoiceDocument
 
-    return NativeInvoiceDocument.objects.filter(
+    document = NativeInvoiceDocument.objects.filter(
         billing_record_id=record_id, covered_month=month
     ).first()
+    # Foreign evidence cannot satisfy a replay. Eligibility still sees it
+    # and refuses to create another document for the same obligation.
+    return document if document and series_allowed(document.series) else None
 
 
 def _next_number(series: str) -> int:
@@ -844,7 +866,10 @@ def _next_number(series: str) -> int:
 
 
 def require_issuance_actor(actor: Any) -> None:
-    if getattr(settings, "W2_NATIVE_ONLY", False) is not False and not user_can_issue(actor):
+    if (
+        getattr(settings, "LOCAL_BILLING_ENABLED", False)
+        or getattr(settings, "W2_NATIVE_ONLY", False) is not False
+    ) and not user_can_issue(actor):
         raise IssuanceForbidden("issuance_forbidden")
 
 
@@ -940,12 +965,10 @@ def issue_native_invoice(
     """
     from apps.billing.models import NativeInvoiceDocument
 
-    # The service is the authority: a caller cannot bypass configuration by
-    # passing a legal-looking series (or any value other than the configured
-    # TEST series) straight to the writer.
+    # Only the configured series can allocate a number.
     require_issuance_actor(actor)
     configured = configured_series()
-    if not configured or str(series or "").strip() != configured:
+    if not configured or series != configured:
         raise IssuanceDisabled("issuance_disabled")
 
     _require_issuance_open()
@@ -978,7 +1001,8 @@ def issue_native_invoice(
             guardian_name=record.member.guardian.display_name,
             plan_name=record.plan.name,
             season=record.plan.season,
-            member_personal_id=record.member.personal_id or "",
+            member_personal_id=state["member_personal_id"],
+            payment_iban=state.get("payment_iban", ""),
         )
         pdf_bytes = render_pdf(invoice)
         _require_issuance_open()

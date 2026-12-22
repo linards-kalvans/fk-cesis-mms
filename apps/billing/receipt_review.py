@@ -1,4 +1,4 @@
-"""Rebuildable TEST worklist. Only staff decisions are durable.
+"""Rebuildable receipt worklist. Only staff decisions are durable.
 
 Cache membership, never bank text or payer identifiers. A detail view re-reads
 current evidence. A decision bypasses the index and checks the signed state.
@@ -319,6 +319,6 @@ def decide(actor, receipt_id, token, action, reason):
         actor=actor,
         target_type="native_receipt_review",
         target_id=str(decision.pk),
-        target_repr="TEST receipt review",
+        target_repr="receipt review",
         metadata={"action": action, "reason": reason},
     )

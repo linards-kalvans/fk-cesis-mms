@@ -1,4 +1,4 @@
-"""Local TEST-only financial register and redacted CSV export (W2 D6).
+"""Local financial register and redacted CSV export (W2 D6).
 
 The register is a *read-only projection* over the durable D4/D5 evidence:
 issued :class:`~apps.billing.models.NativeInvoiceDocument` rows, their
@@ -308,6 +308,8 @@ def quarantine_rows() -> list[QuarantineRow]:
     There is no HTTP writer and no statement parser: the setting is the only
     source, and an unreadable entry is ignored rather than guessed.
     """
+    if settings.LOCAL_BILLING_ENABLED:
+        return []
     raw = getattr(settings, "NATIVE_INVOICE_TEST_REGISTER_QUARANTINE", [])
     if not isinstance(raw, (list, tuple)):
         return []
@@ -759,33 +761,24 @@ def after_register_snapshot() -> None:
 
 
 def _load_snapshot(bounds: Bounds) -> RegisterSnapshot:
-    """Load only declared-synthetic, EUR, TEST-scoped evidence.
+    """Project EUR evidence in the current mode and its linked movements."""
+    from apps.billing import native_issuance, native_reconciliation
 
-    The D6 register must never project anything that is not provably local
-    synthetic TEST evidence:
-
-    * receipts must belong to a currently configured synthetic source
-      (``NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES``) and be EUR;
-    * issued documents must carry a canonical ``TEST-*`` series and be EUR;
-    * corrections, allocations and reversals are included only when their
-      linked receipt/document is itself in scope, so a linked row can never
-      leak or tilt a balance for excluded evidence.
-
-    This is a read-scope filter only: nothing is mutated, and historical rows
-    for a source removed from configuration stay stored but are not reported.
-    """
-    from apps.billing import native_corrections, native_reconciliation
+    from apps.billing.controls import allocation_scope_conflict
 
     as_of = bounds.as_of
     sources = sorted(native_reconciliation.configured_sources())
     # Keep unconfigured evidence private. A previously authorized import
     # or manual entry must not silently disappear from the reported totals.
-    removed_imports = NativeStatementImport.objects.filter(created_at__lte=as_of).exclude(
-        source__in=sources
+    removed_imports = native_reconciliation.source_partition(
+        NativeStatementImport.objects
+    ).filter(created_at__lte=as_of).exclude(source__in=sources)
+    receipt_sources = native_reconciliation.source_partition(
+        NativeReceiptSource.objects
     )
     removed_manual = NativePaymentReceipt.objects.filter(
         created_at__lte=as_of, currency__iexact=CURRENCY,
-        source__in=NativeReceiptSource.objects.exclude(source__in=sources).values("source"),
+        source__in=receipt_sources.exclude(source__in=sources).values("source"),
     )
     if removed_imports.exists() or removed_manual.exists():
         raise RegisterRejected("receipt_source_missing", 409)
@@ -800,13 +793,20 @@ def _load_snapshot(bounds: Bounds) -> RegisterSnapshot:
         if sources
         else []
     )
-    document_rows = [
-        row
-        for row in NativeInvoiceDocument.objects.filter(
-            created_at__lte=as_of, currency__iexact=CURRENCY
-        ).order_by("pk")
-        if native_corrections.is_test_document(row)
-    ]
+    document_rows = []
+    documents = NativeInvoiceDocument.objects.filter(
+        created_at__lte=as_of, currency__iexact=CURRENCY
+    ).order_by("pk")
+    for row in documents:
+        if native_issuance.series_allowed(row.series):
+            document_rows.append(row)
+        elif (
+            settings.LOCAL_BILLING_ENABLED
+            and not native_issuance.SERIES_PATTERN.fullmatch(row.series)
+        ):
+            raise RegisterRejected("invoice_series_missing", 409)
+    if allocation_scope_conflict():
+        raise RegisterRejected("allocation_scope_conflict", 409)
     receipt_ids = [row.pk for row in receipt_rows]
     document_ids = [row.pk for row in document_rows]
     correction_rows = (

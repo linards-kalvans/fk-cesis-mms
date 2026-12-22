@@ -144,10 +144,11 @@
         <section class="card">
           <div class="card__head">
             <span class="card__step">6</span>
-            <h2 class="anton">Vietējie TEST rēķini</h2>
+            <h2 class="anton">Vietējie {% if not local_billing_enabled %}TEST {% endif %}rēķini</h2>
             <span class="badge badge--sm badge--neutral" style="margin-left:auto">Sērija {{ native_series }}</span>
           </div>
           <div class="card__body">
+            {% if not local_billing_enabled %}
             <div class="callout" style="margin-bottom:14px">
               <span class="callout__icon">i</span>
               <span>
@@ -156,6 +157,7 @@
                 adresātam.
               </span>
             </div>
+            {% endif %}
 
             {% if native_months %}
               <form method="get" action="{{ native_preview_url }}" class="toolbar" style="margin-bottom:16px">
@@ -189,7 +191,7 @@
                   <thead>
                     <tr>
                       <th>Numurs</th><th>Mēnesis</th><th class="num">Summa</th>
-                      <th>PDF</th><th>Piegāde</th>
+                      <th>PDF</th>{% if not local_billing_enabled %}<th>Piegāde</th>{% endif %}
                     </tr>
                   </thead>
                   <tbody>
@@ -199,6 +201,7 @@
                         <td>{{ row.document.covered_month }}</td>
                         <td class="num">{{ row.document.amount }} €</td>
                         <td>{% include "admin_hub/_invoice_pdf.html" with href=row.download_url number=row.document.number_display label="Lejupielādēt PDF" only %}</td>
+                        {% if not local_billing_enabled %}
                         <td>
                           {% if row.attempt %}
                             <span class="badge badge--sm badge--neutral" data-delivery-status="{{ row.attempt.status }}">
@@ -214,15 +217,16 @@
                             <a class="btn btn-secondary btn-sm" href="{{ row.correction_url }}">Korekcija</a>
                           {% endif %}
                         </td>
+                        {% endif %}
                       </tr>
                     {% endfor %}
                   </tbody>
                 </table>
               </div>
             {% else %}
-              <p class="hint">Neviens testa rēķins vēl nav izrakstīts.</p>
+              <p class="hint">Neviens {% if not local_billing_enabled %}testa {% endif %}rēķins vēl nav izrakstīts.</p>
             {% endif %}
-            {% if native_termination_url %}
+            {% if native_termination_url and not local_billing_enabled %}
               <p class="hint" style="margin-top:12px">
                 <a class="btn btn-secondary btn-sm" href="{{ native_termination_url }}">Pārtraukšanas korekcija</a>
               </p>
@@ -231,7 +235,7 @@
         </section>
       {% endif %}
 
-      {% if native_correction_panel and not native_panel %}
+      {% if native_correction_panel and not native_panel and not local_billing_enabled %}
         <section class="card">
           <div class="card__head">
             <span class="card__step">6</span>
@@ -275,7 +279,7 @@
         </section>
       {% endif %}
 
-      {% if native_recovery_panel and not native_panel %}
+      {% if native_recovery_panel and not native_panel and not local_billing_enabled %}
         {% comment %}
         Narrow discovery for recovery-only staff: delivery history of issued
         TEST documents that already have an attempt, while the test-delivery

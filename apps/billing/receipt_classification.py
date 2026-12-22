@@ -52,7 +52,7 @@ def audit_change(decision):
         actor_label="",
         target_type="native_receipt_classification",
         target_id=str(decision.pk),
-        target_repr="TEST receipt classification",
+        target_repr="Native receipt classification",
         metadata={"action": decision.action},
         ip_address=None,
         user_agent="",

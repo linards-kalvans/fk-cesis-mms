@@ -1,13 +1,19 @@
 {% extends "admin_hub/base_hub.html" %}
 {% block hub_page_class %}finance{% endblock %}
 
-{% block hub_title %}FK Cēsis Admin — Bankas izraksta imports (TEST){% endblock %}
+{% block hub_title %}FK Cēsis Admin — Bankas izraksta imports{% if not local_billing_enabled %} (TEST){% endif %}{% endblock %}
 
 {% block hub_content %}
   <div class="page-head">
     <div>
-      <h1 class="page-title">Bankas izraksta imports (TEST)</h1>
-      <p class="page-sub">TEST · Izvēlieties Swedbank XML failu (FiDAViSta 1.01 vai camt.053.001.02). Izmantojiet tikai testa datus.</p>
+      <h1 class="page-title">Bankas izraksta imports{% if not local_billing_enabled %} (TEST){% endif %}</h1>
+      <p class="page-sub">
+        {% if local_billing_enabled %}
+          Izvēlieties Swedbank XML failu (FiDAViSta 1.01).
+        {% else %}
+          TEST · Izvēlieties Swedbank XML failu (FiDAViSta 1.01 vai camt.053.001.02). Izmantojiet tikai testa datus.
+        {% endif %}
+      </p>
     </div>
     <div class="row">
       <a class="btn btn-ghost" href="{% url 'admin_hub:native-statement-import' %}">Jauns imports</a>
@@ -17,7 +23,7 @@
   {% if bank_accounts %}
     <section class="card" data-d7-bank-details style="margin-bottom:18px">
       <div class="card__body">
-        <h2>Bankas konts (TEST)</h2>
+        <h2>Bankas konts{% if not local_billing_enabled %} (TEST){% endif %}</h2>
         <ul>
           {% for account in bank_accounts %}
             <li><code>{{ account }}</code></li>

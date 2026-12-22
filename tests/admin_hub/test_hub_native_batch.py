@@ -205,6 +205,27 @@ def test_selection_page_lists_records_and_month_control(staff_client, records):
         assert name in html
 
 
+@pytest.mark.parametrize("local_billing_enabled", [False, True])
+def test_batch_page_labels_match_billing_mode(
+    configured, staff_client, records, local_billing_enabled
+):
+    configured.LOCAL_BILLING_ENABLED = local_billing_enabled
+    configured.NATIVE_INVOICE_SERIES = "MMS-2027" if local_billing_enabled else "TEST-W2"
+    configured.LOCAL_BILLING_IBAN = "LV80BANK0000000000000"
+    with frozen():
+        response = staff_client.get(preview_url())
+    assert response.status_code == 200
+    html = response.content.decode()
+    if local_billing_enabled:
+        assert '<h1 class="page-title">Rēķinu partija</h1>' in html
+        assert 'Vietējā sērija <strong>MMS-2027</strong>' in html
+        assert "nav nodokļu dokuments" not in html
+    else:
+        assert '<h1 class="page-title">Testa rēķinu partija</h1>' in html
+        assert 'Vietējā TEST sērija <strong>TEST-W2</strong>' in html
+        assert "nav nodokļu dokuments" in html
+
+
 def test_selection_post_requires_csrf_and_exact_ids(staff_client, records):
     with frozen():
         selection = page(staff_client.get(preview_url()))

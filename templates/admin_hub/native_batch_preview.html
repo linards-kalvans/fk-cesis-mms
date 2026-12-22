@@ -1,23 +1,23 @@
 {% extends "admin_hub/base_hub.html" %}
 
-{% block hub_title %}FK Cēsis Admin — Testa rēķinu partija{% endblock %}
+{% block hub_title %}FK Cēsis Admin — {% if local_billing_enabled %}Rēķinu partija{% else %}Testa rēķinu partija{% endif %}{% endblock %}
 
 {% block hub_content %}
   <div class="crumbs">
     <a href="{{ invoices_url }}">← Rēķini</a><span>/</span>
-    <span>Testa rēķinu partija</span>
+    <span>{% if local_billing_enabled %}Rēķinu partija{% else %}Testa rēķinu partija{% endif %}</span>
   </div>
 
   <div class="page-head" style="margin-bottom:16px">
     <div>
-      <h1 class="page-title">Testa rēķinu partija</h1>
+      <h1 class="page-title">{% if local_billing_enabled %}Rēķinu partija{% else %}Testa rēķinu partija{% endif %}</h1>
       <p class="page-sub">
-        Vietējā TEST sērija <strong>{{ series }}</strong> · līdz 12 mēnešiem ·
+        Vietējā {% if not local_billing_enabled %}TEST {% endif %}sērija <strong>{{ series }}</strong> · līdz 12 mēnešiem ·
         apstiprināšana neko nenosūta.
       </p>
     </div>
     <div class="row">
-      <span class="badge badge--neutral">Testa rēķini — nav nodokļu dokuments</span>
+      {% if not local_billing_enabled %}<span class="badge badge--neutral">Testa rēķini — nav nodokļu dokuments</span>{% endif %}
     </div>
   </div>
 
@@ -104,7 +104,7 @@
                 {% if preview.first_issue_count < preview.issuable_count %}
                   <p>Rēķinus izsniegs pa daļām. Pēc katras daļas pārbaudiet rezultātu un apstipriniet nākamo daļu.</p>
                 {% endif %}
-                <button type="submit" class="btn btn-red">Apstiprināt un izsniegt {{ preview.first_issue_count }} TEST rēķinus</button>
+                <button type="submit" class="btn btn-red">Apstiprināt un izsniegt {{ preview.first_issue_count }} {% if not local_billing_enabled %}TEST {% endif %}rēķinus</button>
               {% else %}
                 <span class="muted">Nav jaunu izsniedzamu rēķinu.</span>
               {% endif %}
@@ -138,7 +138,7 @@
           <span class="callout__icon">i</span>
           <span>
             Vairākiem mēnešiem norādiet arī beigu mēnesi. Abi mēneši ir iekļauti periodā. Priekšskatījumā varēsiet pārbaudīt summas un lejupielādēt jau izsniegtos PDF.
-            Jaunus TEST rēķinus izsniegs tikai pēc apstiprināšanas.
+            Jaunus {% if not local_billing_enabled %}TEST {% endif %}rēķinus izsniegs tikai pēc apstiprināšanas.
           </span>
         </div>
 

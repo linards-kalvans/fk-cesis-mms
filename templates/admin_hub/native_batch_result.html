@@ -5,7 +5,7 @@
 {% block hub_content %}
   <div class="crumbs">
     <a href="{{ invoices_url }}">← Rēķini</a><span>/</span>
-    <a href="{{ selection_url }}">Testa rēķinu partija</a><span>/</span>
+    <a href="{{ selection_url }}">{% if local_billing_enabled %}Rēķinu partija{% else %}Testa rēķinu partija{% endif %}</a><span>/</span>
     <span>Rezultāts</span>
   </div>
 
@@ -13,12 +13,12 @@
     <div>
       <h1 class="page-title">Partijas rezultāts — {{ month }}{% if through_month != month %} – {{ through_month }}{% endif %}</h1>
       <p class="page-sub">
-        Vietējā TEST sērija <strong>{{ series }}</strong> · nekas netika nosūtīts ·
+        Vietējā {% if not local_billing_enabled %}TEST {% endif %}sērija <strong>{{ series }}</strong> · nekas netika nosūtīts ·
         maksājumu statuss nav mainīts.
       </p>
     </div>
     <div class="row">
-      <span class="badge badge--neutral">Testa rēķini — nav nodokļu dokuments</span>
+      {% if not local_billing_enabled %}<span class="badge badge--neutral">Testa rēķini — nav nodokļu dokuments</span>{% endif %}
     </div>
   </div>
 

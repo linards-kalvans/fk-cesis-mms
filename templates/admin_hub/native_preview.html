@@ -15,11 +15,11 @@
     <div>
       <h1 class="page-title">{{ member.full_name }} · Rēķina priekšskatījums</h1>
       <p class="page-sub">
-        Vietējā TEST sērija <strong>{{ series }}</strong> · periods <strong>{{ period }}</strong>
+        Vietējā {% if not local_billing_enabled %}TEST {% endif %}sērija <strong>{{ series }}</strong> · periods <strong>{{ period }}</strong>
       </p>
     </div>
     <div class="row">
-      <span class="badge badge--neutral">Testa rēķins — nav nodokļu dokuments</span>
+      {% if not local_billing_enabled %}<span class="badge badge--neutral">Testa rēķins — nav nodokļu dokuments</span>{% endif %}
     </div>
   </div>
 
@@ -65,7 +65,7 @@
           {% endif %}
         </div>
         <div class="card__foot">
-          <span class="hint">Solis 6 no 7 · vietējais testa rēķins</span>
+          <span class="hint">Solis 6 no 7 · vietējais {% if not local_billing_enabled %}testa {% endif %}rēķins</span>
           <span class="card__spacer"></span>
           <a class="btn btn-secondary" href="{{ billing_url }}">← Maksājumi</a>
           <form method="post" action="{{ confirm_url }}">
@@ -96,7 +96,7 @@
     <div class="actionbar__inner">
       <span class="actionbar__note">Solis <strong>{{ steps_done }} / {{ steps_total }}</strong></span>
       <span class="actionbar__note">·</span>
-      <span class="actionbar__note">Vietējais TEST rēķins · {{ amount }}</span>
+      <span class="actionbar__note">Vietējais {% if not local_billing_enabled %}TEST {% endif %}rēķins · {{ amount }}</span>
       <span class="actionbar__spacer"></span>
       <a class="btn btn-secondary" href="{{ billing_url }}">← Maksājumi</a>
     </div>

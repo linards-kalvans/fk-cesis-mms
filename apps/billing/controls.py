@@ -5,6 +5,13 @@ from pathlib import Path
 from django.conf import settings
 
 SAFETY_LABELS = {
+    "allocation_scope_conflict": (
+        "Maksājuma avots neatbilst rēķina sērijai. Pārbaudiet finanšu datus."
+    ),
+    "bank_overlap": (
+        "Šajā datumā bankas izrakstā jau ir tāda pati summa. Pārbaudiet maksājumu "
+        "un apstipriniet tikai tad, ja tas ir cits ieņēmums."
+    ),
     "financial_paused": "Finanšu darbības ir apturētas. Sazinieties ar sistēmas operatoru.",
     "recovery_required": (
         "Pēc atjaunošanas jāpārbauda finanšu dati. Sazinieties ar sistēmas operatoru."
@@ -31,6 +38,20 @@ def staff_message(code: str) -> str:
     return SAFETY_LABELS.get(code, code)
 
 
+def allocation_scope_conflict() -> bool:
+    """Never show a partial ledger when an allocation crosses profiles."""
+    if not settings.LOCAL_BILLING_ENABLED:
+        return False
+    from django.db.models import Q
+
+    from apps.billing.models import NativePaymentAllocation
+    from apps.billing.native_reconciliation import configured_sources
+
+    local_invoice = Q(document__series=settings.NATIVE_INVOICE_SERIES)
+    local_receipt = Q(receipt__source__in=configured_sources().keys())
+    return bool(NativePaymentAllocation.objects.filter(local_invoice ^ local_receipt).exists())
+
+
 def safety_blocked_reason(*, check_database: bool = True) -> str:
     """Pause or recovery always takes precedence over enablement settings."""
     if getattr(settings, "W2_FINANCIAL_PAUSED", False) is not False:
@@ -42,6 +63,8 @@ def safety_blocked_reason(*, check_database: bool = True) -> str:
 
         if RecoveryHold.objects.exists():
             return "recovery_required"
+        if allocation_scope_conflict():
+            return "allocation_scope_conflict"
     return ""
 
 

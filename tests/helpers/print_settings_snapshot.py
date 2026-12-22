@@ -25,6 +25,7 @@ from dotenv import load_dotenv
 # Tests import this constant to keep a single source of truth.
 _ENV_ISOLATION_KEYS = frozenset((
     "PYTHON_DOTENV_DISABLED",
+    "LOCAL_BILLING_ENABLED",
     "W2_NATIVE_ONLY",
     "W2_OPERATIONS_READY",
     "W2_ISSUANCE_ENABLED",

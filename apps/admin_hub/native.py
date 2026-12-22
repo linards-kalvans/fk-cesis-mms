@@ -145,6 +145,8 @@ def native_panel(request, application, record: BillingRecord | None) -> dict:
     )
     rows = []
     for document in documents:
+        if not native_issuance.series_allowed(document.series):
+            continue
         rows.append(
             {
                 "document": document,

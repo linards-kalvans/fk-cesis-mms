@@ -110,6 +110,8 @@ REASON_LABELS: dict[str, str] = {
     "invalid_installment_amount": "Maksājuma daļas summa nav derīga.",
     "ambiguous_schedule": "Šim mēnesim ir vairākas maksājumu daļas. Pārbaudiet grafiku.",
     "member_month_requires_review": "Biedram šajā mēnesī ir saistības citā ierakstā. Pārbaudiet abus ierakstus.",
+    "test_cancellation": "Ierakstā ir testa maksas atcelšana. Pārbaudiet rēķinu vēsturi.",
+    "foreign_invoice_series": "Ierakstā ir citas sērijas rēķins. Pārbaudiet rēķinu vēsturi.",
     "already_issued": "Rēķins jau ir izrakstīts.",
     "cancelled": "Maksājuma daļa ir atcelta.",
     "month_before_billing_start": "Mēnesis ir pirms norēķinu sākuma ierakstā vai līgumā.",

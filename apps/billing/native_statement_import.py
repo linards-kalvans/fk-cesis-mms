@@ -1,4 +1,4 @@
-"""Local TEST-only Swedbank Latvia statement import (W2 D7).
+"""Local Swedbank Latvia statement import (W2 D7).
 
 Preview stays in memory. Confirmed originals are encrypted separately
 from ledger evidence and expire after six calendar months.
@@ -200,6 +200,11 @@ def configured_accounts() -> dict[str, str]:
         if not isinstance(key, str) or not isinstance(value, str):
             continue
         if not key or key != key.strip() or len(key) > 255:
+            continue
+        if (
+            key.casefold().startswith(native_reconciliation.LOCAL_SOURCE_PREFIX)
+            != settings.LOCAL_BILLING_ENABLED
+        ):
             continue
         account = value.strip()
         if not account or len(account) > 64:
@@ -627,6 +632,8 @@ def _decode_strict_utf8(data: bytes) -> bytes:
 def _fidavista_key(source: str) -> bytes | None:
     keys = settings.NATIVE_INVOICE_TEST_FIDAVISTA_KEYS
     if source not in keys:
+        if settings.LOCAL_BILLING_ENABLED:
+            raise StatementRejected("fidavista_key_invalid", 403)
         return None
     key = keys[source]
     if not isinstance(key, str) or not _DEDUP_KEY_PATTERN.fullmatch(key):
@@ -651,7 +658,7 @@ def _camt_account_binding(account: str) -> str:
 def _verify_unbound_camt_history(
     accounts: dict[str, str], confirmed_sources: set[str]
 ) -> None:
-    legacy = NativeStatementImport.objects.filter(
+    legacy = native_reconciliation.source_partition(NativeStatementImport.objects).filter(
         fidavista_binding="", camt_account_binding=""
     ).exclude(source__in=confirmed_sources)
     remaining = legacy.count()
@@ -691,8 +698,9 @@ def _check_statement_source_history(
     # Without the original config we cannot rule out a renamed account with a
     # changed key. Leave its receipts and import evidence intact for review.
     reconciliation_sources = native_reconciliation.configured_sources()
+    imports_in_mode = native_reconciliation.source_partition(NativeStatementImport.objects)
     previous_bindings = (
-        NativeStatementImport.objects.exclude(fidavista_binding="")
+        imports_in_mode.exclude(fidavista_binding="")
         .order_by()
         .values_list("source", "fidavista_binding")
         .distinct()
@@ -707,7 +715,7 @@ def _check_statement_source_history(
             raise StatementRejected("fidavista_source_conflict", 409)
 
     previous_camt_bindings = (
-        NativeStatementImport.objects.exclude(camt_account_binding="")
+        imports_in_mode.exclude(camt_account_binding="")
         .order_by()
         .values_list("source", "camt_account_binding")
         .distinct()
@@ -883,7 +891,7 @@ def _document_eligible_for_review(document: NativeInvoiceDocument) -> bool:
         series = native_issuance.configured_series()
         if not series or document.series != series:
             return False
-        if not native_corrections.is_test_document(document):
+        if not native_issuance.series_allowed(document.series):
             return False
         if str(document.currency).upper() != "EUR":
             return False
@@ -1030,7 +1038,11 @@ def preview_statement(
     request: Any = None,
 ) -> StatementPreview:
     _require_boundary()
+    from apps.billing.controls import allocation_scope_conflict
+
     _require_import_permission(actor)
+    if allocation_scope_conflict():
+        raise StatementRejected("allocation_scope_conflict", 409)
     source_text = source.strip() if isinstance(source, str) else ""
     if not source_text or source_text != source:
         raise StatementRejected("source_invalid", 422)

@@ -7,7 +7,7 @@
   size: A4;
   margin: 11mm 13mm 14mm;
   @top-right {content: "{{ invoice.series }}"; font-family: Body; font-size: 7.5pt; color: #ce1c20;}
-  @bottom-left {content: "TESTA SĒRIJA {{ invoice.series }} — NAV IZRAKSTĪTS RĒĶINS"; font-family: Body; font-size: 7pt; color: #ce1c20;}
+  {% if not invoice.payment_iban %}@bottom-left {content: "TESTA SĒRIJA {{ invoice.series }} — NAV IZRAKSTĪTS RĒĶINS"; font-family: Body; font-size: 7pt; color: #ce1c20;}{% endif %}
   @bottom-right {content: counter(page) " / " counter(pages); font-family: Body; font-size: 7.5pt; color: #5a5a5a;}
 }
 * {box-sizing: border-box;}
@@ -62,10 +62,10 @@ footer .lead {font-weight: bold; color: #ce1c20;}
 </style></head>
 <body>
 
-<div class="series">
+{% if not invoice.payment_iban %}<div class="series">
 <strong>TESTA SĒRIJA {{ invoice.series }} — NAV IZRAKSTĪTS RĒĶINS.</strong>
 <span>Dokuments izrakstīts lokāli testa sērijā. Tas nav nosūtīts, tam nav juridiska rēķina numura un tā PVN un sērijas apstrāde vēl nav apstiprināta.</span>
-</div>
+</div>{% endif %}
 
 <table class="header"><tr>
 <td class="logo-cell"><img src="{{ logo }}" alt="FK Cēsis"></td>
@@ -99,7 +99,7 @@ footer .lead {font-weight: bold; color: #ce1c20;}
 </table>
 
 <div class="client">
-<p class="section-title">Saņēmējs</p>
+<p class="section-title">{% if invoice.payment_iban %}Maksātājs{% else %}Saņēmējs{% endif %}</p>
 <p class="name">{{ invoice.guardian_name }}</p>
 <p class="detail">Dalībnieks: {{ invoice.member_name }}</p>
 </div>
@@ -125,7 +125,7 @@ footer .lead {font-weight: bold; color: #ce1c20;}
 <p>{{ invoice.service }} — {{ invoice.member_name }} — {{ invoice.season }}. Mēneša maksājums.</p>
 {% if invoice.member_personal_id %}<p>Personas kods: {{ invoice.member_personal_id }}</p>{% endif %}
 <p class="locked">Periods: {{ invoice.periods }}</p>
-<p class="locked">PVN likme: —; PVN summa: {{ invoice.zero }} <span class="status">(PVN apstrāde nav apstiprināta; likme un summa ir tikai uzrādījums).</span></p>
+{% if not invoice.payment_iban %}<p class="locked">PVN likme: —; PVN summa: {{ invoice.zero }} <span class="status">(PVN apstrāde nav apstiprināta; likme un summa ir tikai uzrādījums).</span></p>{% endif %}
 </div>
 
 <table class="totals">
@@ -134,11 +134,19 @@ footer .lead {font-weight: bold; color: #ce1c20;}
 <tr class="due"><th>Summa apmaksai</th><td>{{ invoice.amount }}</td></tr>
 </table>
 
+{% if invoice.payment_iban %}
+<div class="notes">
+<p>Maksājuma saņēmējs: {{ club.name }}</p>
+<p>IBAN: {{ invoice.payment_iban }}</p>
+<p>Maksājuma mērķis: {{ invoice.number }}</p>
+</div>
+{% else %}
 <p class="locked">TEST-NEMAKSĀT — Šis ir testa dokuments. Neveiciet maksājumu.</p>
 
 <footer>
 <p class="lead">TESTA SĒRIJA {{ invoice.series }} — NAV IZRAKSTĪTS RĒĶINS.</p>
 <p>Šis dokuments ir lokāli sagatavots testa sērijas paraugs, nevis juridiski izrakstīts rēķins. Tas nav nosūtīts nevienai personai un nav juridiski saistošs. Sērijas un PVN formulējums gaida grāmatvedības lēmumu.</p>
 </footer>
+{% endif %}
 
 </body></html>

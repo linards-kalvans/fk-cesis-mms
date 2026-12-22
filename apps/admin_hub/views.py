@@ -1116,6 +1116,12 @@ def invoices_view(request):
 
         if not native_issuance.user_can_issue(request.user):
             raise PermissionDenied
+        from django.http import HttpResponse
+
+        from apps.billing.controls import allocation_scope_conflict, staff_message
+
+        if allocation_scope_conflict():
+            return HttpResponse(staff_message("allocation_scope_conflict"), status=409)
         tab, totals, rows, page_obj = invoice_queries.native_list(
             request.GET.get("tab"), request.GET.get("page")
         )

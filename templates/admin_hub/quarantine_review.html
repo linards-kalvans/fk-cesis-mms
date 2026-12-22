@@ -5,7 +5,7 @@
 <div class="page-head">
   <div>
     <h1 class="page-title">Karantīnas ieraksts #{{ row.pk }}</h1>
-    <p class="page-sub">TEST · {{ row.source }} · Reģistrēts {{ row.created_at|date:"d.m.Y H:i" }}</p>
+    <p class="page-sub">{% if not local_billing_enabled %}TEST · {% endif %}{{ row.source }} · Reģistrēts {{ row.created_at|date:"d.m.Y H:i" }}</p>
   </div>
   <a class="btn btn-secondary" href="{% url 'admin_hub:native-statement-import' %}?status={% if closed %}history{% else %}open{% endif %}#quarantine">Atpakaļ uz sarakstu</a>
 </div>
@@ -66,7 +66,7 @@
       <div class="finance-fields">
         <label>Manuālais avots<select name="source">{% for key,label in sources.items %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
         <label>Vērtības datums<input type="date" name="value_date" {% if row.value_date %}value="{{ row.value_date|date:'Y-m-d' }}" readonly{% endif %}></label>
-        <label>Unikāla TEST atsauce<input name="reference" placeholder="fixture:…" maxlength="255" autocomplete="off"></label>
+        <label>Unikāla {% if not local_billing_enabled %}TEST {% endif %}atsauce<input name="reference" {% if not local_billing_enabled %}placeholder="fixture:…" {% endif %}maxlength="255" autocomplete="off"></label>
       </div>
     </div>
     {% endif %}

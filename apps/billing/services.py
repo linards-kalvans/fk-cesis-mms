@@ -56,6 +56,7 @@ class RecomputeRefusal(str, Enum):
     MISSING = "missing"
     FINANCIAL_PAUSED = "financial_paused"
     RECOVERY_REQUIRED = "recovery_required"
+    ALLOCATION_SCOPE_CONFLICT = "allocation_scope_conflict"
 
 
 # ---------------------------------------------------------------------------

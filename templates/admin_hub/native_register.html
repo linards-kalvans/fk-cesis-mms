@@ -1,12 +1,12 @@
 {% extends "admin_hub/base_hub.html" %}
 {% block hub_page_class %}finance{% endblock %}
 
-{% block hub_title %}FK Cēsis Admin — Finanšu reģistrs (TEST){% endblock %}
+{% block hub_title %}FK Cēsis Admin — Finanšu reģistrs{% if not local_billing_enabled %} (TEST){% endif %}{% endblock %}
 
 {% block hub_content %}
   <div class="page-head">
     <div>
-      <h1 class="page-title">Finanšu reģistrs (TEST)</h1>
+      <h1 class="page-title">Finanšu reģistrs{% if not local_billing_enabled %} (TEST){% endif %}</h1>
       <p class="page-sub">
         Pārskata periods {{ start }} – {{ end }} (Europe/Riga),
         slēguma atlikumi uz {{ closing_date }}.

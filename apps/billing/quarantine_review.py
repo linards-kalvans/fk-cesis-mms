@@ -1,7 +1,8 @@
-"""Staff review of TEST bank exceptions. Never modify the original evidence."""
+"""Staff review of bank exceptions. Never modify the original evidence."""
 
 from datetime import timedelta
 
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
@@ -113,11 +114,14 @@ def _plan(actor, row, fields):
         )
     if action == Action.RECORD:
         source = fields.get("source")
-        reference = fields.get("reference")
+        try:
+            reference = ledger._valid_reference(fields.get("reference"))
+        except ledger.ReconciliationRejected:
+            raise Rejected("invalid_receipt", 422) from None
         if (
             not can_record(row)
             or source not in manual_sources()
-            or not bank._valid_reference(reference)
+            or (not settings.LOCAL_BILLING_ENABLED and not bank._valid_reference(reference))
         ):
             raise Rejected("invalid_receipt", 422)
         date = ledger._parse_value_date(fields.get("value_date"))
@@ -162,7 +166,7 @@ def append_audit(decision):
         actor_label="",
         target_type="native_quarantine_decision",
         target_id=str(decision.pk),
-        target_repr="TEST quarantine review",
+        target_repr="quarantine review",
         metadata={"action": decision.action},
         ip_address=None,
         user_agent="",
@@ -194,6 +198,7 @@ def confirm(actor, pk, token, *, verified=False):
             value_date=plan["value_date"],
             currency="EUR",
             amount=plan["amount"],
+            distinct_from_bank=bool(plan["matches"]),
         )
         receipt_id = receipt.pk
     decision = Decision.objects.create(

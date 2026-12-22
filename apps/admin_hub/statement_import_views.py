@@ -327,7 +327,7 @@ def quarantine_review(request, pk):
             **SAFETY_LABELS,
             "verification_required": "Apstipriniet, ka maksājums ir pārbaudīts.",
             "duplicate": "Šāda atsauce jau ir reģistrēta. Pārbaudiet esošos ieņēmumus.",
-            "invalid_receipt": "Pārbaudiet manuālo avotu un testa atsauci (fixture:…).",
+            "invalid_receipt": "Pārbaudiet manuālo avotu un atsauci.",
             "invalid_decision": "Izvēlieties darbību un norādiet pamatojumu.",
             "value_date_invalid": "Norādiet derīgu vērtības datumu.",
         }.get(
