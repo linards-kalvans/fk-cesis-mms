@@ -136,7 +136,7 @@ def scenario(settings, tmp_path):
 @pytest.fixture
 def staff():
     return get_user_model().objects.create_superuser(
-        username="recovery-staff", password="synthetic", email="staff@example.invalid"
+        username="recovery-staff", email="staff@example.invalid"
     )
 
 
@@ -819,7 +819,6 @@ def test_retry_is_permitted_at_most_once_even_when_the_retry_is_rejected(
     # retry is itself refused before acceptance.
     other = get_user_model().objects.create_superuser(
         username="second-retry-staff",
-        password="synthetic",
         email="second@example.invalid",
     )
     other_client = Client(enforce_csrf_checks=True)

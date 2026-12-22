@@ -50,7 +50,7 @@ def configured(settings):
 @pytest.fixture
 def staff(db):
     return get_user_model().objects.create_superuser(
-        username="d4staff", password="synthetic"
+        username="d4staff"
     )
 
 

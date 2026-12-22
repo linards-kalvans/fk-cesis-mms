@@ -181,8 +181,8 @@ def test_anonymous_exports_redirects_to_login(client):
 
 
 def test_exports_rejects_signed_in_non_staff(client, django_user_model):
-    django_user_model.objects.create_user(username="hub_export_parent", password="x")
-    client.login(username="hub_export_parent", password="x")
+    user = django_user_model.objects.create_user(username="hub_export_parent")
+    client.force_login(user)
     response = client.get(reverse("admin_hub:exports"))
     assert response.status_code == 302, "non-staff must not reach the exports page"
     assert "/admin/login/" in response["Location"]

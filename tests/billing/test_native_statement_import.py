@@ -136,7 +136,7 @@ def configured(settings):
 @pytest.fixture
 def staff(db):
     return get_user_model().objects.create_superuser(
-        username="d7staff", password="synthetic"
+        username="d7staff"
     )
 
 

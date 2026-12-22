@@ -11,25 +11,27 @@ from django.test import Client
 from django.urls import reverse
 
 from apps.core.models import AuditEvent
-from tests.acceptance.w2_hub.test_hub_native import hub as hub
-from tests.acceptance.w2_native.test_native_issuance import scenario as scenario
-from tests.acceptance.w2_reconciliation.conftest import d5 as d5
+from tests.acceptance.w2_reconciliation.conftest import (
+    d5_client as d5_client,
+    d5_settings as d5_settings,
+)
 from tests.acceptance.w2_register.test_register import grant
 from tests.acceptance.w2_statement_import.test_statement_import import (
     ACCOUNT,
     confirmation,
     entry,
     preview,
-    setup as setup,
+    statement_client as statement_client,
     statement,
+    statement_settings as statement_settings,
     url,
 )
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = pytest.mark.django_db
 
 
-def test_upload_boundary_precedes_parsing_and_never_spools(setup, settings, monkeypatch):
-    _, staff, _, _ = setup
+def test_upload_boundary_precedes_parsing_and_never_spools(statement_client, settings, monkeypatch):
+    staff = statement_client
     _, viewer = grant("d7-security-viewer", "view_native_statement_import")
     denied = Client(enforce_csrf_checks=True)
     denied.cookies.update(viewer.cookies)
@@ -65,8 +67,7 @@ def readable_signed_payload(token):
     return zlib.decompress(payload) if compressed else payload
 
 
-def test_unsafe_identifier_never_disclosed_or_persisted(setup):
-    _, _, _, _ = setup
+def test_unsafe_identifier_never_disclosed_or_persisted(statement_client):
     _, importer = grant("d7-security-importer", "import_native_statement", "retain_native_statement")
     _, viewer = grant("d7-security-reader", "view_native_statement_import")
     quarantine = apps.get_model("billing", "NativeStatementQuarantine")
@@ -90,8 +91,7 @@ def test_unsafe_identifier_never_disclosed_or_persisted(setup):
         assert page.status_code == 200 and ACCOUNT not in page.content.decode()
 
 
-def test_hub_navigation_requires_d7_role_and_open_gate(setup, settings):
-    _, _, _, _ = setup
+def test_hub_navigation_requires_d7_role_and_open_gate(d5_settings, statement_settings, settings):
     link = reverse("admin_hub:native-statement-import")
     clients = [grant("d7-nav-" + name, *permissions)[1] for name, *permissions in (
         ("viewer", "view_native_statement_import"),
@@ -111,12 +111,13 @@ def test_hub_navigation_requires_d7_role_and_open_gate(setup, settings):
         assert page.status_code == 200 and f'href="{link}"' not in page.content.decode()
 
 
-def test_fresh_replay_preserves_distinct_missing_id_quarantines(setup):
+@pytest.mark.django_db(transaction=True)
+def test_fresh_replay_preserves_distinct_missing_id_quarantines(statement_client):
     from decimal import Decimal
 
     from tests.acceptance.w2_register.test_register import access, totals
 
-    _, staff, _, _ = setup
+    staff = statement_client
     quarantine = apps.get_model("billing", "NativeStatementQuarantine")
     before_ids = set(quarantine.objects.values_list("pk", flat=True))
     content = statement(entry("", "5.00"), entry("", "7.00"))
@@ -135,11 +136,12 @@ def test_fresh_replay_preserves_distinct_missing_id_quarantines(setup):
     assert (after["quarantine_count"], after["quarantine"]) == (2, 12)
 
 
-def test_present_invalid_value_date_is_quarantined(setup):
+@pytest.mark.django_db(transaction=True)
+def test_present_invalid_value_date_is_quarantined(statement_client):
     from tests.acceptance.w2_reconciliation.conftest import ledger
     from tests.acceptance.w2_register.test_register import access, totals
 
-    _, staff, _, _ = setup
+    staff = statement_client
     quarantine = apps.get_model("billing", "NativeStatementQuarantine")
     before_ids = set(quarantine.objects.values_list("pk", flat=True))
     row = entry("fixture:bad-value-date", "11.00").replace(
@@ -155,14 +157,14 @@ def test_present_invalid_value_date_is_quarantined(setup):
     assert (numbers["quarantine_count"], numbers["quarantine"], numbers["receipts"]) == (1, 11, 0)
 
 
-def test_debug_downstream_preview_exception_is_private(setup, settings, monkeypatch, caplog):
+def test_debug_downstream_preview_exception_is_private(statement_client, settings, monkeypatch, caplog):
     from uuid import uuid4
 
     from apps.admin_hub import statement_import_views
     from apps.billing import native_statement_import
     from tests.acceptance.w2_reconciliation.conftest import state
 
-    _, staff, _, _ = setup
+    staff = statement_client
     settings.DEBUG = True
     staff.raise_request_exception = False
     assert staff.get(url()).status_code == 200
@@ -198,11 +200,12 @@ def test_debug_downstream_preview_exception_is_private(setup, settings, monkeypa
 
 
 @pytest.mark.parametrize("account", [ACCOUNT, "LV15HABA0000007654321"], ids=["configured", "other-fictional"])
-def test_fixture_prefixed_bank_identifier_is_quarantined_privately(setup, account):
+@pytest.mark.django_db(transaction=True)
+def test_fixture_prefixed_bank_identifier_is_quarantined_privately(statement_client, account):
     from tests.acceptance.w2_reconciliation.conftest import ledger
     from tests.acceptance.w2_register.test_register import access, totals
 
-    _, staff, _, _ = setup
+    staff = statement_client
     _, importer = grant("d7-fixture-account-importer", "import_native_statement", "retain_native_statement")
     _, viewer = grant("d7-fixture-account-viewer", "view_native_statement_import")
     quarantine = apps.get_model("billing", "NativeStatementQuarantine")

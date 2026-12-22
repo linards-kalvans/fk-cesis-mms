@@ -13,9 +13,9 @@ pytestmark = [pytest.mark.django_db, pytest.mark.admin_view, pytest.mark.slow]
 
 
 def _staff_client():
-    User.objects.create_superuser("staff", "s@example.com", "pw")
+    staff = User.objects.create_superuser("staff", "s@example.com")
     c = Client()
-    c.login(username="staff", password="pw")
+    c.force_login(staff)
     return c
 
 

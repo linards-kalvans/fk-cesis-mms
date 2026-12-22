@@ -12,9 +12,7 @@ import pytest
 
 from apps.members.services import consolidate_guardians
 
-# These tests roll the schema back and forward, so they cannot share the
-# transactional test DB with the rest of the suite.
-pytestmark = [pytest.mark.django_db(transaction=True)]
+pytestmark = pytest.mark.django_db
 
 _AT_0006 = [
     ("members", "0006_consolidate_guardians"),
@@ -23,19 +21,21 @@ _AT_0006 = [
 ]
 
 
-@pytest.fixture
-def historical():
-    """Migrate the schema back to members.0006 (legacy email/phone columns
-    present), yield the historical models, then migrate forward to head."""
+@pytest.fixture(scope="module")
+def historical(django_db_setup, django_db_blocker):
+    """Prepare the historical schema once and restore head after the module.
+
+    The schema changes run outside the per-test transactions. Each case
+    creates its own rows and pytest-django rolls those rows back.
+    """
     from django.db import connection
     from django.db.migrations.executor import MigrationExecutor
 
-    executor = MigrationExecutor(connection)
-    executor.migrate(_AT_0006)
-    executor.loader.build_graph()
-    state = executor.loader.project_state(_AT_0006[0])
-    apps = state.apps
     try:
+        with django_db_blocker.unblock():
+            executor = MigrationExecutor(connection)
+            executor.migrate(_AT_0006)
+            apps = executor.loader.project_state(_AT_0006[0]).apps
         yield {
             "Guardian": apps.get_model("members", "Guardian"),
             "ParentAccount": apps.get_model("accounts", "ParentAccount"),
@@ -45,9 +45,9 @@ def historical():
             ),
         }
     finally:
-        # Restore the schema to the latest migration for the rest of the suite.
-        executor = MigrationExecutor(connection)
-        executor.migrate(executor.loader.graph.leaf_nodes())
+        with django_db_blocker.unblock():
+            executor = MigrationExecutor(connection)
+            executor.migrate(executor.loader.graph.leaf_nodes())
 
 
 def _run(historical):

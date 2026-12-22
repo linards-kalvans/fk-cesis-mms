@@ -30,7 +30,7 @@ from .conftest import (
 )
 
 pytest_plugins = ("tests.acceptance.w2_hub.test_hub_native",)
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = pytest.mark.django_db
 
 
 def test_postgresql_18_required():
@@ -42,8 +42,8 @@ def test_default_off():
     assert base_settings.NATIVE_INVOICE_TEST_RECONCILIATION_ENABLED is False
 
 
-def test_access_and_distinct_permissions(d5):
-    _, admin, parent, (doc, *_) = d5
+def test_access_and_distinct_permissions(d5_one_document):
+    _, admin, parent, (doc,) = d5_one_document
     anonymous = Client(enforce_csrf_checks=True)
     assert anonymous.get(endpoint()).status_code in (302, 403, 404)
     assert parent.get(endpoint()).status_code in (302, 403, 404)
@@ -81,8 +81,8 @@ def test_access_and_distinct_permissions(d5):
 
 
 @pytest.mark.parametrize("operation", ["record", "allocate", "reverse"])
-def test_missing_csrf(d5, operation):
-    _, client, _, (doc, *_) = d5
+def test_missing_csrf(d5_one_document, operation):
+    _, client, _, (doc,) = d5_one_document
     receipt = record(client)
     allocation = allocate(client, receipt, (doc, "10.00")).get()
     payloads = {
@@ -109,8 +109,8 @@ def test_missing_csrf(d5, operation):
         ("NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES", {}),
     ],
 )
-def test_boundary_rechecked(d5, settings, setting, value):
-    _, client, _, (doc, *_) = d5
+def test_boundary_rechecked(d5_one_document, settings, setting, value):
+    _, client, _, (doc,) = d5_one_document
     receipt = record(client)
     allocation = allocate(client, receipt, (doc, "10.00")).get()
     previews = (
@@ -130,8 +130,8 @@ def test_boundary_rechecked(d5, settings, setting, value):
     assert state() == before
 
 
-def test_receipt_identity_exact_replay_and_conflict(d5):
-    _, client, _, _ = d5
+def test_receipt_identity_exact_replay_and_conflict(d5_client):
+    client = d5_client
     receipt = record(client, amount="120")
     assert (
         receipt.source,
@@ -159,7 +159,9 @@ def test_receipt_identity_exact_replay_and_conflict(d5):
         {"currency": "USD"},
         {"value_date": "2026-05-07"},
     ):
-        assert post(client, receipt_payload(**change)).status_code == 409
+        response = post(client, receipt_payload(**change))
+        assert response.status_code == 409
+        assert response.content == b"receipt_identity_conflict"
         assert state() == before
     other = record(client, source=SECOND_SOURCE)
     assert other.pk != receipt.pk
@@ -177,8 +179,10 @@ def test_receipt_identity_exact_replay_and_conflict(d5):
         {"reference": "unmarked-bank-reference"},
     ],
 )
-def test_invalid_receipt(d5, change):
-    _, client, _, _ = d5
+def test_invalid_receipt(d5_client, change):
+    client = d5_client
     before = state()
-    assert post(client, receipt_payload(**change)).status_code in REJECTED
+    response = post(client, receipt_payload(**change))
+    assert response.status_code == 422
+    assert response.content.decode() == f"{next(iter(change))}_invalid"
     assert state() == before

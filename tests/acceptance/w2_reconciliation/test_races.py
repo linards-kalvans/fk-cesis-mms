@@ -103,8 +103,8 @@ def distinct_winner(statuses):
     return next(index for index, code in enumerate(statuses) if code in SUCCESS)
 
 
-def test_two_allocations_contend_for_receipt(d5):
-    _, client, _, (one, two, *_) = d5
+def test_two_allocations_contend_for_receipt(d5_two_documents):
+    _, client, _, (one, two) = d5_two_documents
     receipt = record(client, amount="100")
     confirms = [
         signed(client, allocation_payload(receipt, (doc, "70")), receipt)[1]
@@ -126,11 +126,11 @@ def test_two_allocations_contend_for_receipt(d5):
 
 
 @pytest.mark.parametrize("kind", ["credit", "void"])
-def test_d4_and_d5_share_first_writer_locks(d5, kind):
-    _, client, _, (doc, *_) = d5
+def test_d4_and_d5_share_first_writer_locks(d5_one_document, kind):
+    _, client, _, (doc,) = d5_one_document
     verified_zero(doc, actor())
     receipt = record(client, amount="100")
-    data = d4_data(d5, doc)
+    data = d4_data(d5_one_document, doc)
     correction_amount = "70" if kind == "credit" else "100"
     _, correct = preview(data, correction_amount, kind)
     _, allocation = signed(client, allocation_payload(receipt, (doc, "60")), receipt)
@@ -160,8 +160,8 @@ def test_d4_and_d5_share_first_writer_locks(d5, kind):
     assert audit_rows().filter(action=AUDITS[1]).count() == winner
 
 
-def test_overlapping_splits_in_opposite_order(d5):
-    _, client, _, (one, two, *_) = d5
+def test_overlapping_splits_in_opposite_order(d5_two_documents):
+    _, client, _, (one, two) = d5_two_documents
     receipts = [record(client, reference=REFERENCE + str(index)) for index in range(2)]
     confirms = []
     for receipt, documents in zip(receipts, ((one, two), (two, one)), strict=True):
@@ -198,8 +198,8 @@ def test_overlapping_splits_in_opposite_order(d5):
     assert audit_rows().filter(action=AUDITS[1]).count() == 1
 
 
-def test_two_reversals_append_once(d5):
-    _, client, _, (doc, *_) = d5
+def test_two_reversals_append_once(d5_one_document):
+    _, client, _, (doc,) = d5_one_document
     receipt = record(client)
     allocation = allocate(client, receipt, (doc, "50")).get()
     reasons = ("synthetic reversal A", "synthetic reversal B")

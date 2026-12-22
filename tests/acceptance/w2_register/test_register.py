@@ -82,8 +82,8 @@ def test_environment():
     assert connection.vendor == "postgresql" and connection.pg_version // 10000 == 18
 
 
-def test_baseline_reconciles_export_and_read_only(d5):
-    _, client, _, (doc, *_) = d5
+def test_baseline_reconciles_export_and_read_only(d5_one_document):
+    _, client, _, (doc,) = d5_one_document
     receipt = record(client)
     allocation = allocate(client, receipt, (doc, "100.00")).get()
     before = financial_state()
@@ -102,8 +102,8 @@ def test_baseline_reconciles_export_and_read_only(d5):
     assert financial_state() == before
 
 
-def test_historical_reversal_and_period(d5):
-    _, client, _, (doc, *_) = d5
+def test_historical_reversal_and_period(d5_one_document):
+    _, client, _, (doc,) = d5_one_document
     with frozen("2026-05-09T12:00:00"):
         receipt = record(client)
         allocation = allocate(client, receipt, (doc, "100")).get()
@@ -120,13 +120,13 @@ def test_historical_reversal_and_period(d5):
     assert not any(r["type"] == "allocation" and r["evidence_id"] == str(allocation.pk) for r in movements)
 
 
-def test_credit_affects_outstanding_as_of_without_rewriting_invoice(d5):
-    _, client, _, (doc, *_) = d5
+def test_credit_affects_outstanding_as_of_without_rewriting_invoice(d5_one_document):
+    _, client, _, (doc,) = d5_one_document
     original = bytes(doc.pdf_bytes), doc.sha256
     with frozen("2026-05-20T12:00:00"):
         verified_zero(doc, actor())
-        _, confirmation = preview(d4_data(d5, doc), "70")
-        assert client.post(correction_url(d4_data(d5, doc)), confirmation).status_code in (200, 302, 303)
+        _, confirmation = preview(d4_data(d5_one_document, doc), "70")
+        assert client.post(correction_url(d4_data(d5_one_document, doc)), confirmation).status_code in (200, 302, 303)
     before = totals(access(client, "native-register", as_of="2026-05-15T23:59:59Z"))
     after = totals(access(client, "native-register", as_of="2026-05-21T23:59:59Z"))
     assert before["outstanding"] - after["outstanding"] == 70
@@ -135,8 +135,8 @@ def test_credit_affects_outstanding_as_of_without_rewriting_invoice(d5):
     assert (bytes(doc.pdf_bytes), doc.sha256) == original
 
 
-def test_authorization_and_private_download(d5, caplog):
-    _, admin, owner, _ = d5
+def test_authorization_and_private_download(d5_two_documents, caplog):
+    _, admin, owner, _ = d5_two_documents
     record(admin)
     _, viewer = grant("d6-view", "view_native_financial_register")
     exporter, download = grant("d6-export", "export_native_financial_register")
@@ -162,15 +162,15 @@ def test_authorization_and_private_download(d5, caplog):
         assert secret not in page.content.decode() and secret not in response.content.decode() and secret not in repr(list(audit.values())) and secret not in caplog.text
 
 
-def test_invalid_ranges_fail_closed(d5):
-    _, client, _, _ = d5
+def test_invalid_ranges_fail_closed(d5_client):
+    client = d5_client
     for params in ({"start": "2026-06-01", "end": "2026-05-01"}, {"as_of": "bad"}, {"start": "bad"}):
         for name in ("native-register", "native-register-export"):
             assert access(client, name, **params).status_code in (400, 422)
 
 
-def test_browser_displays_actual_register(d5, live_server, tmp_path):
-    _, client, _, (doc, *_) = d5
+def test_browser_displays_actual_register(d5_one_document, live_server, tmp_path):
+    _, client, _, (doc,) = d5_one_document
     receipt = record(client)
     allocate(client, receipt, (doc, "100"))
     response = access(client, "native-register")
@@ -185,14 +185,14 @@ def test_browser_displays_actual_register(d5, live_server, tmp_path):
     assert "120" in dom and "100" in dom and "20" in dom
 
 
-def test_void_is_linked_and_preserves_history(d5):
+def test_void_is_linked_and_preserves_history(d5_one_document):
     from apps.billing.models import NativeInvoiceCorrection
 
-    _, client, _, (doc, *_) = d5
+    _, client, _, (doc,) = d5_one_document
     original = bytes(doc.pdf_bytes), doc.sha256
     with frozen("2026-05-20T12:00:00"):
         verified_zero(doc, actor())
-        data = d4_data(d5, doc)
+        data = d4_data(d5_one_document, doc)
         _, confirmation = preview(data, "100", kind="void")
         assert client.post(correction_url(data), confirmation).status_code in (200, 302, 303)
     early = totals(access(client, "native-register", as_of="2026-05-15T23:59:59Z"))
@@ -205,10 +205,10 @@ def test_void_is_linked_and_preserves_history(d5):
     assert (bytes(doc.pdf_bytes), doc.sha256) == original
 
 
-def test_late_receipt_and_inclusive_riga_boundaries(d5):
+def test_late_receipt_and_inclusive_riga_boundaries(d5_client):
     from datetime import date
 
-    _, client, _, _ = d5
+    client = d5_client
     # 21:00Z is midnight on May 10 in Riga (UTC+3).
     with frozen("2026-05-10T00:00:00"):
         late = record(client, value_date=date(2026, 5, 8))
@@ -225,8 +225,8 @@ def test_late_receipt_and_inclusive_riga_boundaries(d5):
     assert not any(r["type"] == "receipt" and r["evidence_id"] == str(late.pk) for r in other)
 
 
-def test_riga_event_period_boundary(d5):
-    _, client, _, (doc, *_) = d5
+def test_riga_event_period_boundary(d5_one_document):
+    _, client, _, (doc,) = d5_one_document
     receipt = record(client)
     with frozen("2026-05-10T00:00:00"):
         allocation = allocate(client, receipt, (doc, "10")).get()
@@ -236,8 +236,8 @@ def test_riga_event_period_boundary(d5):
     assert any(r["type"] == "allocation" and r["evidence_id"] == str(allocation.pk) for r in current)
 
 
-def test_quarantine_is_separate_synthetic_evidence(d5, settings):
-    _, client, _, (doc, *_) = d5
+def test_quarantine_is_separate_synthetic_evidence(d5_one_document, settings):
+    _, client, _, (doc,) = d5_one_document
     receipt = record(client)
     allocate(client, receipt, (doc, "100"))
     # Process-owned fixture only, no statement parser, bank input or HTTP writer.
@@ -256,8 +256,8 @@ def test_quarantine_is_separate_synthetic_evidence(d5, settings):
     assert financial_state() == before
 
 
-def test_feature_gate_and_report_cache(d5, settings):
-    _, client, _, _ = d5
+def test_feature_gate_and_report_cache(d5_client, settings):
+    client = d5_client
     settings.NATIVE_INVOICE_TEST_REGISTER_ENABLED = True
     response = access(client, "native-register")
     assert response.status_code == 200 and "no-store" in response.get("Cache-Control", "")
@@ -269,10 +269,10 @@ def test_feature_gate_and_report_cache(d5, settings):
         assert access(client, name).status_code in (403, 404)
 
 
-def test_audit_failure_never_releases_export(d5, monkeypatch):
+def test_audit_failure_never_releases_export(d5_one_document, monkeypatch):
     from importlib import import_module
 
-    _, client, _, _ = d5
+    _, client, _, _ = d5_one_document
     module = import_module("apps.billing.native_financial_register")
     before = financial_state()
     count = AuditEvent.objects.filter(action="native_financial_register_exported").count()
@@ -287,8 +287,8 @@ def test_audit_failure_never_releases_export(d5, monkeypatch):
     assert financial_state() == before
 
 
-def test_opening_and_closing_reconcile_from_export(d5):
-    _, client, _, (doc, *_) = d5
+def test_opening_and_closing_reconcile_from_export(d5_one_document):
+    _, client, _, (doc,) = d5_one_document
     with frozen("2026-05-09T12:00:00"):
         receipt = record(client)
         allocate(client, receipt, (doc, "40"))
@@ -306,7 +306,7 @@ def test_opening_and_closing_reconcile_from_export(d5):
     assert (page["receipts"], page["allocations"], page["unallocated"]) == (120, 100, 20)
 
 
-def test_snapshot_remains_consistent_when_receipt_commits_mid_report(d5, monkeypatch):
+def test_snapshot_remains_consistent_when_receipt_commits_mid_report(d5_client, monkeypatch):
     """The hook signals a concurrent committed writer after the snapshot is fixed."""
     from concurrent.futures import ThreadPoolExecutor
     from importlib import import_module
@@ -314,7 +314,7 @@ def test_snapshot_remains_consistent_when_receipt_commits_mid_report(d5, monkeyp
     from tests.acceptance.w2_reconciliation.conftest import SOURCE
     from datetime import date
 
-    _, client, _, _ = d5
+    client = d5_client
     module = import_module("apps.billing.native_financial_register")
     called = []
     def commit_after_snapshot():
@@ -337,7 +337,7 @@ def test_snapshot_remains_consistent_when_receipt_commits_mid_report(d5, monkeyp
 
 
 @pytest.mark.parametrize("email_present", [True, False], ids=["email", "username-fallback"])
-def test_export_audit_excludes_actor_and_request_details(d5, email_present):
+def test_export_audit_excludes_actor_and_request_details(d5_one_document, email_present):
     username = "synthetic-export-user-secret"
     email = "synthetic-export-email-secret@example.invalid"
     remote_ip = "198.51.100.91"
@@ -371,8 +371,8 @@ def test_export_audit_excludes_actor_and_request_details(d5, email_present):
     ],
     ids=["before-riga-midnight", "at-riga-midnight"],
 )
-def test_explicit_start_checked_against_riga_as_of(d5, as_of, start, expected):
-    _, client, _, _ = d5
+def test_explicit_start_checked_against_riga_as_of(d5_client, as_of, start, expected):
+    client = d5_client
     audits = AuditEvent.objects.filter(action="native_financial_register_exported")
     before = audits.count()
     params = {"start": start, "end": "2026-05-31", "as_of": as_of}
@@ -385,8 +385,8 @@ def test_explicit_start_checked_against_riga_as_of(d5, as_of, start, expected):
     assert audits.count() == before + (1 if expected == 200 else 0)
 
 
-def test_omitted_dates_default_from_riga_as_of(d5):
-    _, client, _, _ = d5
+def test_omitted_dates_default_from_riga_as_of(d5_client):
+    client = d5_client
     # The wall clock and the as-of date deliberately lie in different months.
     with frozen("2026-06-15T12:00:00"):
         client.force_login(actor())

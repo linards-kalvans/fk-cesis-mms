@@ -79,7 +79,8 @@ def _database_call(callback):
 @pytest.mark.parametrize("width", (390, 1440))
 @pytest.mark.parametrize("action", ("advance", "allocate"))
 def test_ordinary_reconciliation_reload_after_issuance(
-    live_server, configured, staff, staff_client, application, record, width, action
+    live_server, configured, staff, staff_client, application, record, width, action,
+    monkeypatch,
 ):
     expect = pytest.importorskip("playwright.sync_api").expect
     configured.W2_EXCESS_MIN = Decimal("10")
@@ -90,6 +91,9 @@ def test_ordinary_reconciliation_reload_after_issuance(
     configured.NATIVE_INVOICE_TEST_STATEMENT_IMPORT_ENABLED = True
     configured.NATIVE_INVOICE_TEST_STATEMENT_ACCOUNTS = {SOURCE: ACCOUNT}
     configured.NATIVE_INVOICE_TEST_FIDAVISTA_KEYS = {SOURCE: "ab" * 32}
+    # Keep the target beyond page one with only three newer receipts.
+    page_size = 3
+    monkeypatch.setattr("apps.admin_hub.receipt_list.PAGE_SIZE", page_size)
     record.base_amount = record.final_amount = Decimal("1000")
     record.save(update_fields=["base_amount", "final_amount"])
     future_number = "TEST-W2-0001"
@@ -118,7 +122,7 @@ def test_ordinary_reconciliation_reload_after_issuance(
                     amount=1,
                     value_date="2026-05-09",
                 )
-                for i in range(50)
+                for i in range(page_size)
             ]
         )
         detail = f"?receipt={receipt.pk}"
@@ -127,7 +131,7 @@ def test_ordinary_reconciliation_reload_after_issuance(
             assert page.goto(list_url).status == 200
             expect(page.locator(".hub-nav .is-active")).to_have_text("Saskaņošana")
             rows = page.locator(".receipt-line")
-            expect(rows).to_have_count(50)
+            expect(rows).to_have_count(page_size)
             expect(rows.locator(f'a[href="{detail}"]')).to_have_count(0)
             review_tab = page.get_by_role("link", name=re.compile(r"^Jāpārbauda"))
             expect(review_tab).to_have_text("Jāpārbauda (0)")

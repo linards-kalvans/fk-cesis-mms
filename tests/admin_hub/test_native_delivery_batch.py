@@ -32,7 +32,7 @@ pytestmark = pytest.mark.django_db(transaction=True)
 def sender(scenario, settings):
     settings.W2_TEST_MAIL_DIRECTORY = ""
     user = get_user_model().objects.create_user(
-        username="batch-sender", password="synthetic", is_staff=True
+        username="batch-sender", is_staff=True
     )
     user.user_permissions.add(
         Permission.objects.get(
@@ -368,9 +368,7 @@ def test_recovery_hold_after_preview_prevents_sink_and_attempt(
 def test_signed_preview_belongs_to_staff_member(scenario, staff_client):
     document = make_document(scenario)
     _, data = confirmation(staff_client, document)
-    other = get_user_model().objects.create_superuser(
-        username="other-sender", password="synthetic"
-    )
+    other = get_user_model().objects.create_superuser(username="other-sender")
     staff_client.force_login(other)
     assert staff_client.get(batch_url()).status_code == 200
     data["csrfmiddlewaretoken"] = staff_client.cookies["csrftoken"].value

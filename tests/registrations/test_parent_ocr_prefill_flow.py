@@ -146,19 +146,32 @@ class TestParentOcrPrefillFieldSources:
 class TestManualFallbackOnOcrFailure:
     """OCR failure must set FAILED status and keep form usable."""
 
-    def test_ocr_failure_sets_failed_status(self, monkeypatch, settings):
-        """When OCR fails, document ocr_status must be FAILED."""
+    @pytest.fixture(autouse=True)
+    def _isolate_ocr(self, monkeypatch, settings, tmp_path):
+        requests_attempted = []
 
-        def _ocr_fails(**kwargs):
-            return (None, "provider_unavailable")
+        def block_http(*args, **kwargs):
+            requests_attempted.append(True)
+            pytest.fail("Unexpected outbound HTTP during the OCR fallback tests")
 
+        monkeypatch.setattr("requests.sessions.Session.request", block_http)
+        settings.TINY_IDP_API_URL = "https://ocr.example.invalid/extract"
+        settings.TINY_IDP_API_KEY = "synthetic-ocr-key"
+        settings.PRIVATE_DOCUMENTS_ROOT = tmp_path / "private"
+        settings.MEDIA_ROOT = tmp_path / "media"
+        yield
+        assert not requests_attempted, "The OCR worker attempted outbound HTTP"
+
+    @pytest.fixture
+    def _provider_unavailable(self, monkeypatch, settings):
+        settings.OCR_PROVIDER_MODE = "tiny_idp"
         monkeypatch.setattr(
             "apps.integrations.tasks.safe_extract_document_data",
-            _ocr_fails,
+            lambda **kwargs: (None, "provider_unavailable"),
         )
-        settings.OCR_PROVIDER_MODE = "tiny_idp"
-        settings.OCR_ENCRYPTION_KEY = "Y14NJYvOnvr0FLs41cks5xUkk8j95dwHcT3xsp-LkbY="
 
+    def test_ocr_failure_sets_failed_status(self, _provider_unavailable):
+        """When OCR fails, document ocr_status must be FAILED."""
         account = ParentAccount.objects.create(
             email="failstatus@example.com",
             phone="+37120000032",
@@ -182,71 +195,60 @@ class TestManualFallbackOnOcrFailure:
 
         doc = app.documents.get(kind=Document.Kind.GUARDIAN_IDENTITY, deleted_at__isnull=True)
         assert doc.ocr_status == Document.OcrStatus.FAILED
+        assert doc.ocr_error_code == "provider_unavailable"
 
-    def test_workspace_shows_fallback_on_ocr_failure(self, monkeypatch, settings):
-        """When OCR fails, workspace should show fallback message."""
+    def test_workspace_shows_fallback_on_ocr_failure(
+        self, _provider_unavailable, live_server, parent_account
+    ):
+        """Poll the failed OCR job and show the actual manual-input alert."""
+        from playwright.sync_api import expect, sync_playwright
 
-        def _ocr_fails(**kwargs):
-            raise RuntimeError("OCR provider timeout")
+        from tests.acceptance.w2_native.test_native_issuance import browser_path
 
-        monkeypatch.setattr(
-            "apps.registrations.services.extract_document_data",
-            _ocr_fails,
-        )
-        settings.OCR_PROVIDER_MODE = "tiny_idp"
-        settings.OCR_ENCRYPTION_KEY = "Y14NJYvOnvr0FLs41cks5xUkk8j95dwHcT3xsp-LkbY="
+        executable = browser_path()
+        app = RegistrationApplication.objects.create(parent_account=parent_account)
+        raw = issue_magic_link(parent_account)
+        with sync_playwright() as manager:
+            browser = manager.chromium.launch(headless=True, executable_path=executable)
+            try:
+                context = browser.new_context(viewport={"width": 390, "height": 900})
+                context.route(
+                    "**/*",
+                    lambda route: route.continue_()
+                    if route.request.url.startswith(live_server.url + "/")
+                    else route.abort(),
+                )
+                page = context.new_page()
+                page.goto(f"{live_server.url}/accounts/verify/{raw}/")
+                response = page.goto(f"{live_server.url}/applications/{app.pk}/")
+                assert response is not None and response.ok
 
-        account = ParentAccount.objects.create(
-            email="fallback@example.com",
-            phone="+37120000033",
-        )
+                upload = page.locator('input[data-async-upload="guardian_identity"]')
+                upload.set_input_files(
+                    {
+                        "name": "guardian.png",
+                        "mimeType": "image/png",
+                        "buffer": _make_png().read(),
+                    }
+                )
+                alert = page.locator(
+                    "#id_guardian_identity_document_progress[data-state=failed] "
+                    "[data-inline-error][role=alert]"
+                )
+                expect(alert).to_be_visible(timeout=5000)
+                expect(alert).to_have_text(
+                    "OCR pakalpojums šobrīd nav pieejams. "
+                    "Pamēģini vēlāk vai aizpildi laukus manuāli."
+                )
+            finally:
+                browser.close()
 
-        app = create_or_update_draft(
-            data={
-                "guardian_email": account.email,
-                "guardian_first_name": "Fallback",
-                "guardian_family_name": "Parent",
-                "guardian_personal_id": "010101-33333",
-                "guardian_phone": "+37120000033",
-                "guardian_declared_address": "Riga 33",
-                "member_full_name": "Fallback Child",
-                "member_personal_id": "010125-33333",
-                "member_birth_date": "2025-01-01",
-            },
-            files={"guardian_identity_document": _make_png("fallback.png")},
-            verified_account=account,
-        )
+        doc = app.documents.get(kind=Document.Kind.GUARDIAN_IDENTITY, deleted_at__isnull=True)
+        assert doc.ocr_status == Document.OcrStatus.FAILED
+        assert doc.ocr_error_code == "provider_unavailable"
 
-        client = Client()
-        _login(client, account)
-
-        resp = client.get(f"/applications/{app.pk}/")
-
-        assert resp.status_code == 200
-        content = resp.content.decode()
-        has_fallback = (
-            "manual" in content.lower()
-            or "ievadiet" in content.lower()
-            or "enter" in content.lower()
-            or "fallback" in content.lower()
-            or "OCR neizdevās" in content
-            or "manual input" in content.lower()
-        )
-        assert has_fallback, "Workspace must show manual fallback when OCR fails."
-
-    def test_form_still_editable_after_ocr_failure(self, monkeypatch, settings):
+    def test_form_still_editable_after_ocr_failure(self, _provider_unavailable):
         """Form must remain editable after OCR failure."""
-
-        def _ocr_fails(**kwargs):
-            raise RuntimeError("OCR provider timeout")
-
-        monkeypatch.setattr(
-            "apps.registrations.services.extract_document_data",
-            _ocr_fails,
-        )
-        settings.OCR_PROVIDER_MODE = "tiny_idp"
-        settings.OCR_ENCRYPTION_KEY = "Y14NJYvOnvr0FLs41cks5xUkk8j95dwHcT3xsp-LkbY="
-
         account = ParentAccount.objects.create(
             email="editable@example.com",
             phone="+37120000034",
@@ -267,6 +269,10 @@ class TestManualFallbackOnOcrFailure:
             files={"guardian_identity_document": _make_png("editable.png")},
             verified_account=account,
         )
+
+        doc = app.documents.get(kind=Document.Kind.GUARDIAN_IDENTITY, deleted_at__isnull=True)
+        assert doc.ocr_status == Document.OcrStatus.FAILED
+        assert doc.ocr_error_code == "provider_unavailable"
 
         client = Client()
         _login(client, account)

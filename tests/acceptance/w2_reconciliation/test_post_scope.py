@@ -23,7 +23,7 @@ from .conftest import (
 from .test_ledger import mark_ineligible
 
 pytest_plugins = ("tests.acceptance.w2_hub.test_hub_native",)
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = pytest.mark.django_db
 
 MISSING_PK = 1_000_000_000
 DOCUMENT_SCOPE_CASES = (
@@ -69,9 +69,9 @@ def prepare(admin, receipt, document, operation):
 
 @pytest.mark.parametrize("operation", ["allocate", "reverse"])
 def test_removed_source_matches_missing_receipt_on_preview_and_confirm(
-    d5, settings, operation
+    d5_scope_documents, settings, operation
 ):
-    _, admin, _, (doc, *_) = d5
+    _, admin, _, (doc,) = d5_scope_documents(1)
     _, client = new_staff(
         "d5-source-writer", PERMISSIONS[1 if operation == "allocate" else 2]
     )
@@ -99,9 +99,9 @@ def test_removed_source_matches_missing_receipt_on_preview_and_confirm(
 
 @pytest.mark.parametrize("already_reversed", [False, True], ids=["active", "reversed"])
 def test_foreign_allocation_matches_missing_for_preview_and_confirm(
-    d5, already_reversed
+    d5_scope_documents, already_reversed
 ):
-    _, admin, _, (doc, *_) = d5
+    _, admin, _, (doc,) = d5_scope_documents(1)
     _, client = new_staff("d5-foreign-reverser", PERMISSIONS[2])
     local = record(admin)
     foreign = record(admin, reference=REFERENCE + "-foreign")
@@ -142,8 +142,8 @@ def move_document_out_of_scope(doc, case):
 
 
 @pytest.mark.parametrize("case", DOCUMENT_SCOPE_CASES)
-def test_allocation_post_excludes_hidden_documents_before_business_errors(d5, case):
-    _, admin, _, (allowed, hidden, missing) = d5
+def test_allocation_post_excludes_hidden_documents_before_business_errors(d5_scope_documents, case):
+    _, admin, _, (allowed, hidden, missing) = d5_scope_documents(3)
     _, client = new_staff("d5-document-allocator", PERMISSIONS[1])
     receipt = record(admin)
     missing_preview = allocation_payload(receipt, (missing, "10.00"))
@@ -170,8 +170,8 @@ def test_allocation_post_excludes_hidden_documents_before_business_errors(d5, ca
 
 
 @pytest.mark.parametrize("case", DOCUMENT_SCOPE_CASES)
-def test_reversal_post_checks_document_scope_before_allocation_state(d5, case):
-    _, admin, _, (allowed, hidden, *_) = d5
+def test_reversal_post_checks_document_scope_before_allocation_state(d5_scope_documents, case):
+    _, admin, _, (allowed, hidden) = d5_scope_documents(2)
     _, client = new_staff("d5-document-reverser", PERMISSIONS[2])
     active = record(admin)
     reversed_receipt = record(admin, reference=REFERENCE + "-already-reversed")
@@ -202,8 +202,8 @@ def test_reversal_post_checks_document_scope_before_allocation_state(d5, case):
     )
 
 
-def test_one_generic_404_across_post_scope_lookups(d5):
-    _, admin, _, (doc, *_) = d5
+def test_one_generic_404_across_post_scope_lookups(d5_scope_documents):
+    _, admin, _, (doc,) = d5_scope_documents(1)
     _, allocator = new_staff("d5-404-allocator", PERMISSIONS[1])
     _, reverser = new_staff("d5-404-reverser", PERMISSIONS[2])
     receipt = record(admin)
@@ -230,8 +230,8 @@ def test_one_generic_404_across_post_scope_lookups(d5):
     )
 
 
-def test_in_scope_writers_keep_business_refusals_and_successful_confirms(d5):
-    _, admin, _, (doc, *_) = d5
+def test_in_scope_writers_keep_business_refusals_and_successful_confirms(d5_scope_documents):
+    _, admin, _, (doc,) = d5_scope_documents(1)
     _, allocator = new_staff("d5-business-allocator", PERMISSIONS[1])
     _, reverser = new_staff("d5-business-reverser", PERMISSIONS[2])
     receipt = record(admin)

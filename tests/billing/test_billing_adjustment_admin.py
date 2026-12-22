@@ -17,16 +17,16 @@ pytestmark = [pytest.mark.django_db, pytest.mark.admin_view, pytest.mark.slow]
 
 
 def _staff_client():
-    User.objects.create_superuser("staff", "staff@example.test", "pw")
+    staff = User.objects.create_superuser("staff", "staff@example.test")
     c = Client()
-    c.login(username="staff", password="pw")
+    c.force_login(staff)
     return c
 
 
 def _non_staff_client():
-    User.objects.create_user(username="nobody", password="pw", is_staff=False)
+    user = User.objects.create_user(username="nobody", is_staff=False)
     c = Client()
-    c.login(username="nobody", password="pw")
+    c.force_login(user)
     return c
 
 

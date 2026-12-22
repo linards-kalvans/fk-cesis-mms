@@ -26,7 +26,7 @@ from .conftest import (
 from .test_ledger import mark_ineligible
 
 pytest_plugins = ("tests.acceptance.w2_hub.test_hub_native",)
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = pytest.mark.django_db
 
 READ_PERMISSION = "view_nativepaymentreceipt"
 DENIED_READ = (302, 403, 404)
@@ -66,8 +66,8 @@ def exposed(pages, *sentinels):
     }
 
 
-def test_d5_read_only_and_each_writer_can_read(d5):
-    _, admin, _, (doc, *_) = d5
+def test_d5_read_only_and_each_writer_can_read(d5_scope_documents):
+    _, admin, _, (doc,) = d5_scope_documents(1)
     receipt = receipt_with_history(admin, doc)
     for codename in (READ_PERMISSION, *PERMISSIONS):
         _, client = new_staff(f"d5-read-{codename}", codename)
@@ -88,8 +88,8 @@ def test_d5_read_only_and_each_writer_can_read(d5):
 
 
 @pytest.mark.parametrize("role", ["unrelated", "invoice-staff", "inactive", "nonstaff"])
-def test_d5_read_refuses_unrelated_or_ineligible_users(d5, role):
-    _, admin, _, (allowed, outside, *_) = d5
+def test_d5_read_refuses_unrelated_or_ineligible_users(d5_scope_documents, role):
+    _, admin, _, (allowed, outside) = d5_scope_documents(2)
     receipt = receipt_with_history(admin, allowed)
     NativeInvoiceDocument.objects.filter(pk=outside.pk).update(
         series="LIVE-READ-SENTINEL"
@@ -142,9 +142,9 @@ def test_d5_read_refuses_unrelated_or_ineligible_users(d5, role):
     ids=["gate-off", "no-series", "live-series", "no-sources", "invalid-sources"],
 )
 def test_d5_read_closed_boundary_hides_data_before_balances(
-    d5, settings, setting, value
+    d5_scope_documents, settings, setting, value
 ):
-    _, admin, _, (doc, outside, *_) = d5
+    _, admin, _, (doc, outside) = d5_scope_documents(2)
     receipt = receipt_with_history(admin, doc)
     NativeInvoiceDocument.objects.filter(pk=outside.pk).update(
         series="LIVE-GATE-SENTINEL"
@@ -171,8 +171,8 @@ def test_d5_read_closed_boundary_hides_data_before_balances(
     assert (leaks, balance.call_count, hub_link_is_visible(reader)) == (set(), 0, False)
 
 
-def test_d5_read_filters_unconfigured_receipt_sources(d5, settings):
-    _, admin, _, (doc, *_) = d5
+def test_d5_read_filters_unconfigured_receipt_sources(d5_scope_documents, settings):
+    _, admin, _, (doc,) = d5_scope_documents(1)
     removed_reference = REFERENCE + "-removed-source"
     removed_reason = "D5 private history of a receipt from a removed source"
     removed = receipt_with_history(
@@ -209,8 +209,8 @@ def test_d5_read_filters_unconfigured_receipt_sources(d5, settings):
     "case",
     ["non-test", "different-series", "provider_installment", "ambiguous-provider"],
 )
-def test_d5_read_filters_invoice_scope_before_balances(d5, case):
-    _, admin, _, (allowed, excluded, *_) = d5
+def test_d5_read_filters_invoice_scope_before_balances(d5_scope_documents, case):
+    _, admin, _, (allowed, excluded) = d5_scope_documents(2)
     # Retain actual history for the invoice that later falls out of the TEST boundary.
     receipt = receipt_with_history(admin, excluded)
     if case in ("non-test", "different-series"):

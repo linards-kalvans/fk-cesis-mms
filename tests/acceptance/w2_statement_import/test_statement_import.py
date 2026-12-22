@@ -9,12 +9,19 @@ from django.db import connection
 from django.test import Client
 from django.urls import reverse
 
+from apps.billing.controls import staff_message
+from apps.billing.models import (
+    NativeStatementImport,
+    NativeStatementOriginal,
+    NativeStatementQuarantine,
+)
+from apps.core.models import AuditEvent
 from tests.acceptance.w2_native.test_native_issuance import browser_path, frozen
 from tests.acceptance.w2_reconciliation.conftest import SOURCE, ledger, record, state
 from tests.acceptance.w2_register.test_register import access, totals
 
 pytest_plugins = ("tests.acceptance.w2_hub.test_hub_native", "tests.acceptance.w2_reconciliation.conftest")
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = pytest.mark.django_db
 ACCOUNT = "LV96HABA0000001234567"
 NS = "urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"
 
@@ -44,12 +51,25 @@ def statement(*entries, namespace=NS, account=ACCOUNT):
 
 
 @pytest.fixture
-def setup(d5, settings):
+def statement_settings(settings):
     settings.NATIVE_INVOICE_TEST_STATEMENT_IMPORT_ENABLED = True
     settings.NATIVE_INVOICE_TEST_STATEMENT_ACCOUNTS = {SOURCE: ACCOUNT}
     settings.NATIVE_INVOICE_TEST_REGISTER_ENABLED = True
-    with frozen("2026-05-09T12:00:00"):
-        yield d5
+
+
+@pytest.fixture
+def statement_one_document(d5_one_document, statement_settings):
+    return d5_one_document
+
+
+@pytest.fixture
+def statement_two_documents(d5_two_documents, statement_settings):
+    return d5_two_documents
+
+
+@pytest.fixture
+def statement_client(d5_client, statement_settings):
+    return d5_client
 
 
 def url():
@@ -111,8 +131,8 @@ def test_environment():
     assert connection.vendor == "postgresql" and connection.pg_version // 10000 == 18
 
 
-def test_preview_confirm_replay(setup):
-    _, client, _, _ = setup
+def test_preview_confirm_replay(statement_client):
+    client = statement_client
     before = state()
     response = preview(client, statement(entry()))
     data = confirmation(response)
@@ -129,8 +149,8 @@ def test_preview_confirm_replay(setup):
     assert state() == after
 
 
-def test_stale_and_manual_overlap(setup):
-    _, client, _, _ = setup
+def test_stale_and_manual_overlap(statement_client):
+    client = statement_client
     data = confirmation(preview(client, statement(entry())))
     original = record(client, reference="fixture:B1", amount="9.00")
     before = state()
@@ -143,8 +163,9 @@ def test_stale_and_manual_overlap(setup):
     assert original.amount == Decimal("9")
 
 
-def test_quarantine_register(setup):
-    _, client, _, _ = setup
+@pytest.mark.django_db(transaction=True)
+def test_quarantine_register(statement_client):
+    client = statement_client
     record(client, reference="fixture:A1", amount="9.00")
     data = confirmation(preview(client, statement(entry("fixture:B1", "20.00"), entry("fixture:A1", "10.00"), entry("", "5.00"))))
     assert client.post(url(), data).status_code in (200, 302, 303)
@@ -159,17 +180,47 @@ def test_quarantine_register(setup):
     assert b"A1" in response.content and b"10.00" in response.content and b"5.00" in response.content
 
 
-@pytest.mark.parametrize("content", [statement(entry(), namespace="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"), statement(entry(), account="LV00OTHER00000000001"), b'<Document><broken', b'<!DOCTYPE x [<!ENTITY x SYSTEM "file:///etc/passwd">]><Document>&x;</Document>', statement(entry(status="PDNG"))])
-def test_rejected_input_has_no_financial_writes(setup, content):
-    _, client, _, _ = setup
-    before = state()
-    response = preview(client, content)
-    assert response.status_code in (400, 409, 422)
-    assert state() == before
+def _statement_evidence():
+    return state(), tuple(
+        list(model.objects.order_by("pk").values())
+        for model in (
+            NativeStatementImport,
+            NativeStatementOriginal,
+            NativeStatementQuarantine,
+            AuditEvent,
+        )
+    )
 
 
-def test_access_and_gate(setup, settings):
-    _, client, owner, _ = setup
+@pytest.mark.parametrize(
+    ("content", "status", "reason"),
+    [
+        (
+            statement(entry(), namespace="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"),
+            400,
+            "namespace_invalid",
+        ),
+        (statement(entry(), account="LV00OTHER00000000001"), 422, "account_mismatch"),
+        (b"<Document><broken", 400, "malformed_xml"),
+        (
+            b'<!DOCTYPE x [<!ENTITY x SYSTEM "file:///etc/passwd">]><Document>&x;</Document>',
+            400,
+            "unsafe_xml",
+        ),
+        (statement(entry(status="PDNG")), 422, "entry_status_invalid"),
+    ],
+    ids=["namespace", "account", "malformed-xml", "unsafe-xml", "pending-entry"],
+)
+def test_rejected_input_has_no_financial_writes(statement_client, content, status, reason):
+    before = _statement_evidence()
+    response = preview(statement_client, content)
+    assert response.status_code == status
+    assert response.content.decode() == staff_message(reason)
+    assert _statement_evidence() == before
+
+
+def test_access_and_gate(hub, d5_settings, statement_settings, settings):
+    _, _, client, owner = hub
     for other in (Client(), owner):
         response = other.get(url())
         assert response.status_code in (302, 403, 404)
@@ -179,8 +230,8 @@ def test_access_and_gate(setup, settings):
     assert preview(client, statement(entry())).status_code in (403, 404)
 
 
-def test_browser_preview(setup, tmp_path):
-    _, client, _, _ = setup
+def test_browser_preview(statement_client, tmp_path):
+    client = statement_client
     response = preview(client, statement(entry()))
     confirmation(response)
     page = tmp_path / "preview.html"
@@ -190,8 +241,8 @@ def test_browser_preview(setup, tmp_path):
     assert "B1" in result.stdout and "20.00" in result.stdout
 
 
-def test_manual_import_both_orders(setup):
-    _, client, _, _ = setup
+def test_manual_import_both_orders(statement_client):
+    client = statement_client
     first = record(client, reference="fixture:manual-first", amount="20.00")
     data = confirmation(preview(client, statement(entry("fixture:manual-first"))))
     assert client.post(url(), data).status_code in (200, 302, 303)
@@ -203,8 +254,8 @@ def test_manual_import_both_orders(setup):
     assert ledger()[0].objects.count() == 2
 
 
-def test_required_identity_conflicts_and_malformed_amount(setup):
-    _, client, _, _ = setup
+def test_required_identity_conflicts_and_malformed_amount(statement_client):
+    client = statement_client
     absent_entry = entry("fixture:absent").replace("<NtryRef>fixture:absent</NtryRef>", "")
     unequal = entry("fixture:unequal").replace("<AcctSvcrRef>fixture:unequal</AcctSvcrRef>", "<AcctSvcrRef>fixture:other</AcctSvcrRef>")
     malformed = entry("fixture:bad-amount", "not-a-number")
@@ -221,19 +272,20 @@ def test_required_identity_conflicts_and_malformed_amount(setup):
     assert page.status_code == 200 and "Karantīna" in page.content.decode()
 
 
-def test_mixed_account_rejected_atomically(setup):
-    _, client, _, _ = setup
+def test_mixed_account_rejected_atomically(statement_client):
     first = statement(entry()).decode()
     other = statement(entry("fixture:other"), account="LV00OTHER00000000001").decode()
     second_stmt = other[other.index("<Stmt>"):other.index("</Stmt>") + len("</Stmt>")]
     mixed = first.replace("</BkToCstmrStmt>", second_stmt + "</BkToCstmrStmt>").encode()
-    before = state()
-    assert preview(client, mixed).status_code in (400, 409, 422)
-    assert state() == before
+    before = _statement_evidence()
+    response = preview(statement_client, mixed)
+    assert response.status_code == 422
+    assert response.content.decode() == staff_message("account_mismatch")
+    assert _statement_evidence() == before
 
 
-def test_exact_reference_suggestion_without_allocation(setup):
-    _, client, _, (doc, *_) = setup
+def test_exact_reference_suggestion_without_allocation(statement_one_document):
+    _, client, _, (doc,) = statement_one_document
     exact = doc.number_display
     response = preview(client, statement(entry("fixture:matched", reference=exact), entry("fixture:partial", reference=exact + "X"), entry("fixture:missing")))
     assert response.status_code == 200
@@ -245,11 +297,12 @@ def test_exact_reference_suggestion_without_allocation(setup):
     assert ledger()[0].objects.count() == 3 and not ledger()[1].objects.exists()
 
 
-def test_import_allocation_reversal_and_d6_export(setup):
+@pytest.mark.django_db(transaction=True)
+def test_import_allocation_reversal_and_d6_export(statement_one_document):
     from tests.acceptance.w2_reconciliation.conftest import allocate, endpoint, reversal_payload, signed
     from tests.acceptance.w2_register.test_register import rows
 
-    _, client, _, (doc, *_) = setup
+    _, client, _, (doc,) = statement_one_document
     data = confirmation(preview(client, statement(entry("fixture:fin10", "120.00"), entry("", "5.00"))))
     assert client.post(url(), data).status_code in (200, 302, 303)
     receipt = ledger()[0].objects.get(reference="fixture:fin10")
@@ -267,11 +320,11 @@ def test_import_allocation_reversal_and_d6_export(setup):
     assert (numbers["receipts"], numbers["allocations"], numbers["unallocated"], numbers["quarantine"]) == (120, 0, 120, 5)
 
 
-def test_confirm_audit_failure_rolls_back(setup, monkeypatch):
+@pytest.mark.django_db(transaction=True)
+def test_confirm_audit_failure_rolls_back(statement_client, monkeypatch):
     from importlib import import_module
-    from apps.core.models import AuditEvent
 
-    _, client, _, _ = setup
+    client = statement_client
     data = confirmation(preview(client, statement(entry("fixture:rollback"), entry("", "5.00"))))
     before = state(), list(AuditEvent.objects.order_by("pk").values())
     report_before = totals(access(client, "native-register"))
@@ -297,12 +350,11 @@ def test_confirm_audit_failure_rolls_back(setup, monkeypatch):
     assert report_success["quarantine_count"] - report_before["quarantine_count"] == 1
 
 
-def test_upload_size_csrf_and_retention(setup, settings, tmp_path, caplog):
+def test_upload_size_csrf_and_retention(statement_client, settings, tmp_path, caplog):
     from uuid import uuid4
 
     from django.apps import apps
-    from apps.core.models import AuditEvent
-    _, client, _, _ = setup
+    client = statement_client
     roots = [tmp_path / name for name in ("media", "private", "upload-temp")]
     for root in roots:
         root.mkdir()
@@ -344,8 +396,9 @@ def test_upload_size_csrf_and_retention(setup, settings, tmp_path, caplog):
     assert secret not in data["preview_token"] and ACCOUNT not in data["preview_token"]
 
 
-def test_irrelevant_booked_debit_is_ignored(setup):
-    _, client, _, _ = setup
+@pytest.mark.django_db(transaction=True)
+def test_irrelevant_booked_debit_is_ignored(statement_client):
+    client = statement_client
     data = confirmation(preview(client, statement(entry("fixture:credit"), entry("fixture:debit", "7.00", indicator="DBIT"))))
     assert client.post(url(), data).status_code in (200, 302, 303)
     assert list(ledger()[0].objects.values_list("reference", flat=True)) == ["fixture:credit"]
@@ -353,12 +406,13 @@ def test_irrelevant_booked_debit_is_ignored(setup):
     assert values["quarantine"] == 0 and values["quarantine_count"] == 0
 
 
-def test_concurrent_confirmations_preserve_one_receipt(setup):
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_confirmations_preserve_one_receipt(statement_client):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
     from django.db import connections
 
-    _, client, _, _ = setup
+    client = statement_client
     data_a = confirmation(preview(client, statement(entry("fixture:race"))))
     data_b = confirmation(preview(client, statement(entry("fixture:race"))))
     cookies = {key: morsel.value for key, morsel in client.cookies.items()}
@@ -385,13 +439,14 @@ def test_concurrent_confirmations_preserve_one_receipt(setup):
     assert not ledger()[1].objects.exists()
 
 
-def test_concurrent_manual_and_import_identity(setup):
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_manual_and_import_identity(statement_client):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
     from django.db import connections
     from tests.acceptance.w2_reconciliation.conftest import endpoint, post, receipt_payload
 
-    _, client, _, _ = setup
+    client = statement_client
     data = confirmation(preview(client, statement(entry("fixture:race-manual"))))
     cookies = {key: morsel.value for key, morsel in client.cookies.items()}
     barrier = Barrier(2, timeout=15)
@@ -419,10 +474,9 @@ def test_concurrent_manual_and_import_identity(setup):
     assert not ledger()[1].objects.exists()
 
 
-def test_separate_statement_permissions(setup):
+def test_separate_statement_permissions(statement_client):
     from tests.acceptance.w2_register.test_register import grant
 
-    _, _, _, _ = setup
     _, viewer = grant("d7-viewer", "view_native_statement_import")
     _, importer = grant("d7-importer", "import_native_statement", "retain_native_statement")
     _, details = grant("d7-details", "view_native_statement_bank_details")
@@ -439,9 +493,9 @@ def test_separate_statement_permissions(setup):
     assert "no-store" in page.get("Cache-Control", "")
 
 
-def test_fully_paid_invoice_is_not_suggested(setup):
+def test_fully_paid_invoice_is_not_suggested(statement_one_document):
     from tests.acceptance.w2_reconciliation.conftest import allocate
-    _, client, _, (doc, *_) = setup
+    _, client, _, (doc,) = statement_one_document
     receipt = record(client, reference="fixture:already-paid", amount="100")
     allocate(client, receipt, (doc, "100"))
     before = state()
@@ -451,8 +505,8 @@ def test_fully_paid_invoice_is_not_suggested(setup):
     assert state() == before
 
 
-def test_tampered_confirmation_is_rejected(setup):
-    _, client, _, _ = setup
+def test_tampered_confirmation_is_rejected(statement_client):
+    client = statement_client
     data = confirmation(preview(client, statement(entry())))
     before = state()
     data["preview_token"] += "invalid"
@@ -460,11 +514,12 @@ def test_tampered_confirmation_is_rejected(setup):
     assert state() == before
 
 
-def test_imported_receipt_uses_shared_allocation_locks(setup):
+@pytest.mark.django_db(transaction=True)
+def test_imported_receipt_uses_shared_allocation_locks(statement_two_documents):
     from tests.acceptance.w2_reconciliation.conftest import allocation_payload, endpoint, signed
     from tests.acceptance.w2_reconciliation.test_races import distinct_winner, race
 
-    _, client, _, (one, two, *_) = setup
+    _, client, _, (one, two) = statement_two_documents
     data = confirmation(preview(client, statement(entry("fixture:lock", "100.00"))))
     assert client.post(url(), data).status_code in (200, 302, 303)
     receipt = ledger()[0].objects.get(reference="fixture:lock")
@@ -475,8 +530,8 @@ def test_imported_receipt_uses_shared_allocation_locks(setup):
     assert ledger()[0].objects.get(pk=receipt.pk).amount == 100
 
 
-def test_ambiguous_multiple_structured_references_are_not_suggested(setup):
-    _, client, _, (one, two, *_) = setup
+def test_ambiguous_multiple_structured_references_are_not_suggested(statement_two_documents):
+    _, client, _, (one, two) = statement_two_documents
     row = entry("fixture:ambiguous", reference=one.number_display)
     second = f"<Strd><CdtrRefInf><Tp><CdOrPrtry><Cd>SCOR</Cd></CdOrPrtry></Tp><Ref>{two.number_display}</Ref></CdtrRefInf></Strd>"
     row = row.replace("</RmtInf>", second + "</RmtInf>")
@@ -487,8 +542,9 @@ def test_ambiguous_multiple_structured_references_are_not_suggested(setup):
     assert not ledger()[1].objects.exists()
 
 
-def test_quarantine_respects_recorded_as_of(setup):
-    _, client, _, _ = setup
+@pytest.mark.django_db(transaction=True)
+def test_quarantine_respects_recorded_as_of(statement_client):
+    client = statement_client
     data = confirmation(preview(client, statement(entry("", "5.00"))))
     assert client.post(url(), data).status_code in (200, 302, 303)
     early = totals(access(client, "native-register", as_of="2026-05-09T08:59:59Z"))
@@ -498,8 +554,8 @@ def test_quarantine_respects_recorded_as_of(setup):
     assert early["receipts"] == late["receipts"] == 0
 
 
-def test_expired_confirmation_rejected(setup):
-    _, client, _, _ = setup
+def test_expired_confirmation_rejected(statement_client):
+    client = statement_client
     data = confirmation(preview(client, statement(entry())))
     before = state()
     with frozen("2026-05-11T12:00:00"):
@@ -507,8 +563,8 @@ def test_expired_confirmation_rejected(setup):
     assert state() == before
 
 
-def test_reversal_entry_cannot_be_imported_as_receipt(setup):
-    _, client, _, _ = setup
+def test_reversal_entry_cannot_be_imported_as_receipt(statement_client):
+    client = statement_client
     row = entry("fixture:reversed").replace("<Sts>BOOK</Sts>", "<RvslInd>true</RvslInd><Sts>BOOK</Sts>")
     response = preview(client, statement(row))
     if response.status_code == 200:
@@ -518,8 +574,9 @@ def test_reversal_entry_cannot_be_imported_as_receipt(setup):
     assert not ledger()[0].objects.exists()
 
 
-def test_multiple_transaction_details_quarantined(setup):
-    _, client, _, (first, second, *_) = setup
+@pytest.mark.django_db(transaction=True)
+def test_multiple_transaction_details_quarantined(statement_two_documents):
+    _, client, _, (first, second) = statement_two_documents
     # A single booked credit containing two transaction details cannot be
     # assigned the amount or reference of either detail safely.
     row = entry("fixture:ambiguous-batch", "15.00", reference=first.number_display)

@@ -82,7 +82,7 @@ def scenario(settings, tmp_path):
     member = Member.objects.create(full_name="Rūdis Paraugs", guardian=guardian)
     plan = MembershipPlan.objects.create(name="Synthetic", season="2026/2027", annual_amount=Decimal("500"), installment_count=10, first_installment_month=1, payment_due_day=20, skip_months="7,12")
     record = BillingRecord.objects.create(member=member, plan=plan, season=plan.season, base_amount=Decimal("500"), discount_amount=Decimal("0"), final_amount=Decimal("500"), payment_mode=BillingRecord.PaymentMode.INSTALLMENTS, status=BillingRecord.Status.CONFIRMED, first_billing_month="2026-01", scheduled_installment_count=10)
-    staff = get_user_model().objects.create_superuser(username="w2staff", password="synthetic")
+    staff = get_user_model().objects.create_superuser(username="w2staff")
     client = Client(enforce_csrf_checks=True)
     client.force_login(staff)
     return record, client, tmp_path

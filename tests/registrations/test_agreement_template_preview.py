@@ -65,7 +65,9 @@ def test_multiple_documents_preserve_page_order(preview_cache):
     assert pages[0] != pages[1]
 
 
-@pytest.mark.parametrize("payload", [b"not a PDF", pdf_bytes(21)])
+@pytest.mark.parametrize(
+    "payload", [b"not a PDF", pdf_bytes(21)], ids=["invalid", "too-many-pages"]
+)
 def test_invalid_or_oversized_page_count_fails_closed(preview_cache, payload):
     with patch("apps.integrations.agreement_platform.fetch_template_documents", return_value=[payload]):
         preview_cache.refresh_template_preview()
@@ -727,7 +729,9 @@ def test_pending_and_failure_are_bounded_per_identity(
     )
 
 
-@pytest.mark.parametrize("payload", [b"not a PDF", pdf_bytes(21)])
+@pytest.mark.parametrize(
+    "payload", [b"not a PDF", pdf_bytes(21)], ids=["invalid", "too-many-pages"]
+)
 def test_local_render_limits_fail_closed_per_identity(
     preview_cache, settings, payload
 ):

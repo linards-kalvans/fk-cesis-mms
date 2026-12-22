@@ -45,7 +45,7 @@ from .conftest import (
 )
 
 pytest_plugins = ("tests.acceptance.w2_hub.test_hub_native",)
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = pytest.mark.django_db
 
 
 def balances(receipt, documents):
@@ -68,8 +68,8 @@ def actor():
     return get_user_model().objects.get(username="w2staff")
 
 
-def test_multiple_receipts_and_signed_replay(d5):
-    _, client, _, (one, two, *_) = d5
+def test_multiple_receipts_and_signed_replay(d5_two_documents):
+    _, client, _, (one, two) = d5_two_documents
     original = [snapshot(doc) for doc in (one, two)]
     first = record(client, amount="120.00")
     second = record(client, amount="50.00", reference=REFERENCE + "-second")
@@ -119,8 +119,8 @@ def test_multiple_receipts_and_signed_replay(d5):
         "duplicate",
     ],
 )
-def test_split_preview_rejects_all_lines_on_error(d5, invalid):
-    _, client, _, (one, two, *_) = d5
+def test_split_preview_rejects_all_lines_on_error(d5_two_documents, invalid):
+    _, client, _, (one, two) = d5_two_documents
     receipt = record(client, amount="120.00")
     if invalid == "duplicate":
         # A combined duplicate amount exceeds the invoice cap regardless of how duplicates are handled.
@@ -170,14 +170,14 @@ def mark_ineligible(doc, case):
 @pytest.mark.parametrize(
     "case", ["series", "currency", "provider_installment", "provider_record", "void"]
 )
-def test_scope_rechecked_for_entire_split(d5, case):
-    _, client, _, (one, two, *_) = d5
+def test_scope_rechecked_for_entire_split(d5_two_documents, case):
+    _, client, _, (one, two) = d5_two_documents
     receipt = record(client)
     payload = allocation_payload(receipt, (one, "50"), (two, "50"))
     _, confirm = signed(client, payload, receipt)
     if case == "void":
         verified_zero(two, actor())
-        data = d4_data(d5, two)
+        data = d4_data(d5_two_documents, two)
         _, void = preview(data, "100", "void")
         assert client.post(correction_url(data), void).status_code in SUCCESS
     else:
@@ -189,8 +189,8 @@ def test_scope_rechecked_for_entire_split(d5, case):
     assert balances(receipt, (one,)) == (Decimal("120"), Decimal("100"))
 
 
-def test_stale_actor_operation_and_receipt_binding(d5):
-    _, client, _, (one, two, *_) = d5
+def test_stale_actor_operation_and_receipt_binding(d5_two_documents):
+    _, client, _, (one, two) = d5_two_documents
     receipt = record(client)
     other_receipt = record(client, reference=REFERENCE + "-other")
     payload = allocation_payload(receipt, (one, "50"), (two, "50"))
@@ -238,8 +238,8 @@ def test_stale_actor_operation_and_receipt_binding(d5):
 
 
 @pytest.mark.parametrize("kind", ["allocate", "reverse"])
-def test_revoking_same_actors_permission_invalidates_confirmation(d5, kind):
-    _, admin, _, (one, *_) = d5
+def test_revoking_same_actors_permission_invalidates_confirmation(d5_one_document, kind):
+    _, admin, _, (one,) = d5_one_document
     receipt = record(admin)
     allocation = allocate(admin, receipt, (one, "10.00")).get()
     permission = PERMISSIONS[1 if kind == "allocate" else 2]
@@ -257,8 +257,8 @@ def test_revoking_same_actors_permission_invalidates_confirmation(d5, kind):
 
 
 @pytest.mark.parametrize("operation", ["record", "allocate", "reverse"])
-def test_audit_failure_rolls_back_whole_write(d5, operation):
-    _, client, _, (one, two, *_) = d5
+def test_audit_failure_rolls_back_whole_write(d5_two_documents, operation):
+    _, client, _, (one, two) = d5_two_documents
     receipt = record(client)
     allocation = allocate(client, receipt, (one, "5.00")).get()
     if operation == "record":
@@ -297,8 +297,8 @@ def test_audit_failure_rolls_back_whole_write(d5, operation):
     }[operation]
 
 
-def test_redacted_audit_and_no_side_effects(d5, caplog, monkeypatch):
-    _, client, _, (one, two, *_) = d5
+def test_redacted_audit_and_no_side_effects(d5_two_documents, caplog, monkeypatch):
+    _, client, _, (one, two) = d5_two_documents
     from apps.core.models import AuditEvent
 
     def external(*args, **kwargs):
@@ -350,6 +350,7 @@ def test_redacted_audit_and_no_side_effects(d5, caplog, monkeypatch):
         assert private not in redacted
 
 
+@pytest.mark.django_db(transaction=True)
 def test_d4_hook_evidence_and_parent_provider_compatibility(d5):
     _, client, owner, (one, two, delivered) = d5
     from apps.billing.models import BillingInvoice, BillingRecord
@@ -422,10 +423,10 @@ def test_d4_hook_evidence_and_parent_provider_compatibility(d5):
     )
 
 
-def test_effective_credit_and_net_allocation_share_outstanding(d5):
-    _, client, _, (doc, *_) = d5
+def test_effective_credit_and_net_allocation_share_outstanding(d5_one_document):
+    _, client, _, (doc,) = d5_one_document
     verified_zero(doc, actor())
-    data = d4_data(d5, doc)
+    data = d4_data(d5_one_document, doc)
     _, credit = preview(data, "70")
     assert client.post(correction_url(data), credit).status_code in SUCCESS
     receipt = record(client, amount="100")

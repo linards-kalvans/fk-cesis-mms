@@ -40,5 +40,6 @@ markers = [
 dev = [
     "mypy>=1.20.2",
     "playwright==1.65.1",
+    "pytest-xdist>=3.9.0",
     "ruff>=0.15.12",
 ]

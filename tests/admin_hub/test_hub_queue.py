@@ -17,8 +17,8 @@ def test_queue_requires_staff(client):
 
 
 def test_queue_rejects_a_signed_in_non_staff_user(client, django_user_model):
-    django_user_model.objects.create_user(username="parent_ish", password="x")
-    client.login(username="parent_ish", password="x")
+    user = django_user_model.objects.create_user(username="parent_ish")
+    client.force_login(user)
     response = client.get(reverse("admin_hub:queue"))
     assert response.status_code == 302, "non-staff must not reach the hub"
     assert "/admin/login/" in response["Location"]
@@ -34,7 +34,7 @@ def test_queue_lists_a_submitted_application(client, reviewer, submitted_applica
 
 
 def test_queue_shows_pipeline_progress_and_next_action(
-    client, reviewer, submitted_application
+    client, reviewer, queued_application
 ):
     client.force_login(reviewer)
     body = client.get(reverse("admin_hub:queue")).content.decode()
@@ -54,61 +54,61 @@ def test_queue_all_tab_shows_drafts(client, reviewer, draft_application):
     assert draft_application.member_full_name in body
 
 
-def test_queue_orders_newest_submission_first(client, reviewer, submitted_application):
+def test_queue_orders_newest_submission_first(client, reviewer, queued_application):
     from django.utils import timezone
     from apps.registrations.models import RegistrationApplication
 
     older = RegistrationApplication.objects.create(
         claimed_email="older@example.lv",
-        guardian=submitted_application.guardian,
-        parent_account=submitted_application.parent_account,
+        guardian=queued_application.guardian,
+        parent_account=queued_application.parent_account,
         member_full_name="Older Child",
         status=RegistrationApplication.Status.SUBMITTED,
         submitted_at=timezone.now() - datetime.timedelta(days=10),
     )
     client.force_login(reviewer)
     body = client.get(reverse("admin_hub:queue")).content.decode()
-    assert body.index(submitted_application.member_full_name) < body.index(
+    assert body.index(queued_application.member_full_name) < body.index(
         older.member_full_name
     )
 
 
 def test_queue_flags_an_application_waiting_over_three_days(
-    client, reviewer, submitted_application
+    client, reviewer, queued_application
 ):
     from django.utils import timezone
 
-    submitted_application.submitted_at = timezone.now() - datetime.timedelta(days=4)
-    submitted_application.save(update_fields=["submitted_at"])
+    queued_application.submitted_at = timezone.now() - datetime.timedelta(days=4)
+    queued_application.save(update_fields=["submitted_at"])
     client.force_login(reviewer)
     body = client.get(reverse("admin_hub:queue")).content.decode()
     assert "qrow--aging" in body
 
 
-def test_queue_unknown_tab_falls_back_to_default(client, reviewer, submitted_application):
+def test_queue_unknown_tab_falls_back_to_default(client, reviewer, queued_application):
     client.force_login(reviewer)
     response = client.get(reverse("admin_hub:queue"), {"tab": "../etc/passwd"})
     assert response.status_code == 200
-    assert submitted_application.member_full_name in response.content.decode()
+    assert queued_application.member_full_name in response.content.decode()
 
 
-def test_queue_invalid_page_falls_back_to_page_one(client, reviewer, submitted_application):
+def test_queue_invalid_page_falls_back_to_page_one(client, reviewer, queued_application):
     client.force_login(reviewer)
     response = client.get(reverse("admin_hub:queue"), {"page": "not-a-number"})
     assert response.status_code == 200
-    assert submitted_application.member_full_name in response.content.decode()
+    assert queued_application.member_full_name in response.content.decode()
 
 
 def test_queue_aging_flag_only_applies_to_old_submitted_rows(
-    client, reviewer, submitted_application
+    client, reviewer, queued_application
 ):
     from django.utils import timezone
     from apps.registrations.models import RegistrationApplication
 
     RegistrationApplication.objects.create(
         claimed_email="old-fix@example.lv",
-        guardian=submitted_application.guardian,
-        parent_account=submitted_application.parent_account,
+        guardian=queued_application.guardian,
+        parent_account=queued_application.parent_account,
         member_full_name="Old Fix Child",
         status=RegistrationApplication.Status.FIX_REQUESTED,
         submitted_at=timezone.now() - datetime.timedelta(days=10),
@@ -260,6 +260,24 @@ def _make_application(*, full_name, guardian=None, status="submitted"):
         guardian=guardian,
         member_full_name=full_name,
         status=status_value,
+        submitted_at=timezone.now(),
+    )
+
+
+@pytest.fixture
+def queued_application(parent_account, make_guardian):
+    """Populate queue state without uploading files or submitting."""
+    from django.utils import timezone
+
+    from apps.registrations.models import RegistrationApplication
+
+    guardian = make_guardian(parent_account, first_name="Hub Test", family_name="Guardian")
+    return RegistrationApplication.objects.create(
+        claimed_email=parent_account.email,
+        parent_account=parent_account,
+        guardian=guardian,
+        member_full_name="Hub Test Child",
+        status=RegistrationApplication.Status.SUBMITTED,
         submitted_at=timezone.now(),
     )
 

@@ -70,14 +70,14 @@ def isolated_private_storage(settings, tmp_path):
 @pytest.fixture
 def full_staff(db):
     return User.objects.create_superuser(
-        username="local-doc-admin", email="admin@example.test", password="pw"
+        username="local-doc-admin", email="admin@example.test"
     )
 
 
 @pytest.fixture
 def plain_staff(db):
     return User.objects.create_user(
-        username="local-doc-plain-staff", is_staff=True, password="pw"
+        username="local-doc-plain-staff", is_staff=True
     )
 
 
@@ -85,7 +85,7 @@ def plain_staff(db):
 def scoped_view_staff(db):
     """Staff with view-only application permission — no mutation capability."""
     user = User.objects.create_user(
-        username="local-doc-view-staff", is_staff=True, password="pw"
+        username="local-doc-view-staff", is_staff=True
     )
     user.user_permissions.add(
         Permission.objects.get(
@@ -1311,7 +1311,7 @@ def test_anonymous_document_request_is_denied(surface, local_context):
 
 @pytest.mark.parametrize("surface", _LOCAL_SURFACES, ids=lambda s: _SURFACE_IDS[s])
 def test_nonstaff_document_request_is_denied(surface, local_context):
-    user = User.objects.create_user(username="not-staff-local", password="pw")
+    user = User.objects.create_user(username="not-staff-local")
     _ready_document(local_context.agreement)
 
     response = _client(user).get(

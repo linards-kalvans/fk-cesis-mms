@@ -111,7 +111,7 @@ def scenario(native_settings, db):
 @pytest.fixture
 def staff_client(db):
     staff = get_user_model().objects.create_superuser(
-        username="native-staff", password="synthetic", email="staff@example.invalid"
+        username="native-staff", email="staff@example.invalid"
     )
     client = Client()
     client.force_login(staff)
@@ -121,7 +121,7 @@ def staff_client(db):
 @pytest.fixture
 def csrf_client(db):
     staff = get_user_model().objects.create_superuser(
-        username="native-csrf", password="synthetic", email="csrf@example.invalid"
+        username="native-csrf", email="csrf@example.invalid"
     )
     client = Client(enforce_csrf_checks=True)
     client.force_login(staff)
@@ -666,7 +666,7 @@ def test_unauthorized_callers_cannot_preview_confirm_or_download(scenario):
     owner = Client()
     owner.force_login(
         get_user_model().objects.create_superuser(
-            username="native-owner", password="synthetic"
+            username="native-owner"
         )
     )
     with frozen("2026-05-09T12:00:00"):

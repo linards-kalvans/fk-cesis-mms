@@ -174,32 +174,38 @@ def test_gate_series_recipient_origin_and_egress(delivery, settings, monkeypatch
     monkeypatch.setattr('django.core.mail.backends.smtp.EmailBackend.send_messages', forbidden)
     monkeypatch.setattr('requests.sessions.Session.request', forbidden)
     monkeypatch.setattr('socket.socket.connect', forbidden)
+
+    def assert_refused(status, reason):
+        response = send(staff, doc, inputs)
+        assert response.status_code == status
+        assert response.content.decode() == reason
+        assert not attempts(doc).exists()
+
+    assert not connection.in_atomic_block
     settings.NATIVE_INVOICE_TEST_DELIVERY_ENABLED = False
-    assert send(staff, doc, inputs).status_code in (403, 404, 409)
+    assert send(staff, doc, inputs).status_code == 404
     assert not attempts(doc).exists()
     settings.NATIVE_INVOICE_TEST_DELIVERY_ENABLED = True
     doc.series = 'LIVE'
     doc.save(update_fields=['series'])
-    assert send(staff, doc, inputs).status_code in (403, 404, 409, 422)
+    assert_refused(409, 'not_test_series')
     doc.series = 'TEST-W2'
     doc.save(update_fields=['series'])
     account = record.member.guardian.parent_account
     account.email = 'live@example.com'
     account.save(update_fields=['email'])
-    assert send(staff, doc, inputs).status_code in (403, 409, 422)
+    assert_refused(422, 'recipient_not_synthetic')
     account.email = 'synthetic@example.invalid'
     account.save(update_fields=['email'])
     with patch('apps.billing.native_delivery.send_test_message') as sink:
         for invalid_origin in ('https://club.example.invalid:abc', 'https://club.example.invalid:65536'):
             settings.SITE_URL = invalid_origin
-            assert send(staff, doc, inputs).status_code in (403, 404, 409, 422)
-            assert not attempts(doc).exists()
+            assert_refused(409, 'site_url_invalid')
             sink.assert_not_called()
         settings.SITE_URL = 'https://club.example.invalid'
         account.email = 'unverified@example.invalid'
         account.save(update_fields=['email'])
-        assert send(staff, doc, inputs).status_code in (403, 404, 409, 422)
-        assert not attempts(doc).exists()
+        assert_refused(422, 'recipient_unverified')
         sink.assert_not_called()
     account.email = 'synthetic@example.invalid'
     account.save(update_fields=['email'])

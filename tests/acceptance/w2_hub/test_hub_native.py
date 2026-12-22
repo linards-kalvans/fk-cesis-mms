@@ -162,7 +162,7 @@ def test_gates_permissions_csrf_and_application_scope(hub, settings):
         delivery = form(staff.get(route("delivery", app, doc)))
         assert staff.post(route("delivery", other, doc), delivery).status_code in (403, 404)
         settings.NATIVE_INVOICE_TEST_DELIVERY_ENABLED = False
-        assert staff.post(route("delivery", app, doc), delivery).status_code in (403, 404, 409)
+        assert staff.post(route("delivery", app, doc), delivery).status_code == 404
         settings.NATIVE_INVOICE_TEST_DELIVERY_ENABLED = True
         user.user_permissions.add(Permission.objects.get(codename="issue_native_invoice"))
         assert denied.post(route("delivery", app, doc), delivery).status_code in (403, 404)

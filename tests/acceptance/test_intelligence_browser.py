@@ -15,6 +15,19 @@ from tests.billing.test_native_reconciliation import (
 )
 
 
+def _offline_context(browser, live_server, width, height):
+    context = browser.new_context(viewport={"width": width, "height": height})
+    context.route(
+        "**/*",
+        lambda route: (
+            route.continue_()
+            if route.request.url.startswith(live_server.url + "/")
+            else route.abort()
+        ),
+    )
+    return context
+
+
 @pytest.mark.django_db(transaction=True)
 def test_review_navigation_and_refresh(live_server, configured, scenario):
     _, docs, actor = scenario
@@ -33,7 +46,7 @@ def test_review_navigation_and_refresh(live_server, configured, scenario):
     client.force_login(actor)
     with chromium_session() as browser:
         for width, height in ((1440, 900), (390, 844)):
-            context = browser.new_context(viewport={"width": width, "height": height})
+            context = _offline_context(browser, live_server, width, height)
             context.add_cookies(
                 [
                     {
@@ -68,7 +81,9 @@ def test_review_navigation_and_refresh(live_server, configured, scenario):
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("width", (390, 1440))
-def test_review_search_and_payer_consent(live_server, scenario, settings, width):
+def test_review_search_and_payer_consent(
+    live_server, scenario, settings, monkeypatch, width
+):
     from playwright.sync_api import expect
     from apps.billing import native_statement_import as bank
     from apps.billing.models import NativePayerLink
@@ -85,6 +100,9 @@ def test_review_search_and_payer_consent(live_server, scenario, settings, width)
     settings.NATIVE_INVOICE_TEST_STATEMENT_ACCOUNTS = {account: ACCOUNT}
     settings.NATIVE_INVOICE_TEST_FIDAVISTA_KEYS = {account: "ab" * 32}
     settings.W2_PAYER_KEY = "synthetic-key-for-test-only-00000000"
+    # Exercise multiple review pages with a small bank statement.
+    # dec6_browser.test_paginated_search covers the default page size.
+    monkeypatch.setattr("apps.admin_hub.receipt_list.PAGE_SIZE", 3)
     raw = statement(
         *[
             transaction(str(72000 + i), "125.00")
@@ -93,7 +111,7 @@ def test_review_search_and_payer_consent(live_server, scenario, settings, width)
                 "</TrxSet>",
                 f"<CPartySet><AccNo>GB82WEST12345698765432</AccNo><AccHolder><Name>Testa Persona Z{i:03}</Name></AccHolder></CPartySet></TrxSet>",
             )
-            for i in range(52)
+            for i in range(5)
         ]
     )
     preview = bank.preview_statement(actor=actor, source=account, raw=raw)
@@ -103,7 +121,7 @@ def test_review_search_and_payer_consent(live_server, scenario, settings, width)
     client.force_login(actor)
     url = live_server.url + reverse("admin_hub:native-reconciliation")
     with chromium_session() as browser:
-        session = browser.new_context(viewport={"width": width, "height": 900})
+        session = _offline_context(browser, live_server, width, 900)
         session.add_cookies(
             [
                 {
@@ -116,7 +134,7 @@ def test_review_search_and_payer_consent(live_server, scenario, settings, width)
         page = session.new_page()
         page.goto(url + "?tab=review")
         rows = page.locator(".receipt-line")
-        expect(rows).to_have_count(50)
+        expect(rows).to_have_count(3)
         assert page.evaluate("document.documentElement.scrollWidth") <= width
         page.locator('[data-page="2"]').first.click()
         expect(rows).to_have_count(2)
@@ -232,7 +250,7 @@ def test_quick_allocation_and_payer_consent(
     client.force_login(actor)
     url = live_server.url + reverse("admin_hub:native-reconciliation")
     with chromium_session() as browser:
-        session = browser.new_context(viewport={"width": width, "height": 900})
+        session = _offline_context(browser, live_server, width, 900)
         session.add_cookies(
             [
                 {

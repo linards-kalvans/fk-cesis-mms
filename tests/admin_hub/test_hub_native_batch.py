@@ -115,9 +115,7 @@ def configured(settings, tmp_path):
 
 @pytest.fixture
 def staff_client(db):
-    user = get_user_model().objects.create_superuser(
-        username="batch_staff", password="synthetic"
-    )
+    user = get_user_model().objects.create_superuser(username="batch_staff")
     client = Client(enforce_csrf_checks=True)
     # Session expiry is computed on login, so login uses the test clock too.
     with frozen():

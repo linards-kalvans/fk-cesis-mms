@@ -146,11 +146,9 @@ def staff_client(db):
     """A django test Client logged in as a staff superuser."""
     from django.contrib.auth.models import User
 
-    User.objects.create_superuser(
-        username="staff", email="staff@example.com", password="pw"
-    )
+    staff = User.objects.create_superuser(username="staff", email="staff@example.com")
     client = Client()
-    client.login(username="staff", password="pw")
+    client.force_login(staff)
     return client
 
 
@@ -222,3 +220,19 @@ def default_membership_plan(db):
         is_default=True,
         billing_start_cutoff_day=20,
     )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _worker_storage(request, tmp_path_factory):
+    """pytest-django suffixes each worker DB. Isolate its file roots too."""
+    if not hasattr(request.config, "workerinput"):
+        yield
+        return
+
+    from django.test import override_settings
+
+    root = tmp_path_factory.mktemp("storage")
+    with override_settings(
+        PRIVATE_DOCUMENTS_ROOT=root / "private-uploads", MEDIA_ROOT=root / "uploads"
+    ):
+        yield

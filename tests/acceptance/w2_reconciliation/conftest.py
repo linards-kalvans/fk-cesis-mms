@@ -2,6 +2,7 @@
 
 from datetime import date
 from decimal import Decimal
+from functools import lru_cache
 from html.parser import HTMLParser
 from importlib import import_module
 from secrets import token_hex
@@ -72,12 +73,9 @@ def state():
 
 
 @pytest.fixture
-def d5(hub, settings):
-    from apps.billing.models import BillingRecord, NativeInvoiceDocument
-    from apps.members.models import Member
-    from apps.registrations.models import RegistrationApplication
-
+def d5_settings(settings):
     endpoint()  # A concise, intentional red result on the preimplementation baseline.
+    settings.NATIVE_INVOICE_SERIES = "TEST-W2"
     settings.NATIVE_INVOICE_TEST_RECONCILIATION_ENABLED = True
     settings.NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES = {
         SOURCE: "Synthetic account",
@@ -86,28 +84,47 @@ def d5(hub, settings):
     settings.NATIVE_INVOICE_TEST_CORRECTIONS_ENABLED = True
     settings.NATIVE_INVOICE_TEST_EVIDENCE_FIXTURES = {}
     settings.EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
+
+
+@pytest.fixture
+def d5_client(d5_settings):
+    """Staff access with an empty ledger and no issued invoices."""
+    staff = get_user_model().objects.create_superuser(username="w2staff")
+    client = Client(enforce_csrf_checks=True)
+    with frozen(INSTANT):
+        client.force_login(staff)
+        yield client
+
+
+@pytest.fixture
+def d5_documents(hub, d5_settings):
+    """Build the requested number of real invoices through HTTP issuance."""
+    from apps.billing.models import BillingRecord, NativeInvoiceDocument
+    from apps.members.models import Member
+    from apps.registrations.models import RegistrationApplication
+
     application, first, client, owner = hub
     member = first.member
     member.personal_id = PERSONAL_ID
     member.save(update_fields=["personal_id"])
-    records = [first]
-    for index in (2, 3):
-        member = Member.objects.create(
-            full_name=f"D5 Synthetic Child {index}", guardian=first.member.guardian
-        )
-        RegistrationApplication.objects.create(approved_member=member)
-        records.append(
-            BillingRecord.objects.create(
-                member=member,
-                plan=first.plan,
-                season=first.season,
-                status=BillingRecord.Status.CONFIRMED,
-                base_amount=Decimal("100"),
-                final_amount=Decimal("100"),
+
+    def issue_documents(count):
+        records = [first]
+        for index in range(2, count + 1):
+            member = Member.objects.create(
+                full_name=f"D5 Synthetic Child {index}", guardian=first.member.guardian
             )
-        )
-    with frozen(INSTANT):
-        client.force_login(get_user_model().objects.get(username="w2staff"))
+            RegistrationApplication.objects.create(approved_member=member)
+            records.append(
+                BillingRecord.objects.create(
+                    member=member,
+                    plan=first.plan,
+                    season=first.season,
+                    status=BillingRecord.Status.CONFIRMED,
+                    base_amount=Decimal("100"),
+                    final_amount=Decimal("100"),
+                )
+            )
         documents = []
         for record in records:
             record.base_amount = record.final_amount = Decimal("100.00")
@@ -116,7 +133,49 @@ def d5(hub, settings):
             record.save()
             issue(client, record, "2026-05")
             documents.append(NativeInvoiceDocument.objects.get(billing_record=record))
-        yield application, client, owner, documents
+        return application, client, owner, documents
+
+    with frozen(INSTANT):
+        client.force_login(get_user_model().objects.get(username="w2staff"))
+        yield issue_documents
+
+
+@pytest.fixture
+def d5_one_document(d5_documents):
+    return d5_documents(1)
+
+
+@pytest.fixture
+def d5_two_documents(d5_documents):
+    return d5_documents(2)
+
+
+@pytest.fixture
+def d5(d5_documents):
+    return d5_documents(3)
+
+
+@pytest.fixture(scope="module")
+def _render_scope_invoice():
+    """Share real PDF bytes for identical synthetic invoice snapshots."""
+    from apps.billing.native_issuance import render_pdf
+
+    return lru_cache(maxsize=3)(render_pdf)
+
+
+@pytest.fixture
+def d5_scope_documents(d5_documents, monkeypatch, _render_scope_invoice):
+    """Issue fresh documents for cases that exercise access and scoping."""
+    from apps.billing import native_issuance
+
+    def issue_with_cached_render(count):
+        # NativeInvoiceData is frozen and contains every fact printed in the
+        # PDF. Numbering, storage and auditing still run through HTTP issuance.
+        with monkeypatch.context() as patch:
+            patch.setattr(native_issuance, "render_pdf", _render_scope_invoice)
+            return d5_documents(count)
+
+    return issue_with_cached_render
 
 
 def new_staff(name, *codenames, is_staff=True):

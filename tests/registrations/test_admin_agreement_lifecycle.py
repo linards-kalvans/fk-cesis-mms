@@ -1078,11 +1078,11 @@ def test_lifecycle_actions_require_csrf(
         "apps.agreements.services._enqueue_cancel_invoice",
         lambda *args: cancellations.append(args),
     )
-    User.objects.create_superuser(
-        username="csrf-reviewer", email="csrf@example.com", password="pw"
+    reviewer = User.objects.create_superuser(
+        username="csrf-reviewer", email="csrf@example.com"
     )
     client = Client(enforce_csrf_checks=True)
-    client.login(username="csrf-reviewer", password="pw")
+    client.force_login(reviewer)
 
     if action == "discontinue_member":
         payload = {**payload, "selected_invoices": [str(invoice.pk)]}

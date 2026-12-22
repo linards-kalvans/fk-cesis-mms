@@ -27,14 +27,14 @@ HUB_URL = "/hub/pieteikumi/"
 @pytest.fixture
 def reviewer(db):
     return User.objects.create_superuser(
-        username="reject-reviewer", email="reject@example.com", password="pw"
+        username="reject-reviewer", email="reject@example.com"
     )
 
 
 @pytest.fixture
 def staff_client(reviewer):
     client = Client()
-    client.login(username="reject-reviewer", password="pw")
+    client.force_login(reviewer)
     return client
 
 
@@ -163,10 +163,10 @@ def test_unexpected_value_error_stays_observable(
 
 def test_reject_requires_change_permission(submitted_application):
     user = User.objects.create_user(
-        username="reject-viewer", password="x", is_staff=True
+        username="reject-viewer", is_staff=True
     )
     client = Client()
-    client.login(username="reject-viewer", password="x")
+    client.force_login(user)
 
     response = _post(client, submitted_application, "Noraidīt", next_url=HUB_URL)
 
@@ -185,7 +185,7 @@ def test_anonymous_reject_is_denied(submitted_application, mailoutbox):
 
 def test_reject_requires_csrf(reviewer, submitted_application):
     client = Client(enforce_csrf_checks=True)
-    client.login(username="reject-reviewer", password="pw")
+    client.force_login(reviewer)
 
     response = client.post(
         _action_url(submitted_application.pk),

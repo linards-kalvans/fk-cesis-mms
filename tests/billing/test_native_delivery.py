@@ -148,7 +148,7 @@ def make_document(
 @pytest.fixture
 def staff():
     return get_user_model().objects.create_superuser(
-        username="delivery-staff", password="synthetic", email="staff@example.invalid"
+        username="delivery-staff", email="staff@example.invalid"
     )
 
 
@@ -771,7 +771,7 @@ def test_admin_link_requires_the_gate_and_the_delivery_capability(
 
     settings.NATIVE_INVOICE_TEST_DELIVERY_ENABLED = True
     staff = get_user_model().objects.create_user(
-        username="issuer-only", password="synthetic", is_staff=True
+        username="issuer-only", is_staff=True
     )
     staff.user_permissions.add(
         Permission.objects.get(codename="change_billingrecord"),

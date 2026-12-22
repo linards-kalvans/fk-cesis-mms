@@ -24,6 +24,8 @@ import re
 import socket
 import struct
 import tempfile
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -88,7 +90,7 @@ def _compact(value: str) -> str:
     return re.sub(r"\s+", "", value)
 
 
-def _inspect(pdf: bytes) -> tuple[list[str], list[tuple[int, int]]]:
+def _inspect(pdf: bytes) -> tuple[tuple[str, ...], tuple[tuple[int, int], ...]]:
     with pymupdf.open(stream=pdf, filetype="pdf") as document:
         pages = [" ".join(page.get_text().split()) for page in document]
         images: list[tuple[int, int]] = []
@@ -97,7 +99,7 @@ def _inspect(pdf: bytes) -> tuple[list[str], list[tuple[int, int]]]:
                 info = document.extract_image(image[0])
                 images.append((int(info["width"]), int(info["height"])))
     assert pages, "rendered PDF has no pages"
-    return pages, images
+    return tuple(pages), tuple(images)
 
 
 def _png_dimensions(path: Path) -> tuple[int, int]:
@@ -156,8 +158,8 @@ def _assert_negated(text: str, phrase: str) -> None:
         ), f"unqualified legal-validity wording: {window!r}"
 
 
-@pytest.fixture
-def rendered(invoice_snapshot, monkeypatch, tmp_path, caplog):
+@contextmanager
+def _offline_render(monkeypatch, root):
     from apps.integrations import invoice_platform
 
     def forbidden(*args, **kwargs):
@@ -184,16 +186,10 @@ def rendered(invoice_snapshot, monkeypatch, tmp_path, caplog):
     ):
         monkeypatch.setattr(invoice_platform, name, forbidden)
 
-    from apps.billing.example_invoice import (
-        render_approved_example,
-        render_example_invoice,
-    )
-
     # Guard Python-level file opens during rendering only; reads stay open.
     real_builtin_open = builtins.open
     real_io_open = io.open
     real_os_open = os.open
-    root = tmp_path.resolve()
 
     def check_path(path):
         if isinstance(path, int):
@@ -231,23 +227,48 @@ def rendered(invoice_snapshot, monkeypatch, tmp_path, caplog):
             side_effect=lambda *a, **kw: checked_open(real_io_open, *a, **kw),
         ),
         patch("os.open", side_effect=checked_os_open),
-        caplog.at_level("DEBUG"),
     ):
+        yield
+
+
+@dataclass(frozen=True)
+class RenderedInvoice:
+    pdf: bytes
+    pages: tuple[str, ...]
+    images: tuple[tuple[int, int], ...]
+    text: str
+
+
+@pytest.fixture(scope="module")
+def rendered():
+    from apps.billing.example_invoice import approved_snapshot, render_example_invoice
+
+    # WeasyPrint stages fonts in its temp directory. Remove that directory and
+    # restore the guards before sharing the immutable output with any test.
+    with tempfile.TemporaryDirectory() as directory:
+        with pytest.MonkeyPatch.context() as monkeypatch, _offline_render(
+            monkeypatch, Path(directory).resolve()
+        ):
+            pdf = render_example_invoice(approved_snapshot())
+
+    assert isinstance(pdf, bytes)
+    pages, images = _inspect(pdf)
+    return RenderedInvoice(pdf, pages, images, " ".join(pages))
+
+
+@pytest.fixture
+def guarded_render(invoice_snapshot, monkeypatch, tmp_path, caplog):
+    from apps.billing.example_invoice import render_approved_example, render_example_invoice
+
+    with _offline_render(monkeypatch, tmp_path.resolve()), caplog.at_level("DEBUG"):
         pdf = render_example_invoice(invoice_snapshot)
         pdf_no_arg = render_approved_example()
 
     assert isinstance(pdf, bytes)
     assert isinstance(pdf_no_arg, bytes)
-    pages, images = _inspect(pdf)
-    pages_no_arg, _ = _inspect(pdf_no_arg)
     return SimpleNamespace(
         pdf=pdf,
         pdf_no_arg=pdf_no_arg,
-        pages=pages,
-        pages_no_arg=pages_no_arg,
-        images=images,
-        text=" ".join(pages),
-        text_no_arg=" ".join(pages_no_arg),
         log=caplog.text,
         root=tmp_path,
     )
@@ -256,14 +277,18 @@ def rendered(invoice_snapshot, monkeypatch, tmp_path, caplog):
 # EXAMPLE-01 -----------------------------------------------------------------
 
 
-def test_renders_offline_pdf_bytes(rendered):
-    assert isinstance(rendered.pdf, bytes)
-    assert rendered.pdf.startswith(b"%PDF-")
-    assert len(rendered.pages) >= 1
+def test_renders_offline_pdf_bytes(guarded_render):
+    assert isinstance(guarded_render.pdf, bytes)
+    assert guarded_render.pdf.startswith(b"%PDF-")
+    pages, _ = _inspect(guarded_render.pdf)
+    assert len(pages) >= 1
 
 
-def test_snapshot_boundary_and_no_argument_entry_point_agree(rendered):
-    assert rendered.text_no_arg == rendered.text
+def test_snapshot_boundary_and_no_argument_entry_point_agree(guarded_render):
+    pages, _ = _inspect(guarded_render.pdf)
+    pages_no_arg, _ = _inspect(guarded_render.pdf_no_arg)
+    assert " ".join(pages_no_arg) == " ".join(pages)
+    assert guarded_render.pdf_no_arg == guarded_render.pdf
 
 
 # EXAMPLE-02 -----------------------------------------------------------------
@@ -505,14 +530,14 @@ def test_imported_legal_validity_wording_is_not_left_unqualified(rendered):
 # EXAMPLE-07 -----------------------------------------------------------------
 
 
-def test_render_writes_no_document_artifact(rendered):
-    assert not list(Path(rendered.root).rglob("*.pdf"))
-    assert not list(Path(rendered.root).rglob("*.html"))
+def test_render_writes_no_document_artifact(guarded_render):
+    assert not list(Path(guarded_render.root).rglob("*.pdf"))
+    assert not list(Path(guarded_render.root).rglob("*.html"))
 
 
-def test_personal_identifiers_are_not_logged(rendered, synthetic):
+def test_personal_identifiers_are_not_logged(guarded_render, synthetic):
     for marker in (
         synthetic["child_personal_id"],
         synthetic["guardian_personal_id"],
     ):
-        assert marker not in rendered.log, marker
+        assert marker not in guarded_render.log, marker

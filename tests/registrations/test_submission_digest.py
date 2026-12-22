@@ -545,12 +545,11 @@ class TestDigestSettingsAdminAuthorization:
         staff_user = User.objects.create_user(
             username="staffonly",
             email="staffonly@example.com",
-            password="pw",
             is_staff=True,
             is_superuser=False,
         )
         client = Client()
-        client.login(username="staffonly", password="pw")
+        client.force_login(staff_user)
 
         resp = client.get(
             reverse(
@@ -574,30 +573,27 @@ class TestDigestSettingsAdminAuthorization:
         active_staff = User.objects.create_user(
             username="active_staff",
             email="active_staff@example.com",
-            password="pw",
             is_staff=True,
             is_active=True,
         )
         inactive_staff = User.objects.create_user(
             username="inactive_staff",
             email="inactive_staff@example.com",
-            password="pw",
             is_staff=True,
             is_active=False,
         )
         active_non_staff = User.objects.create_user(
             username="active_nonstaff",
             email="active_nonstaff@example.com",
-            password="pw",
             is_staff=False,
             is_active=True,
         )
 
         superuser = User.objects.create_superuser(
-            username="su", email="su@example.com", password="pw"
+            username="su", email="su@example.com"
         )
         client = Client()
-        client.login(username="su", password="pw")
+        client.force_login(superuser)
 
         resp = client.get(
             reverse(
@@ -623,10 +619,10 @@ class TestDigestSettingsAdminAuthorization:
         RegistrationSubmissionDigestSettings.objects.get_or_create(pk=1)
 
         superuser = User.objects.create_superuser(
-            username="su2", email="su2@example.com", password="pw"
+            username="su2", email="su2@example.com"
         )
         client = Client()
-        client.login(username="su2", password="pw")
+        client.force_login(superuser)
 
         resp = client.get(
             reverse(
@@ -649,10 +645,10 @@ class TestDigestSettingsAdminAuthorization:
         RegistrationSubmissionDigestSettings.objects.get_or_create(pk=1)
 
         superuser = User.objects.create_superuser(
-            username="su3", email="su3@example.com", password="pw"
+            username="su3", email="su3@example.com"
         )
         client = Client()
-        client.login(username="su3", password="pw")
+        client.force_login(superuser)
 
         resp = client.get(
             reverse(
