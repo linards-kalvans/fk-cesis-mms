@@ -1,0 +1,38 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'">
+<title>MMS · Synthetic FiDAViSta</title>
+<style>body{max-width:34rem;margin:6vh auto;padding:1rem;font:17px/1.5 system-ui;color:#162946}label,a{display:block;margin:1rem 0}input,button{box-sizing:border-box;width:100%;padding:.7rem;font:inherit}button{background:#164a67;color:white;border:0;border-radius:.4rem}small{color:#815327}</style>
+<small>FK Cēsis MMS · TEST ONLY</small>
+<h1>Payment matching</h1>
+<p>Offline FiDAViSta files for one run. Use only the synthetic account configured for the selected DEV source. Keep the same files for retries.</p>
+<form>
+<label>Synthetic account ID<input required pattern="[A-Za-z0-9][A-Za-z0-9._:\-]{0,63}" autocomplete="off"></label>
+<label>May invoice number, exactly as issued<input required pattern="TEST[A-Za-z0-9._\-]+" maxlength="100" autocomplete="off"></label>
+<label>Payment date in Riga<input required type="date"></label>
+<button>Prepare two XML files</button></form>
+<section aria-live="polite"></section>
+<script>
+const [account,invoice,day]=document.querySelectorAll('input');
+day.max=day.value=new Date().toLocaleDateString('sv-SE',{timeZone:'Europe/Riga'});
+document.querySelector('form').onsubmit=e=>{
+ e.preventDefault();
+ const ref='7'+Array.from(crypto.getRandomValues(new Uint8Array(14)),x=>x%10).join('');
+ for(const [i,name,amount,memo] of [[1,'match','40.00',invoice.value],[2,'unknown','17.00','UNRELATED TEST']]){
+ const xml=`<?xml version="1.0" encoding="UTF-8"?>
+<FIDAVISTA xmlns="http://www.bankasoc.lv/fidavista/fidavista0101.xsd">
+<Header><From>HABALV22</From></Header>
+<Statement><BankSet><LegalId>40003074764</LegalId></BankSet>
+<AccountSet><AccNo>${account.value}</AccNo><CcyStmt><Ccy>EUR</Ccy>
+<TrxSet><TypeCode>INP</TypeCode><TypeName>Maksājums</TypeName>
+<RegDate>${day.value}</RegDate><BookDate>${day.value}</BookDate><ValueDate>${day.value}</ValueDate>
+<BankRef>${ref}${i}</BankRef><CorD>C</CorD><AccAmt>${amount}</AccAmt>
+<PmtInfo>${memo}</PmtInfo></TrxSet></CcyStmt></AccountSet></Statement></FIDAVISTA>`;
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob([xml],{type:'application/xml'}));
+ a.download=name+'.xml';
+ a.textContent=i===1?'Download match.xml · €40 · confirm once':'Download unknown.xml · €17 · preview only';
+ document.querySelector('section').append(a);
+ }
+ for(const field of e.target.elements)field.disabled=true;
+};
+</script>
