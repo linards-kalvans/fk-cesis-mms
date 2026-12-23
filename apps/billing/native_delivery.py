@@ -1,6 +1,8 @@
 """Native invoice delivery. Manual retries stay synthetic.
 
-Local and TEST-DEV profiles can deliver to verified owners via SMTP. Synthetic recipients always remain in the local sinks.
+Local and TEST-DEV profiles can deliver to verified owners via SMTP. Local
+invoices can also go to staff-confirmed imported addresses. Synthetic
+recipients always remain in the local sinks.
 
 Boundaries the acceptance contract depends on:
 
@@ -148,16 +150,19 @@ class PreparedDelivery:
     link: str
     pdf: bytes
     smtp: bool = False
+    import_confirmation_id: int | None = None
 
     def fingerprint(self) -> str:
         """Bind a staff preview to this attachment, destination and ownership chain."""
         doc = self.document
         member = doc.billing_record.member
-        state = (
+        state: tuple[object, ...] = (
             doc.pk, doc.billing_record_id, member.pk, member.guardian_id,
             member.guardian.parent_account_id, doc.number_display, doc.covered_month,
             str(doc.amount), doc.currency, doc.sha256, self.recipient, self.link, self.smtp,
         )
+        if self.import_confirmation_id is not None:
+            state += (self.import_confirmation_id,)
         return str(salted_hmac("w2.delivery.inputs", repr(state), algorithm="sha256").hexdigest())
 
 
@@ -232,9 +237,14 @@ def parent_can_read(document, account) -> bool:
         return False
     if account is None or not getattr(account, "is_active", False):
         return False
-    owner = document.billing_record.member.guardian.parent_account
+    member = document.billing_record.member
+    owner = member.guardian.parent_account
     if owner is None or not owner.is_active or owner.pk != account.pk:
         return False
+    if local:
+        evidence = document.billing_record.external_membership or getattr(member, "external_membership", None)
+        if evidence and (not evidence.owns(member) or not recipient_verified(owner, owner.email.strip().lower())):
+            return False
     try:
         # An absent/invalid digest is not readable evidence: the listing must not
         # promise a link the download would refuse.
@@ -390,7 +400,7 @@ def canonical_pdf(document) -> bytes:
 # ---------------------------------------------------------------------------
 
 
-def build_message(document, *, recipient=None, link=None, pdf=None) -> EmailMessage:
+def build_message(document, *, recipient=None, link=None, pdf=None, imported_recipient=False) -> EmailMessage:
     """Build the invoice message: canonical PDF plus the single link."""
     recipient = recipient_for(document) if recipient is None else recipient
     link = portal_link(document) if link is None else link
@@ -403,6 +413,11 @@ def build_message(document, *, recipient=None, link=None, pdf=None) -> EmailMess
             "Sveiki!\n\nPielikumā ir rēķins {number} par {covered_month}.\n"
             "Rēķins vecāku portālā: {link}\n"
         )
+        if imported_recipient:
+            body += (
+                "Lai piekļūtu portālam, apstipriniet šo e-pasta adresi. "
+                "Dalībnieka reģistrācijas anketa nav jāaizpilda, lai skatītu rēķinus.\n"
+            )
     message = EmailMessage(
         subject=f"{subject} {document.number_display}",
         body=body.format(
@@ -514,20 +529,23 @@ def _locked_document(document_pk: int) -> NativeInvoiceDocument:
     )
 
 
-def _audit_delivery(document, actor, request, outcome: str) -> bool:
+def _audit_delivery(document, actor, request, outcome: str, *, import_confirmation_id=None) -> bool:
     """Write one redacted delivery audit; True when it was recorded."""
+    metadata = {
+        "series": document.series,
+        "number": document.number,
+        "covered_month": document.covered_month,
+        "outcome": outcome,
+    }
+    if import_confirmation_id is not None:
+        metadata["import_confirmation_id"] = import_confirmation_id
     return (
         record_audit_event(
             action=str(AuditEvent.Action.NATIVE_INVOICE_DELIVERY),
             actor=actor,
             request=request,
             target=document,
-            metadata={
-                "series": document.series,
-                "number": document.number,
-                "covered_month": document.covered_month,
-                "outcome": outcome,
-            },
+            metadata=metadata,
         )
         is not None
     )
@@ -551,9 +569,10 @@ def smtp_configured() -> bool:
     )
 
 
-def _smtp_recipient(document) -> str:
-    """One exact verified owner, no lists, display names or wildcard domains."""
-    account = document.billing_record.member.guardian.parent_account
+def _smtp_recipient(document) -> tuple[str, int | None]:
+    """Resolve the exact recipient and optional staff confirmation."""
+    member = document.billing_record.member
+    account = member.guardian.parent_account
     email = str(account.email or "").strip().lower() if account else ""
     try:
         validate_email(email)
@@ -569,15 +588,27 @@ def _smtp_recipient(document) -> str:
         and not any(c in email for c in ',;<>:"\\')
     ):
         raise DeliveryRejected("recipient_unavailable" if settings.LOCAL_BILLING_ENABLED else "recipient_not_synthetic", 422)
-    if not recipient_verified(account, email, issued_since=settings.W2_DEV_SMTP_VERIFIED_FROM):
-        raise DeliveryRejected("recipient_unverified", 422)
-    return email
+    confirmation = document.billing_record.external_membership or getattr(member, "external_membership", None)
+    if confirmation and not confirmation.owns(member):
+        raise DeliveryRejected("recipient_unavailable", 422)
+    if recipient_verified(account, email, issued_since=settings.W2_DEV_SMTP_VERIFIED_FROM):
+        return email, None
+    if settings.LOCAL_BILLING_ENABLED:
+        if (
+            confirmation is not None
+            and document.billing_record.external_membership_id == confirmation.pk
+            and confirmation.replaced_at is None
+            and confirmation.confirmed_email == email
+        ):
+            return email, confirmation.pk
+    raise DeliveryRejected("recipient_unverified", 422)
 
 
 def prepare(document, *, recipient=None, link=None, pdf=None, allow_smtp=False) -> PreparedDelivery:
     """Validate every server-derived input from the given (fresh) document."""
     _synthetic_mail_directory()
     smtp = False
+    import_confirmation_id = None
     if settings.LOCAL_BILLING_ENABLED:
         if not allow_smtp:
             raise DeliveryRejected("delivery_changed", 409)
@@ -589,7 +620,7 @@ def prepare(document, *, recipient=None, link=None, pdf=None, allow_smtp=False) 
         if correction:
             code = "invoice_voided" if correction == NativeInvoiceCorrection.Kind.VOID else "invoice_credited"
             raise DeliveryRejected(code, 409)
-        recipient = _smtp_recipient(document)
+        recipient, import_confirmation_id = _smtp_recipient(document)
         smtp = True
     elif recipient is None:
         try:
@@ -597,14 +628,21 @@ def prepare(document, *, recipient=None, link=None, pdf=None, allow_smtp=False) 
         except DeliveryRejected as exc:
             if not allow_smtp or exc.code != "recipient_not_synthetic":
                 raise
-            recipient = _smtp_recipient(document)
+            recipient, import_confirmation_id = _smtp_recipient(document)
             smtp = True
+    if link is None:
+        link = (
+            site_origin() + str(reverse("registrations:start-registration"))
+            if import_confirmation_id is not None
+            else portal_link(document)
+        )
     return PreparedDelivery(
         document=document,
         smtp=smtp,
         recipient=recipient,
-        link=portal_link(document) if link is None else link,
+        link=link,
         pdf=canonical_pdf(document) if pdf is None else pdf,
+        import_confirmation_id=import_confirmation_id,
     )
 
 
@@ -661,7 +699,10 @@ def reserve_intent(
                 outcome_code=attempt.outcome_code, actor=actor
             )
             outcome = "scheduled_reserved" if settings.LOCAL_BILLING_ENABLED and request is None else "reserved"
-            if not _audit_delivery(document, actor, request, outcome):
+            if not _audit_delivery(
+                document, actor, request, outcome,
+                import_confirmation_id=prepared.import_confirmation_id,
+            ):
                 # The reservation audit is part of reserving delivery: abort
                 # (rolling the intent back) rather than send un-audited.
                 raise DeliveryRejected("delivery_audit_unavailable", 409)
@@ -775,6 +816,7 @@ def _send_and_record(attempt, prepared: PreparedDelivery, *, actor, request) -> 
             recipient=prepared.recipient,
             link=prepared.link,
             pdf=prepared.pdf,
+            imported_recipient=prepared.import_confirmation_id is not None,
         )
         # A pause after reservation leaves the intent available for manual
         # review. A duplicate request cannot send the existing reservation.

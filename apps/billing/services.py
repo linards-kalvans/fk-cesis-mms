@@ -51,6 +51,7 @@ class RecomputeRefusal(str, Enum):
     """
 
     NOT_DRAFT = "not_draft"
+    IMPORTED_SNAPSHOT = "imported_snapshot"
     SYNCED = "synced"
     PUSH_IN_FLIGHT = "push_in_flight"
     PUSHED_OR_SENT = "pushed_or_sent"
@@ -97,34 +98,43 @@ def compute_family_tier(
     """Return the candidate's rank in the guardian's current signed family,
     clamped to ``max(TIER_DISCOUNT_PERCENT)``. Candidate absent -> 0
     (legacy no-agreement full-price fallback)."""
-    from apps.agreements.models import Agreement
-    from apps.members.models import Member
+    candidates = _ordered_family(
+        member.guardian_id, plan, first_due_date, season_scoped=season_scoped
+    )
+    return min(candidates.index(member.pk), max(TIER_DISCOUNT_PERCENT)) if member.pk in candidates else 0
 
-    candidates = (
-        Agreement.objects.filter(
-            is_current=True,
-            state=Agreement.State.SIGNED,
-            member__guardian_id=member.guardian_id,
-        )
-        .exclude(
-            Q(
-                member__discontinued_effective_date__isnull=False,
-                member__discontinued_effective_date__lte=first_due_date,
-            )
-            | Q(
-                member__status=Member.Status.DISCONTINUED,
-                member__discontinued_effective_date__isnull=True,
-            )
-        )
-        .select_related("member")
-        .order_by("signed_at", "member_id")
+
+def _ordered_family(guardian_id, plan, first_due_date, *, season_scoped, importing=None):
+    from apps.agreements.models import Agreement
+    from apps.members.models import ExternalMembership, Member
+
+    eligible = Member.objects.filter(guardian_id=guardian_id).exclude(
+        Q(discontinued_effective_date__lte=first_due_date)
+        | Q(status=Member.Status.DISCONTINUED, discontinued_effective_date__isnull=True)
+    )
+    signed = Agreement.objects.filter(
+        is_current=True, state=Agreement.State.SIGNED, member__in=eligible,
     )
     if season_scoped:
-        candidates = candidates.filter(billing_plan__season=plan.season)
-    for rank, candidate in enumerate(candidates):
-        if candidate.member_id == member.pk:
-            return min(rank, max(TIER_DISCOUNT_PERCENT))
-    return 0
+        signed = signed.filter(billing_plan__season=plan.season)
+    if not settings.LOCAL_BILLING_ENABLED:
+        return list(signed.order_by("signed_at", "member_id").values_list("member_id", flat=True))
+
+    order = {
+        member_id: (stamp or generated_at, 0, member_id)
+        for member_id, stamp, generated_at in signed.values_list("member_id", "signed_at", "generated_at")
+    }
+    external = ExternalMembership.objects.filter(member__in=eligible, billing_record__isnull=False)
+    if season_scoped:
+        external = external.filter(season_records__season=plan.season)
+    for member_id, confirmed_at, rank, replaced_at in external.values_list(
+        "member_id", "confirmed_at", "family_rank", "replaced_at",
+    ):
+        if replaced_at is None or member_id in order:
+            order[member_id] = (confirmed_at, rank, member_id)
+    if importing is not None:
+        order[importing.member_id] = (importing.confirmed_at, importing.family_rank, importing.member_id)
+    return sorted(order, key=order.__getitem__)
 
 
 def _first_billable_due_date(plan, first_billing_month: str) -> datetime.date:
@@ -871,6 +881,8 @@ def recompute_billing_record(record) -> RecomputeRefusal | None:
             return RecomputeRefusal.MISSING
         if locked.status != BillingRecord.Status.DRAFT:
             return RecomputeRefusal.NOT_DRAFT
+        if locked.external_membership_id is not None:
+            return RecomputeRefusal.IMPORTED_SNAPSHOT
         if locked.external_status == "synced":
             return RecomputeRefusal.SYNCED
         if locked.external_status == "pending":
@@ -1022,6 +1034,7 @@ def renew_member_billing(
     on real creation, never on the no-op path.
     """
     from apps.agreements.services import get_current_agreement
+    from apps.billing.external_members import renew_external_billing
     from apps.billing.models import BillingRecord
     from apps.core.audit import record_audit_event
     from apps.core.models import AuditEvent
@@ -1037,30 +1050,32 @@ def renew_member_billing(
         if BillingRecord.objects.filter(member=member, season=plan.season).exists():
             return None
 
-        amounts = _tiered_billing_amounts(
-            member, plan, first_billing_month, season_scoped=False
-        )
-        application = getattr(member, "source_application", None)
-        payment_mode = BillingRecord.PaymentMode.INSTALLMENTS
-        opt_out = _member_opted_out(member)
-        if application is not None and application.preferred_payment_mode:
-            payment_mode = application.preferred_payment_mode
+        record = renew_external_billing(member, plan, first_billing_month)
+        if record is None:
+            amounts = _tiered_billing_amounts(
+                member, plan, first_billing_month, season_scoped=False
+            )
+            application = getattr(member, "source_application", None)
+            payment_mode = BillingRecord.PaymentMode.INSTALLMENTS
+            opt_out = _member_opted_out(member)
+            if application is not None and application.preferred_payment_mode:
+                payment_mode = application.preferred_payment_mode
 
-        require_planning_open()
-        record = BillingRecord.objects.create(
-            member=member,
-            plan=plan,
-            agreement=get_current_agreement(member),
-            season=plan.season,
-            first_billing_month=first_billing_month,
-            base_amount=amounts.base_amount,
-            is_full_price=amounts.is_full_price,
-            sibling_discount_percent_applied=amounts.discount_percent_applied,
-            discount_amount=amounts.discount_amount,
-            final_amount=amounts.final_amount,
-            payment_mode=payment_mode,
-            full_price_opt_out=opt_out,
-        )
+            require_planning_open()
+            record = BillingRecord.objects.create(
+                member=member,
+                plan=plan,
+                agreement=get_current_agreement(member),
+                season=plan.season,
+                first_billing_month=first_billing_month,
+                base_amount=amounts.base_amount,
+                is_full_price=amounts.is_full_price,
+                sibling_discount_percent_applied=amounts.discount_percent_applied,
+                discount_amount=amounts.discount_amount,
+                final_amount=amounts.final_amount,
+                payment_mode=payment_mode,
+                full_price_opt_out=opt_out,
+            )
 
     record_audit_event(
         action=str(AuditEvent.Action.BILLING_RECORD_RENEWED),
@@ -1069,7 +1084,7 @@ def renew_member_billing(
         metadata={
             "plan_id": plan.pk,
             "season": plan.season,
-            "first_billing_month": first_billing_month,
+            "first_billing_month": record.first_billing_month,
         },
     )
     return record
@@ -1208,6 +1223,8 @@ def reassign_draft_billing_record(
             raise ValueError(
                 "only draft billing records can be reassigned; confirmed records must stay locked"
             )
+        if record.external_membership_id is not None:
+            raise ValueError("externally agreed billing terms cannot be reassigned")
         if (
             record.invoices.exclude(external_invoice_id="").exists()
             or record.invoices.filter(sent_at__isnull=False).exists()

@@ -2,6 +2,7 @@ from django.urls import path
 
 from apps.admin_hub import (
     delivery_views,
+    member_import_views,
     native_views,
     reconciliation_views,
     register_views,
@@ -13,6 +14,8 @@ app_name = "admin_hub"
 
 urlpatterns = [
     path("", views.hub_index_view, name="index"),
+    path("dalibnieki/imports/", member_import_views.member_import, name="member-import"),
+    path("dalibnieki/imports/veidne/", member_import_views.csv_template, name="member-import-template"),
     path("pieteikumi/", views.queue_view, name="queue"),
     path("pieteikumi/<int:pk>/", views.cockpit_view, name="cockpit"),
     path(

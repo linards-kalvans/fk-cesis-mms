@@ -14,6 +14,25 @@
 
 {% include "parent_ui/includes/hero_card.html" with variant="portal" primary_application=primary_application %}
 
+{% if imported_members %}
+<section class="fk-applications" aria-labelledby="imported-members-heading">
+  <div class="fk-section-head">
+    <h2 id="imported-members-heading">Esošie dalībnieki</h2>
+  </div>
+  {% for member in imported_members %}
+  <article class="fk-application-card">
+    <h3 class="fk-app-name">{{ member.full_name }}</h3>
+    <form method="post" class="fk-app-actions">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="complete_imported_member">
+      <input type="hidden" name="member" value="{{ member.pk }}">
+      <button type="submit" class="fk-button fk-button--secondary fk-button--full">Papildināt dalībnieka informāciju</button>
+    </form>
+  </article>
+  {% endfor %}
+</section>
+{% endif %}
+
 {% if applications %}
 <div class="fk-section-head">
   <h2>Pieteikumu saraksts</h2>

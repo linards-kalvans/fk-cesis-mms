@@ -76,3 +76,10 @@ def delivery_batch_visible(context):
     from apps.billing.native_delivery_batch import can_access
 
     return can_access(getattr(context.get("request"), "user", None))
+
+
+@register.simple_tag(takes_context=True)
+def member_import_visible(context):
+    from apps.admin_hub.member_import_views import can_import_members
+
+    return can_import_members(getattr(context.get("request"), "user", None))

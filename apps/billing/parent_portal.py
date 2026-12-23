@@ -97,7 +97,8 @@ def parent_native_deliveries(account: ParentAccount) -> list[dict[str, Any]]:
             billing_record__member__guardian__parent_account=account,
         )
         .select_related(
-            "billing_record__member__guardian__parent_account", "billing_record__plan"
+            "billing_record__member__guardian__parent_account", "billing_record__plan",
+            "billing_record__member__external_membership", "billing_record__external_membership",
         )
         .order_by("-issue_date", "-pk")
     )

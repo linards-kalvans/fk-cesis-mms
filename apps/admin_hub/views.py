@@ -501,6 +501,10 @@ def cockpit_view(request, pk: int):
     from django.urls import reverse
 
     from apps.registrations.admin_panels import build_doc_panel
+    from apps.registrations.imported_members import (
+        ImportedMemberMatchError,
+        imported_member_candidate,
+    )
     from apps.registrations.models import RegistrationApplication
 
     application = get_object_or_404(RegistrationApplication, pk=pk)
@@ -549,6 +553,13 @@ def cockpit_view(request, pk: int):
     can_change_application = _application_admin_has_change_permission(
         request, application
     )
+    imported_candidate = None
+    imported_conflict = False
+    if can_change_application and application.status == RegistrationApplication.Status.SUBMITTED:
+        try:
+            imported_candidate = imported_member_candidate(application)
+        except ImportedMemberMatchError:
+            imported_conflict = True
     # A confirmation-only permit has no stored file, so there is nothing for a
     # viewer tab to open; its status and validity still render in the cockpit.
     if medical_permit_has_file and can_change_application:
@@ -609,6 +620,8 @@ def cockpit_view(request, pk: int):
                 str(application.status)
                 == str(RegistrationApplication.Status.SUBMITTED)
             ),
+            "imported_candidate": imported_candidate,
+            "imported_conflict": imported_conflict,
             # The template must not compare against a domain enum literal.
             "is_approved": (
                 str(application.status)

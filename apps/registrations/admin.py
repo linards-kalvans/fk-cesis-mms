@@ -68,6 +68,10 @@ from apps.members.models import TrainingGroup
 from apps.members.models import Member
 from apps.members.services import assign_training_group
 from apps.registrations.exports import application_columns, application_row
+from apps.registrations.imported_members import (
+    ImportedMemberMatchError,
+    imported_member_candidate,
+)
 from apps.registrations.models import (
     RegistrationApplication,
     RegistrationSubmissionDigestSettings,
@@ -1146,6 +1150,12 @@ class RegistrationApplicationAdmin(admin.ModelAdmin):
         application = get_object_or_404(RegistrationApplication, pk=object_id)
 
         if request.method != "POST":
+            imported_candidate = None
+            imported_conflict = False
+            try:
+                imported_candidate = imported_member_candidate(application)
+            except ImportedMemberMatchError:
+                imported_conflict = True
             active_training_groups = list(
                 TrainingGroup.objects.filter(is_active=True).order_by("name")
             )
@@ -1153,6 +1163,8 @@ class RegistrationApplicationAdmin(admin.ModelAdmin):
                 "title": "Apstiprināt pieteikumu",
                 "original": application,
                 "active_training_groups": active_training_groups,
+                "imported_candidate": imported_candidate,
+                "imported_conflict": imported_conflict,
                 "opts": self.model._meta,
                 **self.admin_site.each_context(request),
             }
@@ -1173,9 +1185,20 @@ class RegistrationApplicationAdmin(admin.ModelAdmin):
                 )
                 return self._after_review_redirect(request, object_id)
         try:
+            existing_member_id = request.POST.get("existing_member")
             approve_application(
-                application, request.user, training_group=selected_group
+                application,
+                request.user,
+                training_group=selected_group,
+                existing_member_id=int(existing_member_id) if existing_member_id else None,
             )
+        except ImportedMemberMatchError:
+            self.message_user(
+                request,
+                "Pirms apstiprināšanas pārbaudiet esošā dalībnieka datus un aizbildņa saistību.",
+                level=messages.ERROR,
+            )
+            return self._after_review_redirect(request, object_id)
         except ValueError as exc:
             message = str(exc)
             if "inactive" in message:

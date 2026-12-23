@@ -239,11 +239,21 @@
           {% csrf_token %}
           <input type="hidden" name="next" value="{{ approval_next_url }}">
           <div class="card__body">
+            {% if imported_conflict %}
+            <p class="callout">Pirms apstiprināšanas pārbaudiet esošā dalībnieka datus un aizbildņa saistību.</p>
+            {% elif imported_candidate %}
+            <p>Esošais dalībnieks: {{ imported_candidate.full_name }}{% if imported_candidate.training_group %} · {{ imported_candidate.training_group }}{% endif %}</p>
+            <label>
+              <input type="checkbox" name="existing_member" value="{{ imported_candidate.pk }}" required>
+              Saistīt pieteikumu ar esošo dalībnieku un saglabāt norēķinu vēsturi
+            </label>
+            {% else %}
             <p class="hint" style="margin-bottom:14px">
               Apstiprinot tiek izveidots biedra ieraksts un vecāks saņem e-pastu.
               Treniņu grupu var piešķirt arī vēlāk. Lauku atzīmes ir tikai pārbaudes
               palīglīdzeklis — tās neietekmē apstiprināšanu.
             </p>
+            {% endif %}
             {% if not can_approve %}
               <div class="callout" style="margin-bottom:14px">
                 <span class="callout__icon">i</span>
@@ -253,6 +263,7 @@
                 </span>
               </div>
             {% endif %}
+            {% if not imported_candidate and not imported_conflict %}
             <div class="form-grid">
               <div class="f">
                 <label for="approve_training_group">Treniņu grupa</label>
@@ -264,12 +275,13 @@
                 </select>
               </div>
             </div>
+            {% endif %}
           </div>
           <div class="card__foot">
             <span class="hint">Solis 2 no 7</span>
             <span class="card__spacer"></span>
             <button type="submit" class="btn btn-red"
-                    {% if not can_approve %}disabled{% endif %}>Apstiprināt pieteikumu →</button>
+                    {% if not can_approve or imported_conflict %}disabled{% endif %}>Apstiprināt pieteikumu →</button>
           </div>
         </form>
       </div>
@@ -357,7 +369,7 @@
         {% comment %} Submits the step-2 form above via its id, so the training-group
            select stays in its card while the action stays on screen. The
            checklist never gates this - see the card copy. {% endcomment %}
-        <button type="submit" form="approve-form" class="btn btn-red">Apstiprināt pieteikumu →</button>
+        <button type="submit" form="approve-form" class="btn btn-red"{% if imported_conflict %} disabled{% endif %}>Apstiprināt pieteikumu →</button>
       {% else %}
         <span class="actionbar__note">{{ application.get_status_display }} — nav darbību šajā solī</span>
       {% endif %}

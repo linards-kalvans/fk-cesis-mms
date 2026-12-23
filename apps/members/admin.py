@@ -85,6 +85,10 @@ from apps.members.models import (
     TrainingGroup,
 )
 from apps.members.services import assign_training_group
+from apps.registrations.imported_members import (
+    ImportedMemberMatchError,
+    imported_member_candidate,
+)
 from apps.registrations.models import RegistrationApplication
 from apps.registrations.services import (
     approve_application,
@@ -330,10 +334,20 @@ class GuardianAdmin(admin.ModelAdmin):
         billing_setup_errors = {
             int(pk): msg for pk, msg in raw_errors.items() if str(pk).isdigit()
         }
+        imported_review_ids = set()
+        for application in guardian.applications.filter(
+            status=RegistrationApplication.Status.SUBMITTED
+        ):
+            try:
+                if imported_member_candidate(application) is not None:
+                    imported_review_ids.add(application.pk)
+            except ImportedMemberMatchError:
+                imported_review_ids.add(application.pk)
         context = {
             **self.admin_site.each_context(request),
             "title": f"Ģimenes centrs — {guardian.display_name or guardian.pk}",
             "guardian": guardian,
+            "imported_review_ids": imported_review_ids,
             "legacy_billing_blocked": legacy_billing_blocked(),
             "action_url": reverse(
                 "admin:members_guardian_family_hub_action", args=[guardian.pk]
@@ -518,6 +532,13 @@ class GuardianAdmin(admin.ModelAdmin):
             approve_application(
                 application, request.user, training_group=selected_group
             )
+        except ImportedMemberMatchError:
+            self.message_user(
+                request,
+                "Atveriet pieteikuma apstiprināšanu, lai pārbaudītu esošo dalībnieku.",
+                level=messages.ERROR,
+            )
+            return
         except ValueError as exc:
             raw = str(exc)
             if "inactive" in raw:
@@ -1105,13 +1126,48 @@ class TrainingGroupAdmin(admin.ModelAdmin):
         )
 
 
+class ExternalAgreementFilter(admin.SimpleListFilter):
+    title = "Dalībnieka imports"
+    parameter_name = "external_agreement"
+
+    def lookups(self, request, model_admin):
+        return [("active", "Spēkā ārējais līgums"), ("replaced", "Aizstāts ar MMS līgumu")]
+
+    def queryset(self, request, queryset):
+        if self.value() in {"active", "replaced"}:
+            return queryset.filter(
+                external_membership__isnull=False,
+                external_membership__replaced_at__isnull=self.value() == "active",
+            )
+        return queryset
+
+
 @admin.register(Member)
 class MemberAdmin(admin.ModelAdmin):
-    list_display = ("full_name", "guardian", "birth_date", "training_group")
-    list_filter = ("training_group", MemberMedicalPermitStatusFilter)
+    list_display = ("full_name", "guardian", "birth_date", "training_group", "import_status")
+    list_select_related = ("guardian", "training_group", "external_membership", "source_application")
+
+    @admin.display(description="Dalībnieka imports")
+    def import_status(self, obj):
+        evidence = getattr(obj, "external_membership", None)
+        if evidence is None:
+            return "—"
+        if evidence.replaced_at:
+            return "Parakstīts MMS līgums"
+        if hasattr(obj, "source_application"):
+            return "Ārējais līgums · gaida MMS līguma parakstu"
+        return "Importēts · ārējais līgums"
+
+    list_filter = ("training_group", MemberMedicalPermitStatusFilter, ExternalAgreementFilter)
     search_fields = ("full_name", "personal_id")
     actions = ["export_csv", "export_csv_with_sensitive", "renew_billing"]
     readonly_fields = ("related_records",)
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = super().get_readonly_fields(request, obj)
+        if obj and hasattr(obj, "external_membership"):
+            return (*fields, "guardian")
+        return fields
 
     @admin.display(description="Saistītie ieraksti")
     def related_records(self, obj):
@@ -1210,6 +1266,13 @@ class MemberAdmin(admin.ModelAdmin):
                     )
                 except BillingPlanningBlocked as exc:
                     self.message_user(request, str(exc), level=messages.ERROR)
+                    break
+                except ValueError:
+                    self.message_user(
+                        request,
+                        "Pārbaudiet, vai norēķinu plāns un pirmais mēnesis atbilst atjaunošanas gadam.",
+                        level=messages.ERROR,
+                    )
                     break
                 if record is not None:
                     created += 1

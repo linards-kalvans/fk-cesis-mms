@@ -231,6 +231,7 @@ def create_agreement_for_member(
         get_default_billing_plan,
         normalize_first_billing_month,
     )
+    from apps.billing.external_members import pending_external_billing
 
     default_plan = get_default_billing_plan()
     first_billing_month = ""
@@ -279,12 +280,15 @@ def create_agreement_for_member(
                 if fresh_current is not None:
                     fresh_current.is_current = False
                     fresh_current.save(update_fields=["is_current"])
+                external = pending_external_billing(locked_member.pk)
                 agreement = Agreement.objects.create(
                     member=locked_member,
                     signing_path=signing_path,
                     generated_at=timezone.now(),
-                    billing_plan=default_plan,
-                    first_billing_month=first_billing_month,
+                    billing_plan=external.plan if external is not None else default_plan,
+                    first_billing_month=(
+                        external.first_billing_month if external is not None else first_billing_month
+                    ),
                     document_backend=document_backend,
                 )
                 _assign_agreement_number(agreement)
@@ -389,10 +393,20 @@ def mark_agreement_signed(
     refused. The local billing draft receiver shares the signing transaction.
     Email runs after the locked block.
     """
+    from apps.billing.external_members import (
+        lock_external_billing_for_signature,
+        replace_external_agreement,
+    )
+
     with transaction.atomic():
+        external = lock_external_billing_for_signature(agreement.member_id)
         # Billing renewal can hold the guardian lock while checking its
         # agreement foreign key. Permit that key check while signing waits.
         locked = _lock_agreement(agreement, no_key=True)
+        if external:
+            locked.member = Member.objects.select_for_update(of=("self",), no_key=True).get(
+                pk=locked.member_id
+            )
         if locked.state not in (Agreement.State.GENERATED, Agreement.State.SENT):
             raise ValueError(f"cannot mark signed from state {locked.state}")
         if _is_local_agreement(locked):
@@ -413,22 +427,21 @@ def mark_agreement_signed(
         if not locked.first_billing_month:
             raise ValueError("first billing month required")
         plan = locked.billing_plan
-        if not plan.is_active:
+        if not external and not plan.is_active:
             raise ValueError("billing plan inactive")
         from apps.billing.services import (
             _plan_season_start_year,
             normalize_first_billing_month,
         )
 
-        try:
-            season_year = _plan_season_start_year(plan)
-            normalized = normalize_first_billing_month(
-                plan, locked.first_billing_month
-            )
-        except ValueError:
-            raise ValueError("next year plan required")
-        if int(normalized.split("-")[0]) != season_year:
-            raise ValueError("next year plan required")
+        if not external:
+            try:
+                season_year = _plan_season_start_year(plan)
+                normalized = normalize_first_billing_month(plan, locked.first_billing_month)
+            except ValueError:
+                raise ValueError("next year plan required")
+            if int(normalized.split("-")[0]) != season_year:
+                raise ValueError("next year plan required")
         from apps.billing.controls import require_planning_open
         from apps.members.models import Guardian
 
@@ -441,6 +454,8 @@ def mark_agreement_signed(
         locked.state = Agreement.State.SIGNED
         locked.signed_at = timezone.now()
         locked.save(update_fields=["state", "signed_at"])
+        if external:
+            replace_external_agreement(locked, external)
         record_audit_event(
             action=str(AuditEvent.Action.AGREEMENT_SIGNED),
             actor=actor,
@@ -600,6 +615,7 @@ def set_billing_setup(
     ``signed``) or waits for this write and then snapshots the new plan and
     month. Locking only one side would let a month be written onto a
     just-signed agreement, or let signing snapshot a stale intent."""
+    from apps.billing.external_members import pending_external_billing
     from apps.billing.services import (
         _plan_season_start_year,
         count_calendar_year_billable_installments,
@@ -618,6 +634,14 @@ def set_billing_setup(
             raise ValueError("cannot change billing setup after signing")
 
         new_plan_id = getattr(billing_plan, "pk", billing_plan)
+        external = pending_external_billing(locked.member_id)
+        if external is not None:
+            if (
+                new_plan_id != locked.billing_plan_id
+                or first_billing_month != locked.first_billing_month
+            ):
+                raise ValueError("replacement agreement must preserve imported billing terms")
+            return locked
         if not first_billing_month:
             raise ValueError("first billing month required")
         if not getattr(billing_plan, "is_active", False):

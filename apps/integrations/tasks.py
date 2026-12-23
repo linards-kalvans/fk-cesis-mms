@@ -442,7 +442,7 @@ def enqueue_push_billing_record(record_id: int) -> None:
             )
         except BillingRecord.DoesNotExist:
             return
-        if record.status != BillingRecord.Status.CONFIRMED:
+        if record.status != BillingRecord.Status.CONFIRMED or record.external_membership_id is not None:
             return
         if record.external_status in ("synced", "pending"):
             return
@@ -559,7 +559,7 @@ def push_billing_record(record_id: int) -> None:
                 .select_for_update()
                 .get(pk=record_id)
             )
-            if record.status != BillingRecord.Status.CONFIRMED:
+            if record.status != BillingRecord.Status.CONFIRMED or record.external_membership_id is not None:
                 return
             if record.external_status == "synced":
                 return
@@ -923,6 +923,10 @@ def send_due_invoices() -> None:
 def enqueue_sync_billing_record_payments(record_id: int) -> None:
     if _legacy_invoice_job_blocked("enqueue_sync_billing_record_payments"):
         return
+    from apps.billing.models import BillingRecord
+
+    if BillingRecord.objects.filter(pk=record_id, external_membership__isnull=False).exists():
+        return
 
     try:
         async_task(
@@ -947,6 +951,8 @@ def sync_billing_record_payments(record_id: int) -> None:
     except BillingRecord.DoesNotExist:
         return
 
+    if record.external_membership_id is not None:
+        return
     for billing_invoice in record.invoices.exclude(external_invoice_id=""):
         try:
             _sync_invoice_payment(billing_invoice)

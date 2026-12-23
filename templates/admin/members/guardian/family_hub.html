@@ -26,6 +26,10 @@
       {% include "admin/members/guardian/_lane_status.html" with status=child.application_status %}
     </p>
     {% if child.application_status.key == "application" and child.application.status == "submitted" %}
+      {% if child.application.pk in imported_review_ids %}
+        {% url 'admin:members_guardian_family_hub' guardian.pk as family_url %}
+        <p><a href="{% url 'admin:registrations_registrationapplication_approve' child.application.pk %}?next={{ family_url|urlencode }}">Pārbaudīt esošā dalībnieka saistību</a></p>
+      {% else %}
       <details>
         <summary>Apstiprināt ar izvēlētu grupu</summary>
         <form method="post" action="{{ action_url }}">
@@ -43,6 +47,7 @@
           <button type="submit" class="default">Apstiprināt</button>
         </form>
       </details>
+      {% endif %}
       <details>
         <summary>Pieprasīt labojumu</summary>
         <form method="post" action="{{ action_url }}">

@@ -44,6 +44,7 @@ from typing import Any
 import pymupdf
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.template import Context, Engine
 from django.utils import timezone
 from weasyprint import HTML
@@ -397,12 +398,16 @@ EXCLUDED_MONTHS = frozenset({7, 12})
 _CALENDAR_MONTHS = frozenset(str(month) for month in range(1, 13))
 
 
+def valid_skip_months(value: str) -> bool:
+    return not value.strip() or all(part.strip() in _CALENDAR_MONTHS for part in value.split(","))
+
+
 def validate_record(record: Any) -> Any:
     """Check record and lifecycle prerequisites for a new ordinary charge."""
     from apps.agreements.models import Agreement
     from apps.billing.models import BillingRecord
     from apps.billing.services import _plan_season_start_year
-    from apps.members.models import Member
+    from apps.members.models import ExternalMembership, Member
 
     if record.status != BillingRecord.Status.CONFIRMED:
         raise IneligibleInstallment("record_not_confirmed")
@@ -419,10 +424,41 @@ def validate_record(record: Any) -> Any:
     ):
         raise IneligibleInstallment("member_not_active")
     agreements = Agreement.objects.filter(member_id=record.member_id)
+    external = None
+    if record.external_membership_id is not None:
+        external = ExternalMembership.objects.select_related(
+            "billing_record__agreement__billing_plan",
+        ).filter(pk=record.external_membership_id, member_id=record.member_id).first()
+        if not settings.LOCAL_BILLING_ENABLED or external is None or not external.owns(record.member):
+            raise IneligibleInstallment("agreement_requires_review")
+        record.external_membership = external
     if record.agreement_id is None:
-        # Legacy billing-only records are supported. Missing linkage in
-        # the presence of agreement history needs explicit review.
-        if agreements.exists():
+        if external is not None:
+            latest = external.billing_record
+            if external.replaced_at is None:
+                if agreements.filter(
+                    Q(state=Agreement.State.SIGNED) | Q(signed_at__isnull=False)
+                ).exists():
+                    raise IneligibleInstallment("agreement_requires_review")
+            else:
+                replacement = latest.agreement if latest is not None else None
+                if (
+                    replacement is None
+                    or replacement.member_id != record.member_id
+                    or replacement.state != Agreement.State.SIGNED
+                    or not replacement.is_current
+                    or replacement.signed_at != external.replaced_at
+                    or replacement.billing_plan_id is None
+                ):
+                    raise IneligibleInstallment("agreement_requires_review")
+                try:
+                    replacement_year = _plan_season_start_year(replacement.billing_plan)
+                except ValueError as exc:
+                    raise IneligibleInstallment("record_plan_mismatch") from exc
+                if replacement_year <= record_year:
+                    raise IneligibleInstallment("agreement_requires_review")
+        # Legacy billing-only records may still have no agreement history.
+        elif agreements.exists():
             raise IneligibleInstallment("agreement_link_missing")
         agreement = None
     else:
@@ -434,6 +470,7 @@ def validate_record(record: Any) -> Any:
         if (
             agreement is None or agreement.state != Agreement.State.SIGNED
             or agreement.signed_at is None or agreement.billing_plan_id is None
+            or (external is not None and agreement.signed_at != external.replaced_at)
         ):
             raise IneligibleInstallment("agreement_requires_review")
         try:
@@ -515,10 +552,7 @@ class InstallmentEligibility:
             record.scheduled_installment_count is None and record.plan.installment_count < 1
         ):
             raise IneligibleInstallment("record_schedule_unavailable")
-        skip_config = record.plan.skip_months.strip()
-        if skip_config and any(
-            part.strip() not in _CALENDAR_MONTHS for part in skip_config.split(",")
-        ):
+        if record.external_membership_id is None and not valid_skip_months(record.plan.skip_months):
             raise IneligibleInstallment("record_schedule_unavailable")
         try:
             record_start = parse_month(record.first_billing_month) if record.first_billing_month else ""
@@ -541,6 +575,13 @@ class InstallmentEligibility:
         self.issue_date = issue_date
         self.excluded_months = EXCLUDED_MONTHS.union(record.plan.skip_months_list)
         self.rows = list(record.invoices.all())
+        if record.external_membership_id is not None:
+            if not self.rows:
+                # Imported charges are snapshotted. A zero total never has installment rows.
+                raise IneligibleInstallment(
+                    "record_schedule_unavailable" if record.final_amount else "month_not_billable"
+                )
+            self.excluded_months = EXCLUDED_MONTHS
         evidence = []
         for series, month, amount, currency in NativeInvoiceDocument.objects.filter(
             billing_record=record
@@ -728,6 +769,12 @@ def build_state(record: Any, *, month: object, series: str) -> dict[str, Any]:
         "due_date": selection.due_date.isoformat(),
     }
     if local_billing:
+        if agreement is None and record.external_membership_id is not None:
+            evidence = record.external_membership
+            state["external_agreement"] = {
+                "id": evidence.pk,
+                "replaced_at": evidence.replaced_at.isoformat() if evidence.replaced_at else None,
+            }
         iban = getattr(settings, "LOCAL_BILLING_IBAN", "")
         if not iban:
             raise IneligibleInstallment("payment_account_missing")
@@ -886,7 +933,7 @@ def _lock_issuance_record(record_id: int):
     """Lock the financial parent cohort before agreement and member rows."""
     from apps.agreements.models import Agreement
     from apps.billing.models import BillingInvoice, BillingRecord, MembershipPlan
-    from apps.members.models import Member
+    from apps.members.models import Guardian, Member
 
     member_id = BillingRecord.objects.values_list("member_id", flat=True).get(pk=record_id)
     # Corrections and reconciliation lock by ascending financial parent.
@@ -908,7 +955,14 @@ def _lock_issuance_record(record_id: int):
         .filter(member_id=member_id)
         .order_by("pk")
     }
-    record.member = Member.objects.select_for_update(of=("self",)).get(pk=member_id)
+    imported = record.external_membership_id is not None
+    record.member = Member.objects.select_for_update(of=("self",), no_key=imported).get(pk=member_id)
+    if imported:
+        # Renewal locks the guardian before adding a billing record. The
+        # member's no-key lock permits its foreign-key check while we wait.
+        record.member.guardian = Guardian.objects.select_for_update(no_key=True).get(
+            pk=record.member.guardian_id
+        )
     # Agreement creation and record inserts use the Member foreign key.
     # Detect a newly committed row without acquiring an out-of-order lock.
     if (

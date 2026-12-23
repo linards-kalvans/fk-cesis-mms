@@ -152,6 +152,13 @@ class BillingRecord(TimeStampedModel):
         blank=True,
         related_name="billing_records",
     )
+    external_membership = models.ForeignKey(
+        "members.ExternalMembership",
+        on_delete=models.PROTECT,
+        null=True,
+        editable=False,
+        related_name="season_records",
+    )
     season = models.CharField(max_length=16)
 
     base_amount = models.DecimalField(max_digits=8, decimal_places=2)

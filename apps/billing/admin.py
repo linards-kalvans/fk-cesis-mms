@@ -95,7 +95,7 @@ class BillingRecordAdminForm(forms.ModelForm):
         reason = (cleaned.get("manual_override_reason") or "").strip()
         original = (
             BillingRecord.objects.only(
-                "status", "manual_amount_override", "manual_override_reason"
+                "status", "manual_amount_override", "manual_override_reason", "external_membership"
             ).get(pk=self.instance.pk)
             if self.instance.pk
             else None
@@ -103,14 +103,20 @@ class BillingRecordAdminForm(forms.ModelForm):
 
         if override is not None and not reason:
             self.add_error("manual_override_reason", "Ievadiet iemeslu.")
-        if original is not None and original.status != BillingRecord.Status.DRAFT:
+        if original is not None and (
+            original.status != BillingRecord.Status.DRAFT or original.external_membership_id is not None
+        ):
             if (
                 original.manual_amount_override != override
                 or original.manual_override_reason != reason
             ):
                 self.add_error(
                     "manual_amount_override",
-                    "Apstiprinātiem ierakstiem pārrēķins nav pieejams.",
+                    (
+                        "Importēta dalībnieka norēķinu summu nevar mainīt."
+                        if original.external_membership_id is not None
+                        else "Apstiprinātiem ierakstiem pārrēķins nav pieejams."
+                    ),
                 )
 
         self.instance.manual_override_reason = reason
@@ -343,6 +349,14 @@ class BillingRecordAdmin(admin.ModelAdmin):
             )
             override_applied = False
             if override_changed:
+                if locked.external_membership_id is not None:
+                    self.message_user(
+                        request,
+                        "Importēta dalībnieka norēķinu summu nevar mainīt.",
+                        level=messages.ERROR,
+                    )
+                    request._billing_record_save_refused = True
+                    return
                 # Re-check under the lock: the form's own check read a possibly
                 # stale status, and a confirmation may have committed since.
                 if old_status != BillingRecord.Status.DRAFT:
@@ -503,6 +517,9 @@ class BillingRecordAdmin(admin.ModelAdmin):
         # audit) commits before the worker can observe the job.
         with transaction.atomic():
             record = BillingRecord.objects.select_for_update().get(pk=object_id)
+            if record.external_membership_id is not None:
+                self.message_user(request, LEGACY_BILLING_DISABLED_MESSAGE, level=messages.ERROR)
+                return self._safe_redirect(request, object_id)
             if record.status == BillingRecord.Status.DRAFT:
                 if not confirm_and_push:
                     self.message_user(
@@ -591,6 +608,8 @@ class BillingRecordAdmin(admin.ModelAdmin):
                             latvian = "Pirmais rēħina mēnesis ir obligāts."
                         elif raw == "billing plan inactive":
                             latvian = "Izvēlētais norēķinu plāns nav aktīvs."
+                        elif raw == "externally agreed billing terms cannot be reassigned":
+                            latvian = "Importēta dalībnieka norēķinu plānu nevar pārpiešķirt."
                         elif "first billing month must use YYYY-MM" in raw:
                             latvian = "Pirmajam mēnesim jābūt formātā GGGG-MM."
                         elif "invoice push is in flight" in raw:
@@ -648,7 +667,7 @@ class BillingRecordAdmin(admin.ModelAdmin):
         """Surface a one-click button to the reassignment form for draft
         records with no pushed or sent invoices. Confirmed/locked records
         show '—' because the service refuses the reassign anyway."""
-        if obj.status != BillingRecord.Status.DRAFT:
+        if obj.status != BillingRecord.Status.DRAFT or obj.external_membership_id is not None:
             return "—"
         if obj.invoices.exclude(external_invoice_id="").exists():
             return "—"
@@ -782,6 +801,7 @@ class BillingRecordAdmin(admin.ModelAdmin):
                 "apstiprināti ieraksti netiek pārrēķināti",
             ),
             (RecomputeRefusal.SYNCED, "rēķini jau izrakstīti Invoice Ninja"),
+            (RecomputeRefusal.IMPORTED_SNAPSHOT, "importēta dalībnieka norēķinu summa ir fiksēta"),
             (RecomputeRefusal.PUSH_IN_FLIGHT, "notiek rēķinu izrakstīšana"),
             (
                 RecomputeRefusal.PUSHED_OR_SENT,
@@ -810,7 +830,11 @@ class BillingRecordAdmin(admin.ModelAdmin):
         unconfirmed = 0
         already = 0
         pending = 0
+        imported = 0
         for record in queryset:
+            if record.external_membership_id is not None:
+                imported += 1
+                continue
             if record.status != BillingRecord.Status.CONFIRMED:
                 unconfirmed += 1
                 continue
@@ -835,7 +859,9 @@ class BillingRecordAdmin(admin.ModelAdmin):
             parts.append(f"Jau notiek: {pending}.")
         if unconfirmed:
             parts.append(f"Izlaisti {unconfirmed} (vispirms apstipriniet).")
-        level = messages.WARNING if unconfirmed else messages.INFO
+        if imported:
+            parts.append(f"Izlaisti {imported} (importēti dalībnieki).")
+        level = messages.WARNING if unconfirmed or imported else messages.INFO
         self.message_user(request, " ".join(parts), level=level)
 
     @admin.action(description="Pārbaudīt maksājumus (Invoice Ninja)")
@@ -848,7 +874,11 @@ class BillingRecordAdmin(admin.ModelAdmin):
 
         synced = 0
         unconfirmed = 0
+        imported = 0
         for record in queryset:
+            if record.external_membership_id is not None:
+                imported += 1
+                continue
             if record.status != BillingRecord.Status.CONFIRMED:
                 unconfirmed += 1
                 continue
@@ -861,7 +891,9 @@ class BillingRecordAdmin(admin.ModelAdmin):
         parts = [f"Pieprasīta maksājumu pārbaude: {synced}."]
         if unconfirmed:
             parts.append(f"Izlaisti {unconfirmed} (vispirms apstipriniet).")
-        level = messages.WARNING if unconfirmed else messages.INFO
+        if imported:
+            parts.append(f"Izlaisti {imported} (importēti dalībnieki).")
+        level = messages.WARNING if unconfirmed or imported else messages.INFO
         self.message_user(request, " ".join(parts), level=level)
 
 
