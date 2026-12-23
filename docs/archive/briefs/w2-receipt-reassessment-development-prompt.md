@@ -8,9 +8,9 @@ When an authorized staff member opens or reloads **Saskaņošana** after an elig
 
 ## Start from the actual candidate
 
-- Read [AGENTS.md](../AGENTS.md), applicable directory instructions and the project MMS skills. Inspect `git status --short --branch`, untracked files, relevant staged and unstaged diffs, recent commits and existing worktrees before editing. Work on `dev`. At handoff HEAD was `c0ad6ac`, with substantial uncommitted and untracked work. Confirm the current baseline. Preserve all existing changes, fixtures, private files and other worktrees.
-- Preserve the native-only provider controls, recovery hold and migration 0034, shared invoice balances, Hub invoice work and [parent overview](w2-parent-overview.md) approved on LAN TEST on 20 December 2026. A clean checkout of HEAD alone may omit these changes.
-- Read the [W2 plan and owner decisions](w2-native-billing-delivery-plan.md), [DEC-6 operations](w2-dec-6-operations.md), [reconciliation intelligence guide](w2-reconciliation-intelligence.md), [recovery procedure](w2-recovery.md) and [readiness matrix](w2-readiness.md). Treat the [earlier development prompt](w2-reconciliation-intelligence-development-prompt.md) as historical context.
+- Read [AGENTS.md](../../../AGENTS.md), applicable directory instructions and the project MMS skills. Inspect `git status --short --branch`, untracked files, relevant staged and unstaged diffs, recent commits and existing worktrees before editing. Work on `dev`. At handoff HEAD was `c0ad6ac`, with substantial uncommitted and untracked work. Confirm the current baseline. Preserve all existing changes, fixtures, private files and other worktrees.
+- Preserve the native-only provider controls, recovery hold and migration 0034, shared invoice balances, Hub invoice work and [parent overview](../../reference/w2-parent-overview.md) approved on LAN TEST on 20 December 2026. A clean checkout of HEAD alone may omit these changes.
+- Read the [W2 plan and owner decisions](../../w2-native-billing-delivery-plan.md), [DEC-6 operations](../../w2-dec-6-operations.md), [reconciliation intelligence guide](../../w2-reconciliation-intelligence.md), [recovery procedure](../../w2-recovery.md) and [readiness matrix](../../w2-readiness.md). Treat the [earlier development prompt](w2-reconciliation-intelligence-development-prompt.md) as historical context.
 - The plan's proposed next steps lag the implementation. Reassessment and excess detection were accepted on 18 December and the broader intelligence workflow on 19 December. Existing features include explicit refresh, payer consent, discrepancy review and a process-local receipt ID index with version checks and a five-minute fallback. Verify actual behavior before proposing changes. Do not build a parallel matcher, scheduler or worklist.
 
 ## First scenario to reproduce
@@ -33,7 +33,7 @@ Trace the Hub route in `apps/admin_hub/urls.py`, `reconciliation_views.py`, `rec
 
 ## Verification and delivery
 
-Use isolated private storage, stub providers, synthetic fixtures and the locked uv environment. Check database targets without exposing secrets. Read [testing guidance](testing.md). Start with the focused tests and extend as needed.
+Use isolated private storage, stub providers, synthetic fixtures and the locked uv environment. Check database targets without exposing secrets. Read [testing guidance](../../testing.md). Start with the focused tests and extend as needed.
 
 ```sh
 uv run pytest -q tests/billing/test_receipt_intelligence.py tests/billing/test_receipt_review.py tests/billing/test_receipt_matching.py tests/billing/test_receipt_classification.py tests/billing/test_receipt_pagination.py tests/billing/test_receipt_queue.py

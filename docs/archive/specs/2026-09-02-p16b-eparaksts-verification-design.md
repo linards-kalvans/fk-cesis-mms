@@ -15,7 +15,7 @@
 2. [Scope](#2-scope)
 3. [Design Decisions with Rationale](#3-design-decisions-with-rationale)
 4. [Components and Data Flow](#4-components-and-data-flow)
-5. [Authorization, Security, and Privacy](#5-authorizationsecurity-and-privacy)
+5. [Authorization, Security, and Privacy](#5-authorization-security-and-privacy)
 6. [Error and Retry Behavior](#6-error-and-retry-behavior)
 7. [Migration and Rollout Strategy](#7-migration-and-rollout-strategy)
 8. [Acceptance Criteria](#8-acceptance-criteria)

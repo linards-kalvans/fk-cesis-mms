@@ -1,6 +1,6 @@
 # Development prompt: W2 native TEST batch issuance in Admin Hub
 
-Implement the next W2 D2 increment on top of current local `dev`. The owner signed off the single-invoice TEST workflow and two UI fixes on 2026-12-14. The accepted code and verdict are in `730f05c`. See the [W2 plan](w2-native-billing-delivery-plan.md) and [accountant decisions](w2-accounting-alignment.md). Invoice Ninja was never used in production. W2 requires no provider data migration.
+Implement the next W2 D2 increment on top of current local `dev`. The owner signed off the single-invoice TEST workflow and two UI fixes on 2026-12-14. The accepted code and verdict are in `730f05c`. See the [W2 plan](../../w2-native-billing-delivery-plan.md) and [accountant decisions](../../w2-accounting-alignment.md). Invoice Ninja was never used in production. W2 requires no provider data migration.
 
 ## Deliverable
 

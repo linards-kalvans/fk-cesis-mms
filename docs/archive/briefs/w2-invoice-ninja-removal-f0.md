@@ -4,7 +4,7 @@
 
 **Status: F0 draft, not approved.** Independent technical rereview and explicit owner and accountant approval are outstanding. This document proposes no implementation or production action. The planning deadline is **2026-12-31, or before the first January 2027 billing run if earlier**; the actual first-run date is unknown and must be established by the owner. This is not a committed delivery date. “Native” means that MMS itself becomes the accounts-receivable system; relocating Invoice Ninja to another host does not satisfy this brief.
 
-> **Scope update, 2026-12-14.** The owner confirmed Invoice Ninja was never used in production. This historical draft retains its original proposals for reference. W2 excludes provider export, migration, backfill and history reconciliation. Follow the [current delivery plan](w2-native-billing-delivery-plan.md) for the MMS upgrade, outside-MMS cutoff and revised launch sequence.
+> **Scope update, 2026-12-14.** The owner confirmed Invoice Ninja was never used in production. This historical draft retains its original proposals for reference. W2 excludes provider export, migration, backfill and history reconciliation. Follow the [current delivery plan](../../w2-native-billing-delivery-plan.md) for the MMS upgrade, outside-MMS cutoff and revised launch sequence.
 
 ## Evidence and limits
 

@@ -1,7 +1,7 @@
 # D8 native-only operation and recovery
 
 See the [persistent TEST application contract and integration checks](w2-dev-integration.md) for the held and test profiles.
-Local TEST runbook for `35f1856`, 21 December 2026. Use with the [legacy inventory](w2-legacy-fence.md), [D9 rehearsal](w2-d9-rehearsal.md), [release gates](w2-readiness.md) and [bank retention rules](w2-dec-6-operations.md). No live operations, infrastructure changes or DEC-8 design have been approved.
+Local TEST runbook for `35f1856`, 21 December 2026. Use with the [legacy inventory](w2-legacy-fence.md), [D9 rehearsal](archive/evidence/w2-d9-rehearsal.md), [release gates](w2-readiness.md) and [bank retention rules](w2-dec-6-operations.md). No live operations, infrastructure changes or DEC-8 design have been approved.
 
 ## Operating modes
 

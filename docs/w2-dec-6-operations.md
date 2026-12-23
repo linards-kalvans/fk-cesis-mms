@@ -6,7 +6,7 @@ This implements the [owner decisions](w2-native-billing-delivery-plan.md#dec-6-o
 
 **2026-12-21.** The owner accepted [automatic reassessment and direct confirmation of the invoice amount](w2-reconciliation-intelligence.md#owner-lan-walkthrough) on staff LAN TEST.
 
-**Development signed off for local TEST on 2026-12-18.** Implementation commit `07273d4` builds on `059ba93`. It includes FiDAViSta import, retention, quarantine review, classification and suggestions, register defaults and the staff worklist. The [next development brief](w2-reconciliation-intelligence-development-prompt.md) covers separate follow-up work.
+**Development signed off for local TEST on 2026-12-18.** Implementation commit `07273d4` builds on `059ba93`. It includes FiDAViSta import, retention, quarantine review, classification and suggestions, register defaults and the staff worklist. The [next development brief](archive/briefs/w2-reconciliation-intelligence-development-prompt.md) covers separate follow-up work.
 
 The owner accepted the local TEST reconciliation worklist on 2026-12-18. This closes the current payment inspection, income classification, manual matching, bulk selection, search, date filter, sorting and pagination work. The focused suite passed 25 tests. Chromium verified page navigation and search across 55 synthetic receipts at 390 and 1440 pixels. The separate LAN check used the existing six open receipts.
 

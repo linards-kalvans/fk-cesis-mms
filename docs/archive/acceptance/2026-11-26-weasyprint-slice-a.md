@@ -13,7 +13,7 @@ Staff explicitly prepare an immutable private local PDF from a frozen snapshot.
 Paper and eParaksts handover are manual; upload alone does not confirm signing or
 establish signature validity. Existing signing and billing guards remain in
 force. The operator workflow, failure handling and cutoff conditions are described
-in [local agreement PDFs](../local-agreement-pdfs.md). Slice B historical
+in [local agreement PDFs](../../local-agreement-pdfs.md). Slice B historical
 preservation and Slice C integration disable are not delivered by this record.
 
 ## Verification evidence

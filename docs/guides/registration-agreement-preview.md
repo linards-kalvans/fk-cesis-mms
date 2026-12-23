@@ -72,7 +72,7 @@ The approved layout was an inline viewer rather than an expandable disclosure
   separate, backend-routed workflow.
 - Preview remains separate from agreement creation, signing and billing. The
   local generation rollout and its separate activation prerequisites are
-  described in [Local agreement PDFs](local-agreement-pdfs.md).
+  described in [Local agreement PDFs](../local-agreement-pdfs.md).
 
 ## Download limitation
 

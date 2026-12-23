@@ -1,6 +1,6 @@
 # Implement the DEC-6 staff bank reconciliation workflow
 
-Implement the owner-approved DEC-6 workflow in FK Cēsis MMS. Use the existing Admin Hub, billing ledger and financial register. Start by reading the [2026-12-18 decision record](w2-native-billing-delivery-plan.md#dec-6-owner-decisions-recorded-2026-12-18), inspecting the current Git status and locating the FiDAViSta implementation and its tests. The local worktree may contain accepted FiDAViSta changes alongside unrelated edits. Preserve both. Work behind the existing TEST gates. Live import is a first-run goal and can be deferred while the approved manual path is available. Deployment, production activation and use of real statements as test fixtures are outside this task.
+Implement the owner-approved DEC-6 workflow in FK Cēsis MMS. Use the existing Admin Hub, billing ledger and financial register. Start by reading the [2026-12-18 decision record](../../w2-native-billing-delivery-plan.md#dec-6-owner-decisions-recorded-2026-12-18), inspecting the current Git status and locating the FiDAViSta implementation and its tests. The local worktree may contain accepted FiDAViSta changes alongside unrelated edits. Preserve both. Work behind the existing TEST gates. Live import is a first-run goal and can be deferred while the approved manual path is available. Deployment, production activation and use of real statements as test fixtures are outside this task.
 
 ## Evidence and boundaries
 

@@ -1,7 +1,7 @@
 # Admin Hub review actions — scoped local acceptance
 
 **Date:** 2026-10-23
-**Scope:** Authorized Units 2 and 3 of the [review-actions plan](../superpowers/plans/2026-10-23-admin-hub-review-actions.md) and [paired design](../superpowers/specs/2026-10-23-admin-hub-review-actions-design.md). Unit 1 remains an operator-only read-only lookup, not an executed production operation or a PDF product filter.
+**Scope:** Authorized Units 2 and 3 of the [review-actions plan](../plans/2026-10-23-admin-hub-review-actions.md) and [paired design](../specs/2026-10-23-admin-hub-review-actions-design.md). Unit 1 remains an operator-only read-only lookup, not an executed production operation or a PDF product filter.
 
 **Disposition:** Scoped local browser acceptance is complete, including genuine parent-browser resubmission and the acceptance-found mobile regression fix. Implementation and presentation-fix review are APPROVED after fixes. This is **not complete release sign-off**: authenticated tunnel acceptance is blocked; physical mobile, other browsers and production deployment are not run. Target migrations and rollout remain open.
 

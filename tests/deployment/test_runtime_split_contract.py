@@ -3,10 +3,8 @@
 These tests verify app-repo-side contract expectations after the runtime
 deployment ownership is moved to the `fk-cesis` infrastructure repository.
 
-All tests use plain pathlib reads + string assertions. No pytest-django
-database requirement. Tests MUST fail against the current repo state and
-pass after the planned changes in:
-  docs/superpowers/plans/2026-06-27-deployment-runtime-split.md
+These file-based checks require no database. The original plan is archived at
+docs/archive/plans/2026-06-27-deployment-runtime-split.md.
 """
 
 from __future__ import annotations

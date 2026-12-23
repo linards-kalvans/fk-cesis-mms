@@ -1,6 +1,6 @@
 # Persistent TEST-DEV synthetic billing exercise
 
-Run this procedure on the designated synthetic TEST database and its private volume. Follow the [recovery procedure](w2-recovery.md) for restored data and the TEST startup checks before opening operations. Provision synthetic staff using the [role matrix](w2-dev-roles.md). Keep the payment evidence and termination maps as empty objects at first. The register quarantine list stays empty. Create an operator-owned private manifest of the setup run and store it with the synthetic backup. Restrict its file to mode 0600. Keep database identifiers, tokens, account values and outputs in private storage.
+Run this procedure on the designated synthetic TEST database and its private volume. Follow the [recovery procedure](../w2-recovery.md) for restored data and the TEST startup checks before opening operations. Provision synthetic staff using the [role matrix](w2-dev-roles.md). Keep the payment evidence and termination maps as empty objects at first. The register quarantine list stays empty. Create an operator-owned private manifest of the setup run and store it with the synthetic backup. Restrict its file to mode 0600. Keep database identifiers, tokens, account values and outputs in private storage.
 
 ## Prepare the families
 
@@ -120,4 +120,4 @@ uv run pytest -q tests/acceptance/w2_dev/test_lifecycle.py
 uv run pytest -q tests/acceptance/dec6_browser.py
 ```
 
-See [D9 synthetic rehearsal](w2-d9-rehearsal.md) for the network-isolated backup and restore checks and their settings.
+See [D9 synthetic rehearsal](../archive/evidence/w2-d9-rehearsal.md) for the network-isolated backup and restore checks and their settings.

@@ -19,21 +19,15 @@ Keep business rules in domain services or rules modules. Views enforce request p
 ### Current operating boundaries
 
 - New agreements default to local PDF generation. Respect existing DocuSeal records and configured overrides. See [local agreement PDFs](docs/local-agreement-pdfs.md) and [legacy archives](docs/legacy-agreement-archive.md).
-- W2 native invoicing covers individual and batch TEST issuance, synthetic delivery and recovery, corrections, reconciliation, financial exports and Swedbank imports. Invoice Ninja code still exists. Keep its [installment catch-up rules](docs/billing-past-due-catch-up.md) separate from native invoicing.
+- [Staff-run native billing](docs/local-billing.md) is implemented. Keep local and synthetic profiles separate. Scheduled delivery only sends existing invoices. Invoice Ninja code still exists. Keep its [installment catch-up rules](docs/billing-past-due-catch-up.md) separate from native invoicing.
 - Live billing, delivery and bank operations need separate approval. Consult the [W2 plan and owner decisions](docs/w2-native-billing-delivery-plan.md) and [DEC-6 operations](docs/w2-dec-6-operations.md) for scope, migrations, permissions, FiDAViSta and retention. See [reconciliation intelligence](docs/w2-reconciliation-intelligence.md) for TEST payer keys, advisory review and owner acceptance. Keep payer identifiers separate from transaction identity and require explicit staff consent.
-- Check [milestones](docs/milestones.md) and the [Admin Hub guide](docs/admin-hub.md) for context. Compare dated reports and prior prompts with the current branch and working tree. Earlier approvals apply only to their recorded scope.
+- Use the [staff operations guide](docs/guides/staff-operations.md) for current workflows. Preserve FK Cēsis compatibility during platform planning. Earlier approvals apply only to their recorded scope.
 
-## Milestones
+## Documentation and planning
 
-See [milestones](docs/milestones.md) for delivery status.
+Start with the [documentation index](docs/README.md). Check [business rules](docs/business-rules.md), [architecture](docs/architecture.md) and [decisions](docs/decisions.md) before changing behaviour. The [roadmap](docs/roadmap.md) owns priorities. The [changelog](docs/changelog.md) links to delivery evidence. Consult the current `docs/superpowers/specs/` and `docs/superpowers/plans/` for relevant proposals and active work.
 
-## Specs
-
-Check `docs/superpowers/specs/` for relevant specifications.
-
-## Plans
-
-Check `docs/superpowers/plans/` and the W2 plan linked above for applicable decisions.
+Update the owning guide and rule when behaviour changes. Record significant decisions with rationale, scope and date. Link to bounded acceptance evidence, keeping tests, owner acceptance, deployment and live approval distinct. Archive superseded material under [docs/archive](docs/archive/README.md) after extracting pending work and checking references. Treat historical prompts as evidence only.
 
 ## Tech Stack
 
@@ -50,6 +44,12 @@ Start with local instructions, `git status --short --branch`, relevant diffs, un
 - Reproduce actionable findings, add regression coverage, repair within scope, rerun affected checks and obtain independent recheck. Continue until blockers are resolved or progress is concretely blocked. Separate optional preferences. Report missing review or unresolved blockers before claiming readiness.
 - After review, use mms-accept for integrated acceptance. Exercise UI changes on desktop and phone with synthetic data, including submission, reload and download contents. Route defects through the same fix cycle. Record LAN acceptance in the relevant plan only after explicit owner feedback.
 - Update the affected plan or runbook for behavior changes and decisions. Report changes, commands and outcomes, skipped checks, risks and next step. Distinguish local evidence, owner acceptance, live approval and deployment.
+
+### Keep testing proportional
+
+- Cover each distinct behaviour or risk at the simplest level that can expose a failure. Reuse fixtures and existing tests. Avoid duplicate scenarios across layers, assertions tied to implementation details and new test infrastructure for one case. Keep integration, browser and concurrency tests where the boundary itself matters.
+- Exercise the same business rules in tests and production. Keep synthetic identities, dates, amounts, expected results and scenario selection in fixtures or test settings. Use controlled clocks and fake providers at existing boundaries. Never hardcode test cases, detect the test runner or add production switches solely to pass an acceptance scenario.
+- Preserve existing W2 safeguards against real sends, unauthorised access and financial writes. Before adding a runtime restriction, name the operational risk it addresses independently of the test. Do not copy W2 TEST restrictions into new workflows by default.
 
 ### Verification and local operation
 

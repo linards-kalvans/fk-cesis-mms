@@ -2,7 +2,7 @@
 
 ## Local billing
 
-The [local procedure](local-billing.md#invoice-corrections) uses a separate permission, a staff payment check bound to the signed preview, the local allocation ledger and the recorded agreement discontinuation event. TEST evidence cannot establish local eligibility. Billing 0038 stores the local series on each new local correction so a cancellation without an invoice still has a profile. Existing rows keep a blank series and cannot authorize local changes. No grants are assigned.
+The [local procedure](../local-billing.md#invoice-corrections) uses a separate permission, a staff payment check bound to the signed preview, the local allocation ledger and the recorded agreement discontinuation event. TEST evidence cannot establish local eligibility. Billing 0038 stores the local series on each new local correction so a cancellation without an invoice still has a profile. Existing rows keep a blank series and cannot authorize local changes. No grants are assigned.
 
 Confirmation checks the same staff member, series, selection and financial evidence under the existing financial and lifecycle locks. A changed allocation or reversal invalidates the preview even if the net amount returns to zero. A recorded exact bank reference also invalidates a prior preview. Suggestions never allocate funds. The financial audit records the actor, linked event, series and payment confirmation without copying the reason. Local termination resolves a selected month to a unique stored installment when present. The legacy discontinuation form records the lifecycle change separately.
 
@@ -32,7 +32,7 @@ Outstanding is computed once as:
 
 `original issued amount + effective signed opening adjustments − net valid allocations − effective approved credits`
 
-and a voided receivable contributes zero. The integrated TEST implementation of `apps.billing.native_corrections.net_valid_allocations(document)` sums durable D5 allocations without a reversal. A positive allocation blocks both credit and void, including a legacy allocation before its receipt value date. The [recognition rule](w2-dec-6-operations.md#staff-workflow) defers visible payment status while preserving this reservation. D5 rechecks capacity under financial locks. A reversal releases its allocation exactly once.
+and a voided receivable contributes zero. The integrated TEST implementation of `apps.billing.native_corrections.net_valid_allocations(document)` sums durable D5 allocations without a reversal. A positive allocation blocks both credit and void, including a legacy allocation before its receipt value date. The [recognition rule](../w2-dec-6-operations.md#staff-workflow) defers visible payment status while preserving this reservation. D5 rechecks capacity under financial locks. A reversal releases its allocation exactly once.
 
 ## Signed previews and replay safety
 

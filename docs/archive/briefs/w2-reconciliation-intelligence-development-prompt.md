@@ -4,8 +4,8 @@ Implement all three features in FK Cēsis MMS in this session. Deliver working c
 
 ## Read first
 
-- [W2 delivery plan and owner decisions](w2-native-billing-delivery-plan.md#dec-6-income-classification), particularly [additional payers and payment discrepancies](w2-native-billing-delivery-plan.md#additional-payers-and-payment-discrepancies).
-- [DEC-6 operations and LAN acceptance](w2-dec-6-operations.md), [prior development brief](w2-dec-6-development-prompt.md) and [milestones](milestones.md).
+- [W2 delivery plan and owner decisions](../../w2-native-billing-delivery-plan.md#dec-6-income-classification), particularly [additional payers and payment discrepancies](../../w2-native-billing-delivery-plan.md#additional-payers-and-payment-discrepancies).
+- [DEC-6 operations and LAN acceptance](../../w2-dec-6-operations.md), [prior development brief](w2-dec-6-development-prompt.md) and [milestones](../milestones-2026-12-23.md).
 - Inspect the billing services in `apps/billing/`, especially `receipt_matching.py`, `receipt_classification.py`, `native_statement_import.py`, `statement_details.py`, `statement_retention.py`, `native_reconciliation.py`, `native_corrections.py`, `quarantine_review.py` and `native_financial_register.py`. Trace the Hub through `apps/admin_hub/reconciliation_views.py`, `receipt_list.py`, `statement_import_views.py` and the corresponding templates.
 
 The owner accepted the current local TEST worklist on 2026-12-18. The baseline includes billing migrations through 0031 and core through 0023. Preserve the Latvian Hub, manual invoice search even at low confidence, partial and split allocation, linked reversals, reversible bulk classification, audited statement access, 50-row pagination, cross-page payer and purpose search, date filters and sorting. Keep the default **Nesadalītie** view open to all dates. Preserve both Swedbank FiDAViSta 1.01 and camt.053 and all existing duplicate, stale-preview and overpayment checks.

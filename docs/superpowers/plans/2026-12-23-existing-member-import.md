@@ -29,3 +29,9 @@ Approved scope on 23 December 2026. Development on dev. Live mail, deployment, h
 Independent review and recheck found no remaining blockers. The final uncommitted candidate on dev passed `uv run --no-sync pytest -q -n 4 --dist load` on isolated PostgreSQL 18 with 5,120 passed in 340.19 seconds. The run reported 2,213 warnings including missing collected static directories in the test environment. Both browser widths ran. The earlier overlapping development runs encountered pending migration and intermediate implementation failures, plus an unrelated legacy archive fixture producing unequal PDF lengths. All six affected cases passed together on rerun and the clean full run passed.
 
 Django system checks, migration drift check, Ruff, mypy and `git diff --check` passed. No live operations, LAN acceptance, commit or deployment were performed.
+
+## Owner acceptance
+
+**23 December 2026 — Passed.** The owner reported that acceptance tests passed for existing-member import and onboarding. The tested deployment revision and individual case results were not specified.
+
+The feature landed in `afe9fef`. After the browser test placement and static collection fixes, [GitHub CI passed on `d7f5764`](https://github.com/linards-kalvans/fk-cesis-mms/actions/runs/51322497885), including image publication. This is separate from the owner’s acceptance and does not establish deployment or authorize live imports, invoicing or email.
