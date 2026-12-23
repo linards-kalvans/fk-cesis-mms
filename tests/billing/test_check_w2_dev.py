@@ -143,11 +143,15 @@ def test_hold_survives_both_modes(profile):
 
 @pytest.mark.django_db
 def test_previous_schema_denied(profile):
-    from django.db.migrations.recorder import MigrationRecorder
+    from django.db import connection
+    from django.db.migrations.executor import MigrationExecutor
 
-    MigrationRecorder.Migration.objects.filter(
-        app="billing", name__startswith="0036"
-    ).delete()
+    executor = MigrationExecutor(connection)
+    graph = executor.loader.graph
+    (latest,) = graph.leaf_nodes("billing")
+    # Keep the simulated history consistent even if another app depends on billing.
+    for app, name in graph.backwards_plan(latest):
+        executor.recorder.record_unapplied(app, name)
     check()
     with pytest.raises(CommandError, match="migration"):
         check(pre=False)
