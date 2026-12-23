@@ -1,0 +1,146 @@
+{% extends "admin_hub/base_hub.html" %}
+{% load static %}
+{% block hub_title %}FK Cēsis Admin · Atlaides{% endblock %}
+
+{% block hub_content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">Atlaides</h1>
+    <p class="page-sub">Piemērojiet atlaidi izvēlēto dalībnieku vēl neizrakstītajiem vietējiem rēķiniem.</p>
+  </div>
+</div>
+
+{% if error %}
+  <div class="callout callout--danger" role="alert">{{ error }}</div>
+{% endif %}
+
+<div class="stack local-discounts">
+{% if preview %}
+  <section class="card" aria-labelledby="discount-preview-title">
+    <div class="card__head"><h2 id="discount-preview-title">Atlaižu priekšskatījums</h2></div>
+    <div class="card__body">
+      <p><strong>Atlaide par mēnesi</strong> · {{ preview.value|floatformat:"-2" }}%
+        · <strong>Periods</strong> · {{ preview.start }}–{{ preview.end }}</p>
+      <p class="discount-reason"><strong>Pamatojums</strong> · {{ preview.reason }}</p>
+      <div class="tablewrap" role="region" aria-label="Maksājumu izmaiņas" tabindex="0">
+        <table class="grid">
+          <thead>
+            <tr>
+              <th scope="col">Dalībnieks un plāns</th><th scope="col">Mēnesis</th>
+              <th scope="col" class="num">Līdzšinējā summa</th><th scope="col" class="num">Summa ar atlaidi</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in preview.rows %}
+              <tr>
+                <td><span>{{ row.record.member.full_name }}</span><br><span class="hint">{{ row.record.plan.name }} · {{ row.record.season }}</span></td>
+                <td>{{ row.month }}</td>
+                <td class="num">{{ row.original_amount|floatformat:2 }} €</td>
+                <td class="num strong">{{ row.amount|floatformat:2 }} €</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <form method="post" class="card__foot row">
+      {% csrf_token %}
+      <input type="hidden" name="intent" value="confirm">
+      <input type="hidden" name="token" value="{{ preview.token }}">
+      <button class="btn btn-primary" type="submit">Apstiprināt atlaides</button>
+      <a class="btn btn-secondary" href="{% url 'admin_hub:local-discounts' %}">Atcelt</a>
+    </form>
+  </section>
+{% else %}
+  <section class="card" aria-labelledby="discount-new-title">
+    <div class="card__head"><h2 id="discount-new-title">Jauna atlaide</h2></div>
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="intent" value="preview">
+      <div class="card__body stack">
+        {{ form.non_field_errors }}
+        <fieldset class="discount-picker f">
+          <legend>{{ form.record_ids.label }}</legend>
+          {{ form.record_ids.errors }}
+          <div class="f" id="discount-search" hidden>
+            <label for="discount-filter">Meklēt pēc vārda, grupas vai plāna</label>
+            <input id="discount-filter" type="text" autocomplete="off" aria-controls="discount-choices">
+          </div>
+          <div class="discount-choices" id="discount-choices">
+            {% for option in form.record_ids %}
+              <div class="discount-choice">{{ option }}</div>
+            {% empty %}
+              <p class="hint">Nav pieejamu apstiprinātu maksājumu plānu.</p>
+            {% endfor %}
+          </div>
+          <p class="hint" id="discount-empty" hidden>Nav atbilstošu dalībnieku.</p>
+          <p class="hint" id="discount-selected" aria-live="polite" hidden></p>
+        </fieldset>
+        <div class="form-grid">
+          {% for field in form %}
+            {% if field.name != "record_ids" and field.name != "reason" %}
+              <div class="f">{{ field.label_tag }}{{ field }}{{ field.errors }}</div>
+            {% endif %}
+          {% endfor %}
+        </div>
+        <p class="hint">Izvēlieties pašreizējo mēnesi vai vēlāku periodu. Atlaidi aprēķina no katra atbilstošā mēneša maksājuma summas.</p>
+        <div class="f">
+          {{ form.reason.label_tag }}{{ form.reason }}{{ form.reason.errors }}
+          <span class="f-hint" id="discount-reason-hint">{{ form.reason.help_text }}</span>
+        </div>
+      </div>
+      <div class="card__foot">
+        <button class="btn btn-primary" type="submit">Priekšskatīt atlaides</button>
+      </div>
+    </form>
+  </section>
+{% endif %}
+
+  <section class="card" aria-labelledby="discount-history-title" id="vesture">
+    <div class="card__head"><h2 id="discount-history-title">Atlaižu vēsture</h2></div>
+    <div class="card__body">
+    {% if history %}
+      <div class="tablewrap" role="region" aria-label="Saglabātās atlaides" tabindex="0">
+        <table class="grid">
+          <thead>
+            <tr>
+              <th scope="col">Dalībnieks un plāns</th><th scope="col">Mēnesis</th>
+              <th scope="col" class="num">Sākotnējā summa</th><th scope="col" class="num">Summa ar atlaidi</th>
+              <th scope="col">Pamatojums</th><th scope="col">Apstiprināja</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in history %}
+              <tr>
+                <td><span>{{ item.billing_record.member.full_name }}</span><br><span class="hint">{{ item.billing_record.plan.name }} · {{ item.billing_record.season }}</span></td>
+                <td>{{ item.month }}</td>
+                <td class="num">{{ item.original_amount|floatformat:2 }} €</td>
+                <td class="num strong">{{ item.amount|floatformat:2 }} €</td>
+                <td class="discount-reason">
+                  {{ item.value|floatformat:"-2" }}{% if item.kind == "percent" %}%{% else %} €{% endif %}
+                  <br><span>{{ item.reason }}</span>
+                </td>
+                <td>{{ item.actor.get_username|default:"—" }}<br><span class="hint">{{ item.created_at|date:"d.m.Y H:i" }}</span></td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if history.has_other_pages %}
+        <nav class="row discount-history-pages" aria-label="Atlaižu vēstures lapas">
+          {% if history.has_previous %}<a class="btn btn-secondary" href="?page={{ history.previous_page_number }}#vesture">Iepriekšējā</a>{% endif %}
+          <span class="hint">{{ history.number }} / {{ history.paginator.num_pages }}</span>
+          {% if history.has_next %}<a class="btn btn-secondary" href="?page={{ history.next_page_number }}#vesture">Nākamā</a>{% endif %}
+        </nav>
+      {% endif %}
+    {% else %}
+      <p class="hint">Vēl nav saglabātu atlaižu.</p>
+    {% endif %}
+    </div>
+  </section>
+</div>
+{% endblock %}
+
+{% block hub_scripts %}
+  {% if form %}<script src="{% static 'admin_hub/discounts.js' %}" defer></script>{% endif %}
+{% endblock %}

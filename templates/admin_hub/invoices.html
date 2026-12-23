@@ -10,6 +10,9 @@
       <p class="page-sub">{% if native %}MMS {% if not local_billing_enabled %}testa {% endif %}rēķini (EUR). Atlikumā ņemti vērā maksājumi un korekcijas.{% else %}Dati no Invoice Ninja sinhronizācijas.{% endif %} Kavējums rēķināts pret šodienas datumu.</p>
     </div>
     <div class="row">
+      {% if can_manage_discounts %}
+        <a class="btn btn-secondary" href="{% url 'admin_hub:local-discounts' %}">Pārvaldīt atlaides</a>
+      {% endif %}
       {% if native_batch_url %}
         <a class="btn btn-secondary" href="{{ native_batch_url }}">{% if local_billing_enabled %}Rēķinu partija{% else %}Testa rēķinu partija{% endif %}</a>
       {% endif %}

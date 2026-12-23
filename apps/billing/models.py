@@ -1079,3 +1079,40 @@ class RecoveryHold(models.Model):
 
     class Meta:
         default_permissions = ()
+
+
+class LocalDiscount(models.Model):
+    """Confirmed monthly reduction. Keep the agreed schedule and issued evidence intact."""
+
+    class Kind(models.TextChoices):
+        PERCENT = "percent", "Procenti"
+        FIXED = "fixed", "Summa mēnesī"
+
+    billing_record = models.ForeignKey(
+        BillingRecord, on_delete=models.PROTECT, related_name="local_discounts"
+    )
+    month = models.CharField(max_length=7)
+    series = models.CharField(max_length=32)
+    original_amount = models.DecimalField(max_digits=8, decimal_places=2)
+    amount = models.DecimalField(max_digits=8, decimal_places=2)
+    kind = models.CharField(max_length=7, choices=Kind.choices)
+    value = models.DecimalField(max_digits=8, decimal_places=2)
+    reason = models.CharField(max_length=240)
+    actor = models.ForeignKey("auth.User", on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        default_permissions = ()
+        constraints = [
+            models.UniqueConstraint(
+                fields=["billing_record", "month"], name="unique_local_discount_month"
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(amount__gte=0, amount__lt=models.F("original_amount"), value__gt=0)
+                    & (Q(kind="fixed") | Q(kind="percent", value__lte=100))
+                    & ~Q(reason="")
+                ),
+                name="valid_local_discount",
+            ),
+        ]

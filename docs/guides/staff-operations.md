@@ -14,6 +14,7 @@ Open the Admin Hub at `/hub/` for application review and local financial operati
 1. Check the current agreement, document backend, signing path, plan and first billing month. For a local row, request preparation from the agreement view and wait for the worker. Use the displayed retry action if preparation fails. A missing or unreadable ready file requires operator investigation and verified recovery.
 2. Download the prepared agreement and arrange the club's electronic or paper handover. Upload the returned signed artifact through the signed-document workflow, review it and confirm signing. Check the resulting draft billing record or the preserved billing schedule for an imported member. [Local agreement procedure](../local-agreement-pdfs.md#staff-workflow)
 3. Check plan, month, amounts and discounts before confirming billing or a new season's draft. Record membership discontinuation through the family workflow and review billing corrections separately. [Local corrections](../local-billing.md#invoice-corrections)
+   Use **Hub → Atlaides** to preview and confirm [individual monthly percentage discounts](../local-billing.md#individual-discounts) for one or more members before issuance.
 
 ## Import existing members and bill
 

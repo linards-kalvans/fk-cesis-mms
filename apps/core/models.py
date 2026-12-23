@@ -49,6 +49,7 @@ class AuditEvent(models.Model):
         PAYMENT_SYNC_FAILED = "payment_sync_failed", "Payment sync failed"
         DATA_EXPORTED = "data_exported", "Data exported"
         BILLING_RECORD_CONFIRMED = "billing_record_confirmed", "Billing record confirmed"
+        LOCAL_DISCOUNT_APPLIED = "local_discount_applied", "Local discount applied"
         TRAINING_GROUPS_MERGED = "training_groups_merged", "Training groups merged"
         AGREEMENT_MINOR_AMENDED = "agreement_minor_amended", "Agreement minor amended"
         AGREEMENT_MATERIAL_AMENDMENT_STARTED = (

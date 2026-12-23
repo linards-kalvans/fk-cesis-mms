@@ -83,3 +83,11 @@ def member_import_visible(context):
     from apps.admin_hub.member_import_views import can_import_members
 
     return can_import_members(getattr(context.get("request"), "user", None))
+
+
+@register.simple_tag(takes_context=True)
+def discounts_visible(context):
+    from apps.billing.discounts import can_manage
+
+    user = getattr(context.get("request"), "user", None)
+    return user is not None and can_manage(user)

@@ -54,6 +54,9 @@ Common questions:
 (on replace — actor is the parent; or staff admin delete).
 **Agreements**: `agreement_sent`, `agreement_signed` (arrives from the DocuSeal webhook →
 `system`), `agreement_voided`, `agreement_sync_failed`.
+
+**Individual discounts** — `local_discount_applied` records each confirmed monthly reduction against its discount ID, with the billing record ID and covered month in metadata. Browser confirmations include request audit details. The staff reason stays in [discount history](local-billing.md#individual-discounts). The approving account is protected from deletion.
+
 **Billing**: `billing_push_triggered`, `payment_sync_triggered` (staff admin actions);
 `invoice_push_failed`, `invoice_send_failed`, `payment_sync_failed` (automated jobs).
 **Exports**: `data_exported` — a staff CSV export of members or registrations. Metadata records

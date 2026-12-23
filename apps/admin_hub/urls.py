@@ -2,6 +2,7 @@ from django.urls import path
 
 from apps.admin_hub import (
     delivery_views,
+    discount_views,
     member_import_views,
     native_views,
     reconciliation_views,
@@ -78,6 +79,7 @@ urlpatterns = [
         delivery_views.delivery_batch,
         name="native-delivery-batch",
     ),
+    path("rekini/atlaides/", discount_views.local_discounts, name="local-discounts"),
     path(
         "rekini/piegade/apstiprinat/",
         delivery_views.confirm_delivery_batch,

@@ -23,6 +23,9 @@
         {% if record %}· sezona <strong>{{ record.season }}</strong>{% endif %}
       </p>
     </div>
+    {% if record_confirmed and can_manage_discounts %}
+      <a class="btn btn-secondary" href="{% url 'admin_hub:local-discounts' %}?record={{ record.pk }}">Pārvaldīt atlaides</a>
+    {% endif %}
   </div>
 
   <div class="split-side">
