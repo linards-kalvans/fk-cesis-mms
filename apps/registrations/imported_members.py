@@ -8,7 +8,6 @@ from django.db.models import Model, Q, QuerySet, Value
 from django.db.models.functions import Replace, Trim
 
 from apps.accounts.models import ParentAccount
-from apps.billing.native_delivery import recipient_verified
 from apps.documents.models import Document
 from apps.members.models import Member
 from apps.registrations.models import RegistrationApplication
@@ -31,6 +30,13 @@ def normalized_id(value: str) -> str:
 
 def _with_normalized_id(queryset: QuerySet[ModelT], field: str) -> QuerySet[ModelT]:
     return queryset.alias(match_personal_id=Replace(Trim(field), Value("-"), Value("")))
+
+
+def _verified_current_address(account: ParentAccount) -> bool:
+    # Admin discovery runs in the static builder without native PDF libraries.
+    from apps.billing.native_delivery import recipient_verified
+
+    return recipient_verified(account, account.email)
 
 
 def imported_member_candidate(application: RegistrationApplication) -> Member | None:
@@ -65,7 +71,7 @@ def imported_member_candidate(application: RegistrationApplication) -> Member | 
         or application.parent_account_id != account.pk
         or (application.guardian_id and application.guardian_id != member.guardian_id)
         or not account.is_active
-        or not recipient_verified(account, account.email)
+        or not _verified_current_address(account)
         or (application.imported_member_id and application.imported_member_id != member.pk)
         or RegistrationApplication.objects.filter(approved_member=member).exists()
         or RegistrationApplication.objects.filter(
@@ -88,7 +94,7 @@ def portal_imported_members(account: ParentAccount) -> QuerySet[Member]:
     if not (
         settings.LOCAL_BILLING_ENABLED
         and account.is_active
-        and recipient_verified(account, account.email)
+        and _verified_current_address(account)
     ):
         return members.none()
     return members
