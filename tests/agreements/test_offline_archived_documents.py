@@ -123,7 +123,6 @@ def archive_staff(db):
     user = User.objects.create_user(
         username="offline-archive-staff",
         email="offline-archive-staff@example.test",
-        password="pw",
         is_staff=True,
     )
     return _grant_archive_permission(user)
@@ -134,7 +133,6 @@ def staff_without_archive_permission(db):
     return User.objects.create_user(
         username="offline-archive-no-permission",
         email="offline-archive-no-permission@example.test",
-        password="pw",
         is_staff=True,
     )
 
@@ -1245,6 +1243,7 @@ def test_signed_agreement_with_ambiguous_signed_artifacts_is_unavailable(
         ("unknown", "unknown", _DECOY_BODY),
         ("signed", "provider_attested_signed", _NON_PDF_BODY),
     ],
+    ids=["unknown-kind", "non-pdf"],
 )
 def test_staff_download_refuses_unknown_or_non_pdf_artifacts(
     agreement_member, archive_staff, settings, kind, basis, body

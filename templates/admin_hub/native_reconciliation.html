@@ -1,0 +1,507 @@
+{% extends "admin_hub/base_hub.html" %}
+{% block hub_page_class %}finance{% endblock %}
+
+{% block hub_title %}FK Cēsis Admin — Bankas ieņēmumu saskaņošana{% if not local_billing_enabled %} (TEST){% endif %}{% endblock %}
+
+{% block hub_content %}
+  <div class="page-head">
+    <div>
+      <h1 class="page-title">Bankas ieņēmumu saskaņošana</h1>
+      <p class="page-sub">{% if not local_billing_enabled %}TEST · {% endif %}Sadaliet saņemtos maksājumus pa rēķiniem vai reģistrējiet jaunu ieņēmumu.</p>
+    </div>
+    {% if receipt %}
+      <div>
+        <a class="btn btn-ghost" href="{{ endpoint }}">Atpakaļ uz sarakstu</a>
+      </div>
+    {% endif %}
+  </div>
+
+  {% if not gate_open %}
+    <div class="callout callout--warn" style="margin-bottom:16px">
+      <span class="callout__icon">i</span>
+      <span>{% if local_billing_enabled %}Maksājumu saskaņošana šobrīd nav pieejama.{% else %}D5 saskaņošana šobrīd ir slēgta (nepieciešams ieslēgts režīms, TEST sērija un avotu kartējums).{% endif %}</span>
+    </div>
+  {% endif %}
+
+  {% if receipt %}
+    <section class="card" data-d5-receipt="{{ receipt.pk }}" style="margin-bottom:18px">
+      <div class="card__body">
+        <h2>Ieņēmums #{{ receipt.pk }} · {{ receipt.amount }} {{ receipt.currency }}</h2>
+        <div class="payment-meta">
+          <span>Maksājuma datums {{ receipt.value_date|date:"d.m.Y" }} · {{ receipt.source }}</span>
+          <span>{% if imported %}Importēts{% else %}Reģistrēts{% endif %} {{ receipt.created_at|date:"d.m.Y H:i" }}</span>
+          <strong>{% if preview_allocate %}Pēc sadalījuma paliks{% else %}Nesadalīts{% endif %} <span data-d5-remainder>{{ remainder_text }}</span> {{ receipt.currency }}</strong>
+        </div>
+        {% if value_date_pending %}<p>Maksājumu varēs sadalīt, sākot ar bankas norādīto valutēšanas datumu.</p>{% endif %}
+        {% include "admin_hub/_payment_details.html" with details=receipt.bank_details only %}
+              <details><summary>Darījuma atsauce</summary>{{ receipt.reference }}</details>
+        {% if insight.decision %}<p>Lēmums saglabāts: {% if insight.decision == "advance" %}avanss{% else %}noraidīts{% endif %}</p>{% endif %}
+        {% include "admin_hub/_receipt_insight.html" %}
+        {% if insight.reasons and can_review %}
+          <form method="post" action="{{ endpoint }}">
+            {% csrf_token %}
+            <input type="hidden" name="intent" value="review_decide">
+            <input type="hidden" name="receipt" value="{{ receipt.pk }}">
+            <input type="hidden" name="token" value="{{ insight.token }}">
+            <label>Iemesls
+              <select name="reason">
+                <option value="verified">Pārbaudīts</option>
+                <option value="split">Sadalīts maksājums</option>
+              </select>
+            </label>
+            <button type="submit" class="btn btn-secondary" name="action" value="dismiss">Noraidīt</button>
+            {% if insight.remaining > 0 %}
+              <button type="submit" class="btn btn-secondary" name="action" value="advance">Atzīmēt avansu</button>
+            {% endif %}
+          </form>
+        {% endif %}
+        {% if preview_allocate %}
+          <div class="callout" style="margin:12px 0">
+            <span>Plānots sadalīt: <strong>{{ preview_allocate.total_text }}</strong> {{ receipt.currency }}.</span>
+          </div>
+        {% endif %}
+
+        {% if not preview_reverse %}
+        {% if insight.changed_from %}<p>Importēšanas brīdī — {{ insight.changed_from }}. Pašreizējais izvērtējums</p>{% endif %}
+        {% if classification.reason %}<p>{{ classification.reason }}</p>{% endif %}
+        {% if classification.kind == "other" %}
+          <p>Citi ieņēmumi. Lai sadalītu šo maksājumu, <a href="?tab=other">atceliet klasifikāciju</a>.</p>
+        {% else %}
+        {% if classification.has_candidates and can_allocate %}<p>Iespējamie ģimenes rēķini redzami saraksta sākumā. Pārbaudiet maksājuma mērķi.</p>{% endif %}
+        <h3>{% if preview_allocate %}Pārbaudiet sadalījumu{% else %}Rēķini{% endif %}</h3>
+        {% if can_allocate %}
+          <label for="d5-invoice-search">Meklēt rēķinu</label>
+          <input id="d5-invoice-search" placeholder="Vecāks, bērns vai rēķina numurs" type="search" autocomplete="off" aria-describedby="d5-search-status">
+          <p id="d5-search-status" role="status" aria-live="polite"></p>
+        {% endif %}
+        {% if can_allocate %}
+        <form method="post" action="{{ endpoint }}" data-d5-form="allocate">
+          {% csrf_token %}
+          <input type="hidden" name="intent" value="allocate">
+          <input type="hidden" name="allocation_token" value="{{ allocation_token }}">
+          <input type="hidden" name="receipt" value="{{ receipt.pk }}">
+        {% endif %}
+          <table class="grid allocations">
+            <thead>
+              <tr>
+                {% if can_allocate %}<th class="select-col">Atlasīt</th>{% endif %}
+                <th>Rēķins</th>
+                <th class="num">{% if preview_allocate %}Pēc sadales{% else %}Atlikums{% endif %}, €</th>
+                {% if preview_allocate %}<th class="num">Sadalīt, €</th>{% endif %}
+                {% if can_allocate %}<th class="num">Summa, €</th>{% endif %}
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in invoice_rows %}
+                <tr data-d5-invoice="{{ row.document.pk }}"{% if row.corrected %} data-corrected{% endif %}>
+                  {% if can_allocate %}
+                    <td class="select-col"><input type="checkbox" id="pick-{{ row.document.pk }}" name="document" aria-label="Atlasīt {{ row.document.number_display }}" value="{{ row.document.pk }}" {% if not row.eligible %}disabled{% endif %}></td>
+                  {% endif %}
+                  <td class="invoice-description">
+                    {% if can_allocate %}<label for="pick-{{ row.document.pk }}">{% endif %}
+                    <b>{{ row.document.number_display }}</b>{% if row.suggested %} · <bdi data-suggested-member>{{ row.document.billing_record.member.full_name }}</bdi> · Iespējamā sakritība{% endif %}<span data-search-member{% if row.suggested %} hidden{% endif %}></span>
+                    {% if can_allocate %}</label>{% endif %}
+                  </td>
+                  <td class="num" data-d5-outstanding data-d5-capacity="{{ row.capacity_text }}">
+                    {{ row.outstanding_text }}
+                    {% if row.reserved_text %}<br><small>Rezervēti līdz valutēšanas datumam · {{ row.reserved_text }} €</small>{% endif %}
+                  </td>
+                  {% if preview_allocate %}
+                    <td class="num">{% if row.selected %}<span data-d5-allocated>{{ row.allocated_text }}</span>{% endif %}</td>
+                  {% endif %}
+                  {% if can_allocate %}
+                    <td class="num"><input type="text" name="amount" autocomplete="off" placeholder="0,00" aria-describedby="allocation-error" aria-label="Summa {{ row.document.number_display }}" value="{% if row.selected %}{{ row.allocated_text }}{% endif %}" inputmode="decimal" {% if not row.eligible %}disabled{% endif %}></td>
+                  {% endif %}
+                </tr>
+              {% empty %}
+                <tr><td colspan="5" class="muted">Nav izsniegtu {% if not local_billing_enabled %}TEST {% endif %}rēķinu.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        {% if can_allocate %}
+          <p class="allocation-summary" aria-live="polite"></p>
+          <p role="alert" id="allocation-error" data-allocation-error></p>
+          {% if allocation_token %}
+          <div class="allocation-actions">
+            {% if can_remember %}
+              <label><input type="checkbox" name="remember" value="1" aria-describedby="payer-selection" autocomplete="off"> Atcerēties maksātāju</label>
+              <span id="payer-selection" class="muted" aria-live="polite" data-payer-selection></span>
+            {% endif %}
+            <button type="submit" class="btn btn-primary">Apstiprināt sadalījumu</button>
+          </div>
+          {% endif %}
+        </form>
+        {% endif %}
+
+        {% if preview_allocate %}
+          <form method="post" action="{{ endpoint }}" data-d5-form="confirm_allocate" style="margin-top:14px">
+            {% csrf_token %}
+            <input type="hidden" name="intent" value="confirm_allocate">
+            <input type="hidden" name="receipt" value="{{ preview_allocate.receipt.pk }}">
+            {% for doc_id, amount_text in planned_hidden %}
+              <input type="hidden" name="document" value="{{ doc_id }}">
+              <input type="hidden" name="amount" value="{{ amount_text }}">
+            {% endfor %}
+            <input type="hidden" name="preview_token" value="{{ preview_allocate.token }}">
+            <input type="hidden" name="operation_id" value="{{ preview_allocate.operation_id }}">
+
+            <button type="submit" class="btn btn-primary">Apstiprināt sadalījumu</button>
+            <a class="btn btn-secondary" href="?receipt={{ receipt.pk }}">Mainīt sadalījumu</a>
+          </form>
+        {% endif %}
+
+        {% endif %}
+
+        {% endif %}
+        <h3 style="margin-top:18px">Vēsture</h3>
+        <ul>
+          {% for row in allocation_rows %}
+            <li data-d5-history="allocation" data-d5-allocation="{{ row.allocation.pk }}" data-d5-document="{{ row.allocation.document_id }}">
+              Sadalījums #{{ row.allocation.pk }} — {{ row.allocation.document.number_display }} — {{ row.allocation.amount }} {{ receipt.currency }}
+              {% if row.reversal %}<span>(atcelts)</span>{% endif %}
+            </li>
+          {% endfor %}
+          {% for reversal in reversals %}
+            <li data-d5-history="reversal" data-d5-allocation="{{ reversal.allocation_id }}">
+              Atcelšana #{{ reversal.pk }} — {{ reversal.allocation.document.number_display }} — {{ reversal.allocation.amount }} {{ receipt.currency }}
+              — darbinieks: {% if reversal.actor %}{{ reversal.actor.get_username }}{% else %}—{% endif %}
+              — iemesls: {{ reversal.reason }}
+            </li>
+          {% endfor %}
+          {% if not allocation_rows and not reversals %}
+            <li class="muted">Vēsturē vēl nav ierakstu.</li>
+          {% endif %}
+        </ul>
+
+        {% if can_reverse and active_allocations and not preview_allocate and not preview_reverse %}
+          <h3>Atcelt kļūdainu sadalījumu</h3>
+          <form method="post" action="{{ endpoint }}" data-d5-form="preview_reverse">
+            {% csrf_token %}
+            <input type="hidden" name="intent" value="preview_reverse">
+            <input type="hidden" name="receipt" value="{{ receipt.pk }}">
+            <div class="field-inline">
+              <label for="d5-allocation">Sadalījums</label>
+              <select id="d5-allocation" name="allocation" required>
+                {% for allocation in active_allocations %}
+                  <option value="{{ allocation.pk }}">#{{ allocation.pk }} — {{ allocation.document.number_display }} — {{ allocation.amount }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="field-inline">
+              <label for="d5-reason">Iemesls</label>
+              <input id="d5-reason" type="text" name="reason" value="" autocomplete="off" required>
+            </div>
+            <button type="submit" class="btn btn-primary">Priekšskatīt atcelšanu</button>
+          </form>
+        {% endif %}
+
+        {% if preview_reverse %}
+          <form method="post" action="{{ endpoint }}" data-d5-form="confirm_reverse" style="margin-top:14px">
+            {% csrf_token %}
+            <input type="hidden" name="intent" value="confirm_reverse">
+            <input type="hidden" name="receipt" value="{{ preview_reverse.receipt.pk }}">
+            <input type="hidden" name="allocation" value="{{ preview_reverse.allocation.pk }}">
+            <input type="hidden" name="reason" value="{{ preview_reverse.reason }}">
+            <input type="hidden" name="preview_token" value="{{ preview_reverse.token }}">
+            <input type="hidden" name="operation_id" value="{{ preview_reverse.operation_id }}">
+            <p>Atcelt sadalījumu #{{ preview_reverse.allocation.pk }} rēķinam {{ preview_reverse.allocation.document.number_display }} par <strong>{{ preview_reverse.allocation.amount }} {{ receipt.currency }}</strong>?</p>
+            <p>Iemesls: {{ preview_reverse.reason }}</p>
+            <button type="submit" class="btn btn-primary">Apstiprināt atcelšanu</button>
+            <a class="btn btn-secondary" href="?receipt={{ receipt.pk }}">Atgriezties</a>
+          </form>
+        {% endif %}
+      </div>
+    </section>
+  {% else %}
+    {% if payer_links %}
+      <details class="card">
+        <summary style="padding:16px 20px"><h2 style="display:inline;margin:0">Saglabātie maksātāji ({{ payer_links|length }})</h2></summary>
+        <div class="card__body" style="padding-top:0">
+          {% for link in payer_links %}
+            <form method="post" action="{{ endpoint }}" style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:8px">
+              {% csrf_token %}
+              <input type="hidden" name="intent" value="payer_revoke">
+              <input type="hidden" name="token" value="{{ link.revoke_token }}">
+              <input type="hidden" name="link" value="{{ link.pk }}">
+              <span>{{ link.member.full_name }} · <a href="?receipt={{ link.receipt_id }}">ieņēmums #{{ link.receipt_id }}</a></span>
+              <button class="btn btn-secondary" type="submit">Atsaukt</button>
+            </form>
+          {% endfor %}
+        </div>
+      </details>
+    {% endif %}
+    <section class="card">
+      <div class="card__body">
+        <h2>Reģistrētie ieņēmumi</h2>
+        <nav style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px" aria-label="Ieņēmumu veids">
+          {% if can_review %}<a class="btn {% if tab == 'review' %}btn-primary{% else %}btn-secondary{% endif %}" href="?tab=review"{% if tab == "review" %} aria-current="page"{% endif %}>Jāpārbauda ({{ review_count }})</a>{% endif %}
+          <a class="btn {% if tab == 'open' %}btn-primary{% else %}btn-secondary{% endif %}" href="?tab=open"{% if tab == 'open' %} aria-current="page"{% endif %}>Nesadalītie</a>
+          <a class="btn {% if tab == 'invoice' %}btn-primary{% else %}btn-secondary{% endif %}" href="?tab=invoice"{% if tab == 'invoice' %} aria-current="page"{% endif %}>Rēķinu maksājumi</a>
+          <a class="btn {% if tab == 'unknown' %}btn-primary{% else %}btn-secondary{% endif %}" href="?tab=unknown"{% if tab == 'unknown' %} aria-current="page"{% endif %}>Neklasificēti</a>
+          <a class="btn {% if tab == 'other' %}btn-primary{% else %}btn-secondary{% endif %}" href="?tab=other"{% if tab == 'other' %} aria-current="page"{% endif %}>Citi ieņēmumi</a>
+          <a class="btn {% if tab == 'all' %}btn-primary{% else %}btn-secondary{% endif %}" href="?tab=all"{% if tab == 'all' %} aria-current="page"{% endif %}>Visi maksājumi</a>
+        </nav>
+        {% if can_review %}<form method="post" action="{{ endpoint }}">{% csrf_token %}<input type="hidden" name="intent" value="review_refresh"><button class="btn btn-secondary" type="submit">Atjaunot izvērtējumu</button></form>{% endif %}
+        <form method="get" id="receipt-dates">
+          <input type="hidden" name="tab" value="{{ tab }}">
+          <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:end">
+            <label style="min-width:0">Maksājuma datums no<input type="date" name="start" value="{{ filters.start|date:'Y-m-d' }}"></label>
+            <label style="min-width:0">Līdz<input type="date" name="end" value="{{ filters.end|date:'Y-m-d' }}"></label>
+            <label>Kārtot pēc<select name="sort">
+              <option value="newest">Jaunākie vispirms</option>
+              <option value="oldest" {% if filters.sort == "oldest" %}selected{% endif %}>Vecākie vispirms</option>
+              <option value="amount_desc" {% if filters.sort == "amount_desc" %}selected{% endif %}>Lielākā summa</option>
+              <option value="amount_asc" {% if filters.sort == "amount_asc" %}selected{% endif %}>Mazākā summa</option>
+            </select></label>
+            <button type="submit" class="btn btn-primary">Filtrēt</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin:12px 0">
+            <button class="btn btn-secondary" name="period" value="month">Šomēnes</button>
+            <button class="btn btn-secondary" name="period" value="previous">Iepriekšējais mēnesis</button>
+            <button class="btn btn-secondary" name="period" value="year">Šogad</button>
+            <button class="btn btn-secondary" name="period" value="all">Visi datumi</button>
+          </div>
+        </form>
+        {% if can_search and receipts %}
+          <div id="receipt-filter" hidden style="margin:16px 0">
+            {% csrf_token %}
+            <label for="receipt-search">Meklēt pēc maksātāja vai maksājuma mērķa</label>
+            <input id="receipt-search" type="search" autocomplete="off" spellcheck="false" maxlength="200"
+                   style="display:block;margin:6px 0;max-width:32rem" aria-describedby="receipt-count">
+            <span id="receipt-progress" role="status"></span>
+          </div>
+        {% endif %}
+        {% include "admin_hub/_receipt_results.html" %}
+      </div>
+    </section>
+  {% if can_record %}
+    <section class="card" style="margin-bottom:18px">
+      <div class="card__body">
+        <h2>Manuāls ieņēmums</h2>
+        {% if record_error %}
+          <div class="callout callout--warn" role="alert" tabindex="-1" autofocus
+               style="margin-bottom:16px;scroll-margin-top:100px">{{ record_error }}</div>
+        {% endif %}
+        <form method="post" action="{{ endpoint }}" data-d5-form="record">
+          {% csrf_token %}
+          <input type="hidden" name="intent" value="record">
+          <div class="field-inline">
+            <label for="d5-source">Avots / konts</label>
+            <select id="d5-source" name="source" required>
+              {% for key, label in sources.items %}
+                <option value="{{ key }}"{% if record_values.source == key %} selected{% endif %}>{{ label }} ({{ key }})</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="field-inline">
+            <label for="d5-reference">Darījuma atsauce</label>
+            <input {% if not local_billing_enabled %}placeholder="fixture:…" {% endif %}id="d5-reference" type="text" name="reference" value="{{ record_values.reference }}" autocomplete="off" required>
+          </div>
+          <div class="field-inline">
+            <label for="d5-amount">Summa</label>
+            <input placeholder="0,00" id="d5-amount" pattern="[0-9]{1,9}([.,][0-9]{1,2})?" title="Piemēram, 35,00" type="text" name="amount" value="{{ record_values.amount }}" inputmode="decimal" autocomplete="off" required>
+          </div>
+          <div class="field-inline">
+            <label for="d5-currency">Valūta</label>
+            <select id="d5-currency" name="currency">
+              <option value="EUR" selected>EUR</option>
+            </select>
+          </div>
+          <div class="field-inline">
+            <label for="d5-value-date">Vērtības datums</label>
+            <input id="d5-value-date" type="date" name="value_date" value="{{ record_values.value_date }}" required>
+          </div>
+          {% if local_billing_enabled %}
+          <label><input type="checkbox" name="distinct_from_bank" value="yes">
+            Ja bankas izrakstā ir tāda pati summa šajā datumā, esmu pārbaudījis,
+            ka šis ir cits maksājums.
+          </label>
+          {% endif %}
+          <button type="submit" class="btn btn-primary">Reģistrēt ieņēmumu</button>
+        </form>
+      </div>
+    </section>
+  {% endif %}
+
+  {% endif %}
+{% endblock %}
+
+{% block hub_scripts %}
+<script>
+(function () {
+  let choices = [];
+  function updateActions() {
+    const selected = choices.filter(box => box.checked);
+    const selectAll = document.getElementById('select-receipts');
+    if (selectAll) {
+      selectAll.disabled = !choices.some(box => !box.closest('.receipt-line').hidden);
+      document.getElementById('clear-receipts').disabled = !selected.length;
+    }
+    const actions = document.getElementById('bulk-actions');
+    if (actions) {
+      actions.style.position = selected.length ? 'sticky' : 'static';
+      actions.style.bottom = '0';
+      document.getElementById('selection-count').textContent = 'Atlasīti: ' + selected.length;
+    }
+    document.querySelectorAll('#bulk-actions button[name=action]').forEach(button => {
+      button.disabled = !selected.length || selected.some(box =>
+        (box.dataset.kind === 'other') !== (button.value === 'undo'));
+    });
+    choices.forEach(box => {
+      box.disabled = box.closest('.receipt-line').hidden || selected.length > 0 && !box.checked &&
+        (selected.length >= 100 || (box.dataset.kind === 'other') !== (selected[0].dataset.kind === 'other'));
+    });
+  }
+  function bindButtons() {
+    choices = Array.from(document.querySelectorAll('input[name=selection]'));
+    document.getElementById('select-receipts')?.addEventListener('click', () => {
+      const visible = choices.filter(box => !box.closest('.receipt-line').hidden);
+      const current = visible.find(box => box.checked);
+      const other = current ? current.dataset.kind === 'other' : visible[0]?.dataset.kind === 'other';
+      let count = 0;
+      visible.forEach(box => {
+        box.checked = (box.dataset.kind === 'other') === other && count++ < 100;
+      });
+      updateActions();
+    });
+    document.getElementById('clear-receipts')?.addEventListener('click', () => {
+      choices.forEach(box => { box.checked = false; });
+      updateActions();
+    });
+    choices.forEach(box => box.addEventListener('change', updateActions));
+    updateActions();
+  }
+  bindButtons();
+  const receiptSearch = document.getElementById('receipt-search');
+  if (receiptSearch && !document.querySelector('[data-page]') && document.querySelector('.receipt-line [data-receipt-text]')) {
+    document.getElementById('receipt-filter').hidden = false;
+    const normalize = text => text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+    const rows = Array.from(document.querySelectorAll('.receipt-line'), row => ({
+      row,
+      text: normalize(Array.from(row.querySelectorAll('[data-receipt-text]'), field => field.textContent).join(' ')),
+      box: row.querySelector('[name=selection]')
+    }));
+    function filterReceipts() {
+      const terms = normalize(receiptSearch.value).split(/\s+/).filter(Boolean);
+      let count = 0;
+      for (const {row, text, box} of rows) {
+        row.hidden = !terms.every(term => text.includes(term));
+        row.style.display = row.hidden ? 'none' : '';
+        if (row.hidden && box) box.checked = false;
+        if (!row.hidden) count++;
+      }
+      document.getElementById('receipt-count').textContent = count
+        ? 'Redzami ' + count + ' no ' + rows.length
+        : 'Nav atrasts neviens maksājums šajā sadaļā.';
+      updateActions();
+    }
+    receiptSearch.addEventListener('input', filterReceipts);
+    window.addEventListener('pageshow', filterReceipts);
+    filterReceipts();
+  }
+  if (receiptSearch && document.querySelector('[data-page]')) {
+    const filter = document.getElementById('receipt-filter');
+    filter.hidden = false;
+    const progress = document.getElementById('receipt-progress');
+    const scope = new URLSearchParams('{{ list_query|escapejs }}');
+    let timer, controller;
+    function loadPage(number, delay) {
+      clearTimeout(timer);
+      controller?.abort();
+      const request = new AbortController();
+      controller = request;
+      const results = document.getElementById('receipt-results');
+      results.inert = true;
+      progress.textContent = 'Meklē…';
+      timer = setTimeout(async () => {
+        const body = new URLSearchParams(scope);
+        body.set('intent', 'filter_receipts');
+        body.set('page', number);
+        body.set('q', receiptSearch.value);
+        body.set('csrfmiddlewaretoken', filter.querySelector('[name=csrfmiddlewaretoken]').value);
+        try {
+          const response = await fetch('{{ endpoint|escapejs }}', {
+            method:'POST', body, signal:request.signal, cache:'no-store', redirect:'error'
+          });
+          if (!response.ok) throw new Error();
+          const next = new DOMParser().parseFromString(await response.text(), 'text/html').getElementById('receipt-results');
+          if (request.signal.aborted) return;
+          if (!next) throw new Error();
+          results.replaceWith(next);
+          bindButtons();
+          progress.textContent = '';
+          if (!delay) filter.scrollIntoView({block:'center'});
+        } catch {
+          if (!request.signal.aborted) {
+            results.hidden = true;
+            progress.textContent = 'Neizdevās ielādēt maksājumus. Atjaunojiet lapu.';
+          }
+        }
+      }, delay);
+    }
+    receiptSearch.addEventListener('input', () => loadPage(1, 250));
+    window.addEventListener('pageshow', event => {
+      if (!event.persisted && receiptSearch.value) loadPage(1, 0);
+    });
+    document.getElementById('receipt-dates').parentElement.addEventListener('click', event => {
+      const link = event.target.closest('a[data-page]');
+      if (!link || !receiptSearch.value.trim()) return;
+      event.preventDefault();
+      loadPage(link.dataset.page, 0);
+    });
+  }
+  const manual = document.getElementById('d5-amount');
+  if (manual) manual.addEventListener('input', () => {
+    const value = Number(manual.value.replace(',', '.'));
+    manual.setCustomValidity(value > 0 && value <= 999999.99 ? '' : 'Ievadiet summu no 0,01 līdz 999999,99 EUR.');
+  });
+  document.querySelectorAll('form[data-d5-form="allocate"]').forEach(function (form) {
+    var search = document.getElementById('d5-invoice-search');
+    var status = document.getElementById('d5-search-status');
+    function invoiceMatches(query) {
+      var body = new URLSearchParams();
+      body.set('intent', 'search_invoices');
+      body.set('receipt', form.querySelector('[name="receipt"]').value);
+      body.set('query', query);
+      body.set('csrfmiddlewaretoken', form.querySelector('[name="csrfmiddlewaretoken"]').value);
+      return fetch(form.action, {method: 'POST', body: body, credentials: 'same-origin'})
+        .then(function (response) { if (!response.ok) throw new Error(); return response.json(); });
+    }
+    var timer, generation = 0;
+    if (search) search.addEventListener('input', function () {
+      var query = search.value.trim();
+      var current = ++generation;
+      clearTimeout(timer);
+      var rows = form.querySelectorAll('tr[data-d5-invoice]');
+      if (query.length < 2) {
+        rows.forEach(function (row) {
+          row.hidden = false;
+          if (!row.querySelector('[name=document]:checked')) row.querySelector('[data-search-member]').textContent = '';
+        });
+        status.textContent = '';
+        return;
+      }
+      status.textContent = 'Meklē…';
+      timer = setTimeout(function () {
+        invoiceMatches(query)
+          .then(function (data) {
+            if (current !== generation) return;
+            var ids = Object.keys(data.matches);
+            rows.forEach(function (row) {
+              var selected = row.querySelector('input[name="document"]:checked, [aria-invalid="true"]');
+              if (!selected || data.matches[row.dataset.d5Invoice]) {
+                row.querySelector('[data-search-member]').textContent = data.matches[row.dataset.d5Invoice] || '';
+              }
+              row.hidden = !selected && ids.indexOf(row.dataset.d5Invoice) === -1;
+            });
+            status.textContent = 'Atrasti rēķini: ' + ids.length + (ids.length === 25 ? ' (precizējiet meklējumu)' : '');
+          }).catch(function () {
+            if (current === generation) status.textContent = 'Meklēšana neizdevās. Mēģiniet vēlreiz.';
+          });
+      }, 300);
+    });
+    {% include "admin_hub/_allocation_controls.js" %}
+  });
+})();
+</script>
+{% endblock %}

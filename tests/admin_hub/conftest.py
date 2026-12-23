@@ -1,34 +1,11 @@
 """Shared fixtures for P11 family admin hub tests.
 
-This is a hand-maintained duplicate of the fixtures in
-tests/registrations/conftest.py, not a re-export — pytest does not make one
-directory's conftest fixtures visible to another, so the ones this directory
-needs are copied here instead.
+Reuse upload fixtures from registrations. Pytest resolves draft_application
+and submit_payload locally so the Hub retains its own names and date types.
 
-The two copies deliberately disagree on one point: ``submit_payload``'s
-``member_birth_date`` is a real ``datetime.date`` here but an ISO string
-(``"2025-01-01"``) in tests/registrations/conftest.py. That is intentional,
-not drift — this directory's tests read the application's in-memory
-``member_birth_date`` after calling ``create_or_update_draft`` directly (which
-assigns the payload value straight to the model field with no form-cleaning
-step), so it must already be a ``date``.
-
-Do not "helpfully" re-sync the two copies. Re-syncing this directory's copy to
-a string breaks it loudly (a ``str`` where a ``date`` is expected). Syncing
-the other direction (a real ``date`` into tests/registrations/conftest.py) is
-NOT safe because "those tests POST through a form that cleans it" — that is
-false for the fixture itself: tests/registrations/conftest.py's own
-``submitted_application`` fixture calls
-``create_or_update_draft(data=submit_payload, ...)`` directly, the identical
-no-form-cleaning path this directory uses. The real reason re-syncing that
-direction happens not to break anything today is narrower: nothing in
-tests/registrations asserts ``member_birth_date``'s type or value at all.
-Exactly one test file there consumes the ``submit_payload`` fixture by name
-(``test_parent_edit_permissions.py``, via real ``client.post()`` calls), and
-both of its uses override ``member_birth_date`` to a literal string before
-sending it — so even that one consumer never reads the fixture's own value.
-That makes tests/registrations indifferent to the type, not protected from it
-by form-cleaning.
+Hub tests inspect member_birth_date in memory. Keep the date object here
+and the ISO string in registrations. The shared submitted_application
+fixture calls create_or_update_draft directly, bypassing form cleaning.
 """
 
 from __future__ import annotations
@@ -37,33 +14,14 @@ import datetime
 from decimal import Decimal
 
 import pytest
-from django.core.files.uploadedfile import SimpleUploadedFile
 
-
-# ---------------------------------------------------------------------------
-# Re-exported from tests/registrations/conftest.py
-# ---------------------------------------------------------------------------
-
-_PNG_BYTES = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
-
-
-def _png(name: str) -> SimpleUploadedFile:
-    return SimpleUploadedFile(name=name, content=_PNG_BYTES, content_type="image/png")
-
-
-@pytest.fixture
-def guardian_identity_file():
-    return _png("guardian_id.png")
-
-
-@pytest.fixture
-def member_identity_file():
-    return _png("member_id.png")
-
-
-@pytest.fixture
-def member_portrait_file():
-    return _png("portrait.png")
+from tests.registrations.conftest import (  # noqa: F401
+    draft_with_documents,
+    guardian_identity_file,
+    member_identity_file,
+    member_portrait_file,
+    submitted_application as submitted_application,
+)
 
 
 @pytest.fixture
@@ -120,56 +78,6 @@ def draft_application(parent_account):
     )
 
 
-@pytest.fixture
-def draft_with_documents(
-    draft_application,
-    guardian_identity_file,
-    member_identity_file,
-    member_portrait_file,
-):
-    from apps.documents.models import Document
-
-    Document.objects.create(
-        application=draft_application,
-        kind=Document.Kind.GUARDIAN_IDENTITY,
-        file=guardian_identity_file,
-        original_filename=guardian_identity_file.name,
-        content_type="image/png",
-        file_size=len(_PNG_BYTES),
-    )
-    Document.objects.create(
-        application=draft_application,
-        kind=Document.Kind.MEMBER_IDENTITY,
-        file=member_identity_file,
-        original_filename=member_identity_file.name,
-        content_type="image/png",
-        file_size=len(_PNG_BYTES),
-    )
-    Document.objects.create(
-        application=draft_application,
-        kind=Document.Kind.MEMBER_PORTRAIT,
-        file=member_portrait_file,
-        original_filename=member_portrait_file.name,
-        content_type="image/png",
-        file_size=len(_PNG_BYTES),
-    )
-    return draft_application
-
-
-@pytest.fixture
-def submitted_application(draft_with_documents, parent_account, submit_payload):
-    from apps.registrations.services import create_or_update_draft, submit_application
-
-    app = create_or_update_draft(
-        data=submit_payload,
-        files={},
-        application=draft_with_documents,
-        verified_account=parent_account,
-    )
-    return submit_application(app, parent_account)
-
-
-# ---------------------------------------------------------------------------
 # Hub-specific fixtures
 # ---------------------------------------------------------------------------
 
@@ -193,7 +101,7 @@ def acting_reviewer(db):
     from django.contrib.auth.models import User
 
     return User.objects.create_superuser(
-        username="hub_acting_reviewer", email="", password="x"
+        username="hub_acting_reviewer", email=""
     )
 
 

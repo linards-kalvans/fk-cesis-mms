@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="lv">
+<head><meta charset="utf-8"><title>TESTS — sadarbības līgums</title></head>
+<body>
+  <div class="test-notice">{{ warning }}<br>{% if electronic %}Elektroniskās parakstīšanas paraugs{% else %}Parakstīšanas uz papīra paraugs{% endif %}</div>
+  <header>
+    <img class="logo" src="{{ logo }}" alt="FK Cēsis">
+    <h1>SADARBĪBAS LĪGUMS Nr. <span class="filled-value">{{ fixture.number }}</span></h1>
+    <p>par futbola mācību treniņu procesu un spēļu nodrošināšanu.</p>
+  </header>
+  <p class="place">Cēsis, Cēsu novadā <span>{% if electronic %}*Datums skatāms laika zīmogā{% else %}Datums: __________________{% endif %}</span></p>
+  <p>{% for part in intro_parts %}{% if part.filled %}<span class="filled-value">{{ part.text }}</span>{% else %}{{ part.text }}{% endif %}{% endfor %}</p>
+  {% for item in sections %}
+    {% if item.kind == "heading" %}<h2>{{ item.text }}</h2>
+    {% else %}<p class="clause">{% if item.parts %}{% for part in item.parts %}{% if part.filled %}<span class="filled-value">{{ part.text }}</span>{% else %}{{ part.text }}{% endif %}{% endfor %}{% else %}{{ item.text }}{% endif %}</p>{% endif %}
+  {% endfor %}
+  <section class="requisites">
+    <h2>8. Pušu rekvizīti:</h2>
+    <div class="parties">
+      <div>
+        <strong>Futbola klubs:</strong><br>
+        Biedrība “Futbola Klubs CĒSIS”<br>
+        Reģ. Nr. 40008324940<br>
+        Adrese: Jāņa Poruka iela 8, Cēsis,<br>
+        Cēsu novads, LV-4101<br>
+        Banka: AS Swedbank, HABALV22<br>
+        Konts: LV 79 HABA 0551 0546 7051 1<br>
+        E-pasts: fkcesis@gmail.com
+        <p class="signature">___________________<br>{% if electronic %}*{% endif %}Valdes priekšsēdētāja<br>Kristīne Zaķe</p>
+      </div>
+      <div>
+        <strong>Vecāks:</strong> <span class="filled-value">{{ fixture.guardian }}</span><br>
+        Pers. kods: <span class="filled-value">{{ fixture.guardian_id }}</span><br>
+        Adrese: <span class="filled-value">{{ fixture.address }}</span><br>
+        E-pasts: <span class="filled-value">{{ fixture.email }}</span><br>
+        Tel.: <span class="filled-value">{{ fixture.phone }}</span>
+        <p class="signature">________________<br>{% if electronic %}*{% endif %}<span class="filled-value">{{ fixture.guardian }}</span></p>
+      </div>
+    </div>
+    {% if electronic %}
+      <p class="source-signing-note">ŠIS DOKUMENTS IR ELEKTRONISKI PARAKSTĪTS AR DROŠU ELEKTRONISKO PARAKSTU UN SATUR LAIKA ZĪMOGU</p>
+      <p class="unsigned-note">TESTS: iepriekšējais teikums pārņemts no avota veidnes. Šis paraugs NAV parakstīts.</p>
+    {% else %}
+      <p class="unsigned-note">TESTS: parakstīšanai uz papīra. Šis paraugs NAV parakstīts.</p>
+    {% endif %}
+  </section>
+  <aside class="glyph-check">Rakstzīmju pārbaude: {{ glyphs }}</aside>
+</body>
+</html>

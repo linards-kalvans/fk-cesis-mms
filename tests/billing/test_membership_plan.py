@@ -140,3 +140,51 @@ def test_inactive_plan_cannot_be_persisted_as_default(db):
         with transaction.atomic():
             inactive.save()
     assert MembershipPlan.objects.filter(is_default=True).count() == 0
+
+
+@pytest.mark.django_db(transaction=True)
+def test_default_handover_locks_plans_in_issuance_order():
+    from concurrent.futures import ThreadPoolExecutor
+    from queue import Queue
+    from time import monotonic, sleep
+
+    from django.db import connection, transaction
+
+    from apps.billing.models import MembershipPlan
+
+    if connection.vendor != "postgresql":
+        pytest.skip("requires independent PostgreSQL row locks")
+    low = MembershipPlan.objects.create(name="Renewed", season="2025", is_active=True)
+    high = MembershipPlan.objects.create(
+        name="Current", season="2026", is_active=True, is_default=True,
+    )
+    backend = Queue()
+
+    def handover():
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_backend_pid()")
+                backend.put(cursor.fetchone()[0])
+            low.is_default = True
+            low.save()
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic(), connection.cursor() as cursor:
+            # Renewal issuance takes the older agreement plan first.
+            plans = MembershipPlan.objects.select_for_update(no_key=True)
+            plans.get(pk=low.pk)
+            future = pool.submit(handover)
+            pid = backend.get(timeout=10)
+            deadline = monotonic() + 10
+            while True:
+                cursor.execute("SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))", [pid])
+                if cursor.fetchone()[0]:
+                    break
+                assert monotonic() < deadline
+                sleep(0.01)
+            # Handover must wait before updating the higher-PK old default.
+            MembershipPlan.objects.select_for_update(no_key=True, nowait=True).get(pk=high.pk)
+        future.result(timeout=10)
+    assert MembershipPlan.objects.get(is_default=True).pk == low.pk

@@ -17,6 +17,11 @@ __pycache__
 .ruff_cache
 
 # Local dev state — never bake into the image
+.cc-connect/
+*.bundle
+MMS-*.zip
+FiDAViSta-*/
+.build-revision
 db.sqlite3
 db.sqlite3-journal
 uploads/

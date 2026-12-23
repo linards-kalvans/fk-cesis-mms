@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>MMS · Compare two files offline</title>
+<style>
+body{max-width:34rem;margin:6vh auto;padding:1rem;font:17px/1.5 system-ui;color:#162946}
+label,input,output{display:block;margin:1rem 0}input{max-width:100%}output{font-weight:bold}
+</style>
+<h1>Compare two files offline</h1>
+<p>Choose the original and a separate download. Files stay in this tab.</p>
+<label>Original<input type="file"></label>
+<label>Download<input type="file"></label>
+<output aria-live="polite"></output>
+<script>
+const fields = [...document.querySelectorAll('input')];
+const result = document.querySelector('output');
+let revision = 0;
+async function compare() {
+  const request = ++revision;
+  result.textContent = '';
+  const pair = fields.map(field => field.files[0]);
+  if (!pair.every(Boolean)) return;
+  if (!pair.every(file => file.size > 0 && file.size <= 32 * 1024 * 1024)) {
+    result.textContent = 'Cannot compare empty files or files over 32 MiB.';
+    return;
+  }
+  try {
+    const [a,b] = await Promise.all(pair.map(async file => new Uint8Array(await file.arrayBuffer())));
+    if (revision !== request) return;
+    result.textContent = a.length === b.length && a.every((byte,i) => byte === b[i])
+      ? 'Identical bytes' : 'Different bytes';
+  } catch {
+    if (revision === request) result.textContent = 'Cannot read files.';
+  }
+}
+fields.forEach(field => field.addEventListener('change', compare));
+</script>
+</html>

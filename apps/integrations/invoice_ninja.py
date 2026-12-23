@@ -17,16 +17,20 @@ from django.utils import timezone
 from apps.billing import messages
 from apps.billing.services import membership_plan_product_key
 from apps.integrations.invoice_platform import (
+    LEGACY_BILLING_DISABLED_MESSAGE,
     ClientResult,
     CreditApplyResult,
     CreditResult,
     InvoicePlatformAuthError,
     InvoicePlatformConfigError,
+    InvoicePlatformConflictError,
     InvoicePlatformNotFoundError,
     InvoicePlatformTransientError,
     InvoiceResult,
     PaymentResult,
     ProductResult,
+    legacy_billing_blocked,
+    require_legacy_billing_configuration,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,6 +39,7 @@ _TIMEOUT = 15  # seconds
 
 
 def _require_config() -> tuple[str, str]:
+    require_legacy_billing_configuration()
     api_url = getattr(settings, "INVOICE_NINJA_API_URL", "")
     api_key = getattr(settings, "INVOICE_NINJA_API_KEY", "")
     if not api_url or not api_key:
@@ -80,6 +85,8 @@ def _unwrap(resp: requests.Response) -> dict:
 
 
 def _request(method: str, url: str, api_key: str, **kwargs) -> requests.Response:
+    if legacy_billing_blocked():
+        raise InvoicePlatformConfigError(LEGACY_BILLING_DISABLED_MESSAGE)
     # Invoice Ninja only returns JSON + proper HTTP status codes when the
     # request is marked as an API/XHR call. Without these headers a failed
     # request (e.g. a 422 validation error) redirects to the web app and comes
@@ -195,9 +202,11 @@ def ensure_client(guardian) -> ClientResult:
     return ClientResult(external_id=str(data.get("id", "")))
 
 
-def _find_invoice_id_by_number(api_url: str, api_key: str, number: str) -> str:
+def _find_invoice_row_by_number(api_url: str, api_key: str, number: str) -> dict:
     # Only recover an ACTIVE invoice with this number (a soft-deleted one must
-    # not be reused), and verify the number matches exactly.
+    # not be reused), and verify the number matches exactly. The whole row is
+    # returned so the caller can confirm the recovered invoice actually matches
+    # the payload it tried to create (see ``create_invoice``).
     resp = _request(
         "GET", f"{api_url}/invoices?number={number}&status=active&per_page=100", api_key
     )
@@ -206,8 +215,24 @@ def _find_invoice_id_by_number(api_url: str, api_key: str, number: str) -> str:
         if _is_deleted(row):
             continue
         if str(row.get("number", "")) == number:
-            return str(row.get("id", ""))
-    return ""
+            return dict(row)
+    return {}
+
+
+def _recovered_due_date_conflict(row: dict, billing_invoice) -> str:
+    """Return why a recovered remote invoice is not verified, else "".
+
+    Rule: the recovered invoice id may be adopted only when the provider
+    response carries a ``due_date`` equal to this installment's. A different
+    date, or none at all, is returned as a conflict so the caller refuses it.
+    """
+    remote_due = str(row.get("due_date", "") or "")[:10]
+    local_due = billing_invoice.due_date.isoformat()
+    if not remote_due:
+        return "remote invoice exposes no verifiable due date"
+    if remote_due == local_due:
+        return ""
+    return f"remote due date {remote_due} != intended due date {local_due}"
 
 
 def create_invoice(record, billing_invoice) -> InvoiceResult:
@@ -219,9 +244,16 @@ def create_invoice(record, billing_invoice) -> InvoiceResult:
         # it but we crashed before storing the id. Recover by lookup. Invoice
         # Ninja reports this as a 422 with "The number has already been taken."
         if "already been taken" in resp.text.lower():
-            existing = _find_invoice_id_by_number(api_url, api_key, body["number"])
-            if existing:
-                return InvoiceResult(external_id=existing)
+            row = _find_invoice_row_by_number(api_url, api_key, body["number"])
+            if row and row.get("id"):
+                conflict = _recovered_due_date_conflict(row, billing_invoice)
+                if conflict:
+                    # Adopt only a verified due-date match; staff reconcile the
+                    # rest in Invoice Ninja.
+                    raise InvoicePlatformConflictError(
+                        f"invoice {body['number']} already exists but cannot be verified: {conflict}"
+                    )
+                return InvoiceResult(external_id=str(row["id"]))
         raise InvoicePlatformConfigError(f"invoice create rejected: {resp.status_code} {resp.text}")
     data = _unwrap(resp)
     return InvoiceResult(external_id=str(data.get("id", "")))

@@ -365,15 +365,13 @@ def _staff_client(*, superuser=True):
     from django.test import Client
 
     if superuser:
-        User.objects.create_superuser("permit-staff", "permit-staff@example.com", "pw")
-        username = "permit-staff"
+        user = User.objects.create_superuser("permit-staff", "permit-staff@example.com")
     else:
-        User.objects.create_user(
-            "permit-staff-viewer", "permit-viewer@example.com", "pw", is_staff=True
+        user = User.objects.create_user(
+            "permit-staff-viewer", "permit-viewer@example.com", is_staff=True
         )
-        username = "permit-staff-viewer"
     client = Client()
-    assert client.login(username=username, password="pw")
+    client.force_login(user)
     return client
 
 

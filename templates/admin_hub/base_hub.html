@@ -1,4 +1,4 @@
-{% load static %}<!DOCTYPE html>
+{% load static hub_tags %}<!DOCTYPE html>
 <html lang="lv">
 <head>
   <meta charset="UTF-8">
@@ -20,10 +20,20 @@
         <div class="hub-brand__sub">Administrācija</div>
       </div>
     </div>
+    {% invoices_visible as invoices_visible %}
+    {% delivery_batch_visible as can_batch_deliver %}
+    {% d5_reconciliation_visible as d5_reconciliation_visible %}
+    {% d6_register_visible as d6_register_visible %}
+    {% d7_statement_import_visible as d7_statement_import_visible %}
+    {% member_import_visible as member_import_visible %}
     <nav class="hub-nav">
       <a href="{% url 'admin_hub:queue' %}" class="{% if hub_section == 'queue' %}is-active{% endif %}">Pieteikumi</a>
-      <a href="{% url 'admin_hub:invoices' %}" class="{% if hub_section == 'invoices' %}is-active{% endif %}">Rēķini</a>
+      {% if invoices_visible %}<a href="{% url 'admin_hub:invoices' %}" class="{% if hub_section == 'invoices' %}is-active{% endif %}">Rēķini</a>{% elif can_batch_deliver %}<a href="{% url 'admin_hub:native-delivery-batch' %}" class="{% if hub_section == 'invoices' %}is-active{% endif %}">Rēķinu piegāde</a>{% endif %}
+      {% if d5_reconciliation_visible %}<a href="{% url 'admin_hub:native-reconciliation' %}"{% if hub_section == 'reconciliation' %} class="is-active" aria-current="page"{% endif %}>Saskaņošana</a>{% endif %}
+      {% if d6_register_visible %}<a href="{% url 'admin_hub:native-register' %}"{% if hub_section == 'register' %} class="is-active" aria-current="page"{% endif %}>Reģistrs</a>{% endif %}
+      {% if d7_statement_import_visible %}{% open_quarantine_count as pending_count %}<a href="{% url 'admin_hub:native-statement-import' %}"{% if hub_section == 'statement_import' %} class="is-active" aria-current="page"{% endif %}>Izraksts{% if pending_count %} <span class="nav-count" aria-label="Neizskatīti ieraksti">{{ pending_count }}</span>{% endif %}</a>{% endif %}
       <a href="{% url 'admin_hub:exports' %}" class="{% if hub_section == 'exports' %}is-active{% endif %}">Eksporti</a>
+      {% if member_import_visible %}<a href="{% url 'admin_hub:member-import' %}"{% if hub_section == 'member_import' %} class="is-active" aria-current="page"{% endif %}>Dalībnieku imports</a>{% endif %}
       {% block hub_nav_extra %}{% endblock %}
       <a href="{% url 'admin:index' %}">Django admin</a>
     </nav>
@@ -47,6 +57,9 @@
     {% endfor %}
   {% endif %}
   {% block hub_content %}{% endblock %}
+  {% if build_revision %}
+    <footer class="hint" style="margin-top:24px;overflow-wrap:anywhere">Versija <code>{{ build_revision }}</code></footer>
+  {% endif %}
 </main>
 
 {% block hub_actionbar %}{% endblock %}

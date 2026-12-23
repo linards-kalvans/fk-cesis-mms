@@ -19,6 +19,6 @@
     <input type="month" id="first_billing_month" name="first_billing_month" value="{{ record.first_billing_month }}" required>
   </div>
   <button type="submit" class="default">Pārpiešķirt</button>
-  <a href="{% url 'admin:billing_billingrecord_change' record.pk %}" class="button">Atcelt</a>
+  <a href="{{ cancel_url }}" class="button">Atcelt</a>
 </form>
 {% endblock %}

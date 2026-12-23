@@ -1,0 +1,91 @@
+{% extends "admin_hub/base_hub.html" %}
+{% block hub_title %}FK Cēsis Admin · Esošo dalībnieku imports{% endblock %}
+
+{% block hub_content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">Esošo dalībnieku imports</h1>
+    <p class="page-sub">Pievienojiet esošos dalībniekus ar parakstītiem līgumiem un iestatiet norēķinus.</p>
+  </div>
+  <a class="btn btn-secondary" href="{% url 'admin_hub:member-import-template' %}">Lejupielādēt CSV veidni</a>
+</div>
+
+{% if error %}
+<div class="callout callout--danger" role="alert">{{ error }}</div>
+{% endif %}
+
+{% if preview %}
+<section class="card" aria-labelledby="preview-title">
+  <div class="card__head"><h2 id="preview-title">Importa priekšskatījums</h2></div>
+  <p>{{ plan.name }} · {{ plan.season }} · pirmais rēķina mēnesis {{ first_month }}</p>
+  {% if preview.valid %}
+    <p><strong>Pirmo ikmēneša maksājumu kopsumma {{ preview.total|floatformat:2 }} {{ plan.currency }}</strong></p>
+  {% else %}
+    <div class="callout callout--danger" role="alert">Izlabojiet norādītās rindas CSV failā un augšupielādējiet to vēlreiz.</div>
+  {% endif %}
+  <div class="export-table-wrap" role="region" aria-label="CSV rindas" tabindex="0">
+    <table class="export-table">
+      <thead>
+        <tr><th scope="col">Rinda</th><th scope="col">Dalībnieks</th><th scope="col">Rēķina saņēmējs</th><th scope="col">Grupa</th><th scope="col">Pirmais maksājums</th><th scope="col">Pārbaude</th></tr>
+      </thead>
+      <tbody>
+        {% for line in preview.lines %}
+          <tr>
+            <td>{{ line.row.row_number }}</td>
+            <td>{{ line.row.member_name }}<br><span class="hint">Personas kods …{{ line.row.member_personal_id|slice:"-4:" }}</span></td>
+            <td>{{ line.row.guardian_name }}<br>{{ line.row.guardian_email }}</td>
+            <td>{{ line.group|default:"—" }}</td>
+            {% if line.error %}
+              <td>—</td><td>{{ line.error }}</td>
+            {% else %}
+              <td>{{ line.monthly|floatformat:2 }} {{ plan.currency }}<br>Vieta ģimenē {{ line.rank|add:"1" }}{% if line.discount %}<br>Atlaide {{ line.discount|floatformat:"-2" }}%{% endif %}</td>
+              <td>{% if line.existing_guardian %}Esošs vecāks{% else %}Jauns dalībnieks{% endif %}</td>
+            {% endif %}
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+{% if confirm_form %}
+<section class="card" aria-labelledby="confirm-title">
+  <div class="card__head"><h2 id="confirm-title">Importa apstiprināšana</h2></div>
+  <p>Atkārtoti izvēlieties to pašu CSV failu. Priekšskatījums ir derīgs 15 minūtes.</p>
+  <form method="post" enctype="multipart/form-data">
+    {% csrf_token %}
+    <input type="hidden" name="intent" value="confirm">
+    {% for field in confirm_form.hidden_fields %}{{ field }}{{ field.errors }}{% endfor %}
+    {% for field in confirm_form.visible_fields %}
+      <p>{{ field.label_tag }} {{ field }}{{ field.errors }}</p>
+    {% endfor %}
+    <button class="btn btn-primary" type="submit">Apstiprināt importu</button>
+    <a class="btn btn-secondary" href="{% url 'admin_hub:member-import' %}">Sākt no jauna</a>
+  </form>
+  <p class="hint">Pēc importa rēķinus var izrakstīt sadaļā “Rēķini”.</p>
+</section>
+{% else %}
+<section class="card" aria-labelledby="upload-title">
+  <div class="card__head"><h2 id="upload-title">CSV augšupielāde</h2></div>
+  <p>Norādiet dalībnieka vārdu, personas kodu, vecāka vārdu un e-pastu. Tālrunis un grupa ir izvēles lauki.</p>
+  <p class="hint">Līdz 500 dalībniekiem vienā UTF-8 failā. Pirms augšupielādes pārbaudiet ģimenes dalībnieku secību, jo to izmanto atlaižu aprēķinā.</p>
+  <form method="post" enctype="multipart/form-data">
+    {% csrf_token %}
+    <input type="hidden" name="intent" value="preview">
+    {{ form.non_field_errors }}
+    <div class="form-grid">
+      {% for field in form %}
+        <div class="f">
+          {{ field.label_tag }}
+          {{ field }}
+          {{ field.errors }}
+          {% if field.help_text %}<span class="f-hint">{{ field.help_text }}</span>{% endif %}
+        </div>
+      {% endfor %}
+    </div>
+    <p><button class="btn btn-primary" type="submit">Priekšskatīt importu</button></p>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

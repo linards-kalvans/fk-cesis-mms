@@ -17,16 +17,16 @@ pytestmark = [pytest.mark.django_db, pytest.mark.admin_view, pytest.mark.slow]
 
 
 def _staff_client():
-    User.objects.create_superuser("staff", "staff@example.test", "pw")
+    staff = User.objects.create_superuser("staff", "staff@example.test")
     c = Client()
-    c.login(username="staff", password="pw")
+    c.force_login(staff)
     return c
 
 
 def _non_staff_client():
-    User.objects.create_user(username="nobody", password="pw", is_staff=False)
+    user = User.objects.create_user(username="nobody", is_staff=False)
     c = Client()
-    c.login(username="nobody", password="pw")
+    c.force_login(user)
     return c
 
 
@@ -180,3 +180,21 @@ def test_non_staff_cannot_access_change_view(adjustment):
     )
     resp = c.get(url)
     assert resp.status_code in (302, 403)
+
+
+def test_recovery_hold_preserves_legacy_adjustment_on_admin_posts(adjustment):
+    from apps.billing.models import RecoveryHold
+
+    before = adjustment.updated_at
+    RecoveryHold.objects.create()
+    client = _staff_client()
+    assert client.post(
+        reverse("admin:billing_billingadjustment_change", args=[adjustment.pk]),
+        {"_save": "1"},
+    ).status_code == 403
+    assert client.post(
+        reverse("admin:billing_billingadjustment_delete", args=[adjustment.pk]),
+        {"post": "yes"},
+    ).status_code == 403
+    adjustment.refresh_from_db()
+    assert adjustment.updated_at == before

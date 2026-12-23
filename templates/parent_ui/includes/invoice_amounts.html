@@ -1,0 +1,7 @@
+<dl class="fk-invoice-amounts">
+  <div><dt>Atlikums</dt><dd>{{ amounts.balance|floatformat:2 }} €</dd></div>
+  <div><dt>Apmaksāts</dt><dd>{{ amounts.paid|floatformat:2 }} €</dd></div>
+  {% if amounts.credits %}
+  <div><dt>Samazinājums</dt><dd>{{ amounts.credits|floatformat:2 }} €</dd></div>
+  {% endif %}
+</dl>

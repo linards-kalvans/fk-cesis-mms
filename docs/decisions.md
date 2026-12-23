@@ -1,0 +1,36 @@
+# Product and engineering decisions
+
+This register records decisions that still govern work and decisions required for the platform transition. The business rules describe current behaviour. The roadmap identifies the next work. [Business rules](business-rules.md) · [Roadmap](roadmap.md)
+
+An implementation, a scoped acceptance result, a deployed revision and live authority are separate records. Read the approval statement against its original scope. [Delivery history](changelog.md) · [W2 readiness](w2-readiness.md)
+
+## Decisions in effect
+
+On 23 December 2026 the owner approved the current local invoice contents, intentional activation defaults and imported-address delivery exception. Retain the current guardian access policy and use Zoho logs to investigate delivery discrepancies. See the [production review decisions and remaining checks](w2-readiness.md#owner-production-review-on-23-december-2026).
+
+| Area | Decision and reason | Source |
+| --- | --- | --- |
+| Product experience | Keep the parent workflow Latvian and usable on phones. Staff approve applications and manage members through the Admin Hub and Django admin. The server-rendered Django monolith keeps the product and its operating model small. | [Architecture](architecture.md) · [Historical milestones](archive/milestones-2026-12-23.md) |
+| Family identity | Reuse the canonical guardian for verified parent access. Ownership is checked when viewing or changing records. Payer recognition supports reconciliation and grants no guardian relationship or portal access. | [Business rules](business-rules.md) · [Reconciliation intelligence](w2-reconciliation-intelligence.md) |
+| Documents and OCR | Keep identity documents private, audit sensitive staff access and let parents correct OCR results. Process OCR in the background so a provider problem does not prevent manual completion. | [Audit guide](audit-log.md) · [Historical milestones](archive/milestones-2026-12-23.md) |
+| Agreement documents | Default new agreements to local PDF generation and honour the backend chosen for existing agreements. Preserve signed records and historical DocuSeal evidence. The programme treats DocuSeal migration as complete and preserves regression coverage and operational safeguards. | [Local PDFs](local-agreement-pdfs.md) · [Legacy agreement archive](legacy-agreement-archive.md) · [DocuSeal offline mode](docuseal-offline-mode.md) |
+| Native receivables | Use MMS for the staff-run monthly billing workflow without a required Invoice Ninja runtime. Preserve issued snapshots and corrections, require staff confirmation for financial writes and keep legacy operations fenced. The owner confirmed Invoice Ninja was never used in production. Provider compatibility code and historical evidence remain. | [Local billing](local-billing.md) · [W2 decision and evidence record](w2-native-billing-delivery-plan.md) · [Legacy runtime fence](w2-legacy-fence.md) |
+| Planning before activation | Owner confirmed on 23 December 2026 that authorised staff may import existing members and prepare billing records while issuance and delivery remain on hold. This allows preparation before the first invoice. A financial pause or recovery hold also blocks planning. | [Initial deployment settings](local-billing.md) · [Billing controls](../apps/billing/controls.py) |
+| Issuance and delivery scope | W2 excludes upfront invoicing. Staff select eligible monthly charges for issuance. Optional scheduled delivery operates on already-issued invoices. Staff review uncertain delivery outcomes. D10 unattended issuance and live sending require separate decisions. | [Local billing](local-billing.md) · [W2 readiness](w2-readiness.md) |
+| Reconciliation | DEC-6 adopts Swedbank Latvia FiDAViSta 1.01 for the club, staff-confirmed allocations and permissioned exports and original statement access. Keep technical quarantine separate from unclear payer intent, and require explicit consent for payer associations. Six-month original retention is the owner decision. Verify purge, backup and actual export handling before activation. | [DEC-6 operations](w2-dec-6-operations.md) · [W2 readiness](w2-readiness.md) |
+| Existing members | Staff can import existing members without historical balances and attest to external agreements and invoice recipients. Confirm a later registration match, preserve billing history and replace the external agreement only after a new MMS agreement is signed. A parent verifies email before portal access. | [Existing-member workflow](local-billing.md#existing-members-with-signed-external-agreements) |
+| Deployment ownership | The application repository builds and publishes the image. The infrastructure repository owns runtime configuration, deployment and operational secrets. Track release evidence separately from activation. | [Deployment ownership](deployment.md) · [Runtime contract](runtime-contract.md) |
+
+## Platform programme decisions
+
+D01–D07 below refer to the productisation programme. W2 uses its own DEC identifiers. The target is a managed youth sports club platform with FK Cēsis as its first club and compatibility reference. One maintained release with isolated instances per club is the proposed architecture. [Programme v0.2](superpowers/specs/2026-12-10-club-mms-productisation-programme-v0.2.md) · [Platform scope](superpowers/plans/2026-12-23-documentation-and-platform-scope.md)
+
+| ID | Owner | Status and next decision |
+| --- | --- | --- |
+| D01 · Organisation configuration | MMS and infrastructure propose, owner approves | Open. Agree validation, versioned bootstrap, precedence and effective dates. Separate product defaults, Latvian requirements, club settings and operator configuration. Prove a second club can run without edits to source. |
+| D02 · Financial cutover | MMS and infrastructure prepare evidence, owner and accountant review | Native staff-run billing is implemented. Resolve remaining accounting decisions and operational evidence through the W2 release gates. Preserve issued history and enforce a single active issuance workflow. |
+| D03 · Deployment isolation | Infrastructure proposes, owner and reviewer approve | Proposed. Separate each club's web and worker instance, database role, storage, secrets and backups. Measure shared-host capacity and rehearse isolated restore before adopting the topology. |
+| D04 · Document providers | MMS maintains compatibility, owner decides provider scope | Local agreement PDFs are the default. Preserve DocuSeal history and applicable configuration. Review optional OCR and signing dependencies when a pilot exposes a specific need. |
+| D05 · Privacy and security | Owner with technical and professional review | Cross-cutting. Preserve permissions, redaction and synthetic verification. Validate data collection, retention, recovery, controller and processor obligations and incident handling before using external club data. |
+| D06 · Pilot and service terms | Owner | Open. Use pilot evidence to agree minimum features, pricing, support boundaries and recovery commitments. Keep workload targets as hypotheses. |
+| D07 · FK Cēsis adoption | MMS and infrastructure propose, owner approves | Open. Use current club workflows as the compatibility baseline. Agree the adoption, migration and recovery sequence before changes to the existing deployment. |

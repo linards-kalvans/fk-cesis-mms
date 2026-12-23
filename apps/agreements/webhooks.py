@@ -11,6 +11,7 @@ from django.views.decorators.http import require_POST
 
 from apps.agreements.models import Agreement
 from apps.agreements.services import mark_agreement_signed
+from apps.billing.controls import BillingPlanningBlocked
 from apps.integrations import agreement_platform
 
 logger = logging.getLogger(__name__)
@@ -49,6 +50,9 @@ def docuseal_webhook(request: HttpRequest) -> HttpResponse:
     if agreement.state in (Agreement.State.GENERATED, Agreement.State.SENT):
         try:
             mark_agreement_signed(agreement, actor=None)
+        except BillingPlanningBlocked:
+            logger.warning("DocuSeal signing temporarily blocked by financial controls")
+            return HttpResponse(status=503)
         except ValueError:
             logger.warning(
                 "DocuSeal webhook could not sign agreement %s",

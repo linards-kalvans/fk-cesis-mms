@@ -185,3 +185,37 @@ def test_unknown_tab_falls_back_to_the_default(client, reviewer, unpaid_invoice)
     # fallback specifically lands on the default tab's own nav link.
     body = response.content.decode()
     assert '<a href="?tab=neapmaksati" class="is-active">' in body
+
+
+def test_unsent_tab_warns_when_autosend_is_enabled(
+    client, reviewer, unpaid_invoice, settings
+):
+    """With the nightly autosend sweep on, staff must see the conditional rule:
+    only already-pushed invoices are eligible, and only if processing succeeds.
+    The note must not promise that every past-due invoice will be sent."""
+    settings.BILLING_AUTOSEND_ENABLED = True
+    client.force_login(reviewer)
+    body = (
+        client.get(reverse("admin_hub:invoices"), {"tab": "nav_izrakstiti"})
+        .content.decode()
+    )
+    assert (
+        "Pēc rēķinu izrakstīšanas piemērotie iepriekšējo mēnešu rēķini var tikt"
+        in body
+    )
+    assert "ja automātiskā izsūtīšana" in body
+    assert "un to apstrāde izdodas" in body
+    # The retired unconditional promise must be gone.
+    assert "tiks automātiski izsūtīti tuvākajā naktī" not in body
+
+
+def test_unsent_tab_has_no_autosend_warning_when_disabled(
+    client, reviewer, unpaid_invoice, settings
+):
+    settings.BILLING_AUTOSEND_ENABLED = False
+    client.force_login(reviewer)
+    body = (
+        client.get(reverse("admin_hub:invoices"), {"tab": "nav_izrakstiti"})
+        .content.decode()
+    )
+    assert "var tikt automātiski izsūtīti" not in body

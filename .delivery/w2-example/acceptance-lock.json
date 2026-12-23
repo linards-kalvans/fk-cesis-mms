@@ -1,0 +1,44 @@
+{
+  "change_reason": null,
+  "git": {
+    "base_commit": "53a3fe5f241699d076b869f05127ef0895ce372d",
+    "branch": "dev"
+  },
+  "owner": "dev-lead",
+  "snapshot": {
+    "acceptance_digest": "sha256:31c3da1ec5176b8a001f60aff3fadb5b48f66d5046f9095458337fc4c0ea24d3",
+    "contract_revision": 1,
+    "digest": "sha256:660ea61ecf7b69cbd56805e24e6e6300738fb69098d662f5c14dfeb467abaf54",
+    "inputs": {
+      ".delivery/w2-example/acceptance.json": {
+        "digest": "sha256:a129dcc7eab9971256be9072a24ada95d8d4067e007ac3e57f46bbe7d37659a3",
+        "type": "file"
+      },
+      ".delivery/w2-example/contract.md": {
+        "digest": "sha256:6c1bde983ffb07d4421f973c054f3027eb225f81daf79d75c4d7ab1b89af8a61",
+        "type": "file"
+      },
+      "tests/acceptance/w2_example": {
+        "type": "directory"
+      },
+      "tests/acceptance/w2_example/README.md": {
+        "digest": "sha256:c3b307a527370ada1d5b63026cf9ff4a3c6cd35571868caa0005df451cd37ac0",
+        "type": "file"
+      },
+      "tests/acceptance/w2_example/conftest.py": {
+        "digest": "sha256:0863e96a8e72ea0fc2249804c1571bd1efcf05765974d7f781981f79622ee2ae",
+        "type": "file"
+      },
+      "tests/acceptance/w2_example/test_example_invoice.py": {
+        "digest": "sha256:bb6f57f2d23fbcc141da6d759ef7b184b6a49ac415aa6400d338a0ac454af573",
+        "type": "file"
+      }
+    },
+    "paths": [
+      ".delivery/w2-example/acceptance.json",
+      ".delivery/w2-example/contract.md",
+      "tests/acceptance/w2_example"
+    ],
+    "schema_version": 1
+  }
+}

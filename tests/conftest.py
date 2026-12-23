@@ -15,6 +15,8 @@ os.environ.setdefault("Q_CLUSTER_SYNC", "1")
 # settings import) win over any real-provider values in .env. Tests that need a
 # real-provider code path opt in explicitly via @override_settings(...).
 os.environ.setdefault("INVOICE_PROVIDER_MODE", "stub")
+os.environ.setdefault("LOCAL_BILLING_ENABLED", "false")
+os.environ.setdefault("LOCAL_INVOICE_AUTO_ENABLED", "false")
 os.environ.setdefault("AGREEMENT_PROVIDER_MODE", "stub")
 os.environ.setdefault("OCR_PROVIDER_MODE", "stub")
 # Analytics is opt-in and disabled by default; a developer's .env must not
@@ -146,11 +148,9 @@ def staff_client(db):
     """A django test Client logged in as a staff superuser."""
     from django.contrib.auth.models import User
 
-    User.objects.create_superuser(
-        username="staff", email="staff@example.com", password="pw"
-    )
+    staff = User.objects.create_superuser(username="staff", email="staff@example.com")
     client = Client()
-    client.login(username="staff", password="pw")
+    client.force_login(staff)
     return client
 
 
@@ -222,3 +222,19 @@ def default_membership_plan(db):
         is_default=True,
         billing_start_cutoff_day=20,
     )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _worker_storage(request, tmp_path_factory):
+    """pytest-django suffixes each worker DB. Isolate its file roots too."""
+    if not hasattr(request.config, "workerinput"):
+        yield
+        return
+
+    from django.test import override_settings
+
+    root = tmp_path_factory.mktemp("storage")
+    with override_settings(
+        PRIVATE_DOCUMENTS_ROOT=root / "private-uploads", MEDIA_ROOT=root / "uploads"
+    ):
+        yield

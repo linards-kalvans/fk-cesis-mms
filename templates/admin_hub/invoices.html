@@ -1,13 +1,21 @@
 {% extends "admin_hub/base_hub.html" %}
 {% load hub_tags %}
 
-{% block hub_title %}FK Cēsis Admin — Neapmaksātie rēķini{% endblock %}
+{% block hub_title %}FK Cēsis Admin — {% if native %}Izrakstītie rēķini{% else %}Neapmaksātie rēķini{% endif %}{% endblock %}
 
 {% block hub_content %}
   <div class="page-head">
     <div>
-      <h1 class="page-title">Neapmaksātie rēķini</h1>
-      <p class="page-sub">Dati no Invoice Ninja sinhronizācijas. Kavējums rēķināts pret šodienas datumu.</p>
+      <h1 class="page-title">{% if native %}Izrakstītie rēķini{% else %}Neapmaksātie rēķini{% endif %}</h1>
+      <p class="page-sub">{% if native %}MMS {% if not local_billing_enabled %}testa {% endif %}rēķini (EUR). Atlikumā ņemti vērā maksājumi un korekcijas.{% else %}Dati no Invoice Ninja sinhronizācijas.{% endif %} Kavējums rēķināts pret šodienas datumu.</p>
+    </div>
+    <div class="row">
+      {% if native_batch_url %}
+        <a class="btn btn-secondary" href="{{ native_batch_url }}">{% if local_billing_enabled %}Rēķinu partija{% else %}Testa rēķinu partija{% endif %}</a>
+      {% endif %}
+      {% if can_batch_deliver %}
+        <a class="btn btn-secondary" href="{% url 'admin_hub:native-delivery-batch' %}">{% if local_billing_enabled %}Rēķinu piegāde{% else %}Testa rēķinu piegāde{% endif %}</a>
+      {% endif %}
     </div>
   </div>
 
@@ -37,18 +45,45 @@
   </nav>
 
   <div class="tablecard">
+    {% if tab == "nav_izrakstiti" and autosend_enabled %}
+      <p class="hint">
+        Pēc rēķinu izrakstīšanas piemērotie iepriekšējo mēnešu rēķini var tikt
+        automātiski izsūtīti nākamajā pārbaudes reizē, ja automātiskā izsūtīšana
+        ir ieslēgta un to apstrāde izdodas.
+      </p>
+    {% endif %}
     <div class="tablewrap">
       <table class="grid">
         <thead>
           <tr>
+            {% if native %}
+              <th>Rēķins</th><th>Biedrs</th><th>Periods</th><th>Termiņš</th>
+              <th class="num">Summa</th><th class="num">Kredīts</th><th class="num">Apmaksāts</th>
+              <th class="num">Atlikums</th><th>Statuss</th>
+            {% else %}
             <th>Biedrs</th><th>Sezona</th><th>Daļa</th><th>Termiņš</th>
             <th class="num">Summa</th><th class="num">Apmaksāts</th><th class="num">Atlikums</th>
             <th>Maksājums</th><th>IN statuss</th>
+            {% endif %}
           </tr>
         </thead>
         <tbody>
           {% for invoice in rows %}
             <tr class="{% if invoice.is_overdue %}is-overdue{% endif %}">
+              {% if native %}
+                <td>
+                  {% url 'billing:native-download' invoice.pk as pdf_url %}
+                  {% include "admin_hub/_invoice_pdf.html" with href=pdf_url number=invoice.number_display only %}
+                </td>
+                <td>{{ invoice.member_name }}</td>
+                <td>{{ invoice.covered_month }}</td>
+                <td>{{ invoice.due_date|date:"d.m.Y" }}</td>
+                <td class="num">{{ invoice.amount|floatformat:2 }} €</td>
+                <td class="num">{{ invoice.credits|floatformat:2 }} €</td>
+                <td class="num">{{ invoice.paid_to_date|floatformat:2 }} €</td>
+                <td class="num">{{ invoice.balance|floatformat:2 }} €</td>
+                <td>{{ invoice.label }}{% if invoice.is_overdue %} · Kavēts{% endif %}</td>
+              {% else %}
               <td>
                 <div class="cellstack">
                   <strong>{{ invoice.billing_record.member.full_name }}</strong>
@@ -80,6 +115,7 @@
                   <span class="badge badge--sm badge--neutral">Nav izrakstīts</span>
                 {% endif %}
               </td>
+              {% endif %}
             </tr>
           {% empty %}
             <tr><td colspan="9" class="muted" style="text-align:center;padding:22px">Šajā skatā nav rēķinu.</td></tr>

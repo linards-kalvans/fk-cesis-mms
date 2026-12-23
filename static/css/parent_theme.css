@@ -1586,3 +1586,27 @@ h1, h2, h3 {
     grid-template-columns: 1fr;
   }
 }
+
+/* Delivered TEST invoices and the family's EUR totals. */
+.fk-family-summary {
+  background: var(--fk-blue);
+  color: var(--fk-white);
+  padding: 20px;
+  border-radius: var(--fk-radius-lg);
+}
+.fk-family-summary h3 { margin: 0; color: inherit; }
+.fk-family-summary p { margin: 0; font-size: 14px; line-height: 1.5; }
+.fk-payment-label { font-weight: 700; color: var(--fk-blue); }
+.fk-invoice-amounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 32px;
+  border-top: 1px solid var(--fk-border);
+  padding-top: 14px;
+}
+.fk-invoice-amounts dt { font-size: 14px; }
+.fk-invoice-amounts dd { margin: 4px 0 0; font-size: 18px; font-weight: 700; }
+.fk-family-summary .fk-invoice-amounts dd { font-size: 22px; }
+.fk-native-invoice .fk-invoice-meta { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.fk-native-invoice .fk-invoice-meta span { display: inline-block; }
+.fk-native-invoice { min-width: 0; overflow-wrap: anywhere; }

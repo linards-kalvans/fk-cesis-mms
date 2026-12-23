@@ -364,6 +364,73 @@ def test_push_endpoint_is_a_noop_for_an_already_synced_record(
     ).exists()
 
 
+def test_push_endpoint_reports_an_inflight_push_without_reenqueueing(
+    client, signed_application, default_plan
+):
+    """A committed pending claim must not be re-enqueued (the worker would
+    no-op) and must not claim a push started again."""
+    from django.contrib.auth.models import User
+
+    from apps.billing.models import BillingRecord
+    from apps.core.models import AuditEvent
+
+    admin_user = User.objects.create_superuser(
+        username="pusher_pending", email="pp@example.lv", password="x"
+    )
+    record = BillingRecord.objects.create(
+        member=signed_application.approved_member,
+        plan=default_plan,
+        season=default_plan.season,
+        base_amount=Decimal("300.00"),
+        final_amount=Decimal("300.00"),
+        status=BillingRecord.Status.CONFIRMED,
+        external_status="pending",
+    )
+    client.force_login(admin_user)
+    push_url = reverse("admin:billing_billingrecord_push", args=[record.pk])
+    with patch("apps.integrations.tasks.enqueue_push_billing_record") as enqueue:
+        response = client.post(push_url, follow=True)
+    assert response.status_code == 200
+    enqueue.assert_not_called()
+    assert "Rēķinu izrakstīšana jau notiek." in response.content.decode()
+    assert not AuditEvent.objects.filter(
+        action=str(AuditEvent.Action.BILLING_PUSH_TRIGGERED),
+        target_id=str(record.pk),
+    ).exists()
+
+
+def test_billing_page_shows_a_syncing_hint_for_a_pending_record(
+    client, signed_application, default_plan
+):
+    """The Hub must not offer a push button for a record whose worker claim is
+    already committed; it shows the in-progress state instead."""
+    from django.contrib.auth.models import User
+
+    from apps.billing.models import BillingRecord
+
+    admin_user = User.objects.create_superuser(
+        username="pending_viewer", email="pv@example.lv", password="x"
+    )
+    BillingRecord.objects.create(
+        member=signed_application.approved_member,
+        plan=default_plan,
+        season=default_plan.season,
+        base_amount=Decimal("300.00"),
+        final_amount=Decimal("300.00"),
+        status=BillingRecord.Status.CONFIRMED,
+        external_status="pending",
+    )
+    client.force_login(admin_user)
+    body = client.get(
+        reverse(
+            "admin_hub:billing",
+            args=[signed_application.pk],
+        )
+    ).content.decode()
+    assert "Rēķini tiek sinhronizēti…" in body
+    assert "Izrakstīt rēķinus" not in body
+
+
 def test_next_season_action_is_disabled_without_a_current_record(
     client, reviewer, signed_application
 ):

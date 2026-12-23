@@ -2,7 +2,7 @@
 {% load hub_tags %}
 
 {% block hub_title %}FK Cēsis Admin — {{ member.full_name }} · Maksājumi{% endblock %}
-{% block hub_page_class %}hub-page--flush{% endblock %}
+{% block hub_page_class %}hub-page--flush invoice-page{% endblock %}
 {% block hub_steprail %}{% include "admin_hub/_step_rail.html" %}{% endblock %}
 
 {% block hub_content %}
@@ -28,6 +28,7 @@
   <div class="split-side">
     <div class="stack">
 
+      {% if not native_series_enabled %}
       <section class="card">
         <div class="card__head">
           <span class="card__step">6</span>
@@ -49,7 +50,12 @@
                   {% for invoice in invoices %}
                     <tr>
                       <td class="strong">{{ invoice.sequence }}</td>
-                      <td>{{ invoice.due_date|date:"d.m.Y" }}</td>
+                      <td>
+                        {{ invoice.due_date|date:"d.m.Y" }}
+                        {% if invoice.is_due_date_rolled %}
+                          <div class="hint">par {{ invoice.covered_month|date:"F Y" }}</div>
+                        {% endif %}
+                      </td>
                       <td class="num">{{ invoice.amount }} €</td>
                       <td class="num">{{ invoice.paid_to_date }} €</td>
                       <td class="num">{{ invoice.balance|default:invoice.amount }} €</td>
@@ -78,7 +84,7 @@
             <h3 class="anton" style="margin-bottom:10px">Rēķinu priekšskatījums</h3>
             <div class="callout" style="margin-bottom:14px">
               <span class="callout__icon">i</span>
-              <span>Rēķini vēl nav izveidoti Invoice Ninja. Pēc izrakstīšanas šis priekšskatījums kļūs par rēķinu sarakstu.</span>
+              <span>Rēķini vēl nav izveidoti Invoice Ninja. Pēc izrakstīšanas šis priekšskatījums kļūs par rēķinu sarakstu. Ja kāds no šiem termiņiem jau ir pagājis, izrakstīšanas brīdī tas tiks pārcelts uz nākamo maksājuma dienu, tāpēc faktiskie termiņi var atšķirties no šeit redzamajiem.</span>
             </div>
             <div class="tablewrap">
               <table class="grid">
@@ -110,8 +116,12 @@
           <div class="card__foot">
             <span class="hint">Ieraksta stāvoklis: {{ record.get_status_display }}</span>
             <span class="card__spacer"></span>
-            {% if record.external_status == "synced" %}
+            {% if legacy_billing_blocked %}
+              <span class="hint">Invoice Ninja darbības ir apturētas.</span>
+            {% elif record.external_status == "synced" %}
               <span class="hint">Rēķini jau ir izrakstīti.</span>
+            {% elif record.external_status == "pending" %}
+              <span class="hint">Rēķini tiek sinhronizēti…</span>
             {% else %}
               <form method="post" action="{% url 'admin:billing_billingrecord_push' record.pk %}?next={{ request.path|urlencode }}">
                 {% csrf_token %}
@@ -122,6 +132,222 @@
           </div>
         {% endif %}
       </section>
+      {% endif %}
+
+      {% if native_panel %}
+        {% comment %}
+        Native invoicing for this one record. Issuance and
+        delivery stay in apps.billing; every link here is application-scoped
+        and capability-gated, and the persisted document/attempt rows are the
+        only status shown.
+        {% endcomment %}
+        <section class="card">
+          <div class="card__head">
+            <span class="card__step">6</span>
+            <h2 class="anton">Vietējie {% if not local_billing_enabled %}TEST {% endif %}rēķini</h2>
+            <span class="badge badge--sm badge--neutral" style="margin-left:auto">Sērija {{ native_series }}</span>
+          </div>
+          <div class="card__body">
+            {% if not local_billing_enabled %}
+            <div class="callout" style="margin-bottom:14px">
+              <span class="callout__icon">i</span>
+              <span>
+                Vietējie, sintētiskie testa rēķini: viens ne-mainīgs PDF par vienu
+                pārklāto mēnesi. Tie nav nodokļu dokumenti un netiek sūtīti īstam
+                adresātam.
+              </span>
+            </div>
+            {% endif %}
+
+            {% if native_months %}
+              <form method="get" action="{{ native_preview_url }}" class="toolbar" style="margin-bottom:16px">
+                <div class="field-inline">
+                  <label for="native-month">Pārklātais mēnesis</label>
+                  <select name="month" id="native-month">
+                    {% for month, amount in native_months %}
+                      <option value="{{ month }}">{{ month }} — {{ amount }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+                <button type="submit" class="btn btn-secondary">Priekšskatīt rēķinu</button>
+              </form>
+            {% elif not native_ineligibility_reasons %}
+              <p class="hint" style="margin-bottom:14px">
+                Nav izrakstāmu mēnešu: ierakstam jābūt apstiprinātam un ar
+                neizrakstītiem mēnešiem.
+              </p>
+            {% endif %}
+            {% if native_ineligibility_reasons %}
+              <ul class="hint" style="margin-bottom:14px">
+                {% for month, reason in native_ineligibility_reasons %}
+                  <li>{% if month %}{{ month }} — {% endif %}{{ reason }}</li>
+                {% endfor %}
+              </ul>
+            {% endif %}
+
+            {% if native_documents %}
+              <div class="tablewrap">
+                <table class="grid">
+                  <thead>
+                    <tr>
+                      <th>Numurs</th><th>Mēnesis</th><th class="num">Summa</th>
+                      <th>PDF</th>{% if not local_billing_enabled or native_delivery_enabled %}<th>Piegāde</th>{% endif %}
+                      {% if native_correction_panel %}<th>Korekcija</th>{% endif %}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {% for row in native_documents %}
+                      <tr>
+                        <td class="strong">{{ row.document.number_display }}</td>
+                        <td>{{ row.document.covered_month }}</td>
+                        <td class="num">{{ row.document.amount }} €</td>
+                        <td>{% include "admin_hub/_invoice_pdf.html" with href=row.download_url number=row.document.number_display label="Lejupielādēt PDF" only %}</td>
+                        {% if not local_billing_enabled or native_delivery_enabled %}
+                        <td>
+                          {% if row.attempt %}
+                            <span class="badge badge--sm badge--neutral" data-delivery-status="{{ row.attempt.status }}">
+                              {{ row.attempt.delivery_label }} ({{ row.attempt.status }})
+                            </span>
+                          {% endif %}
+                          {% if row.delivery_url %}
+                            <a class="btn btn-secondary btn-sm" href="{{ row.delivery_url }}">{% if local_billing_enabled and not row.attempt %}Nosūtīt rēķinu{% else %}Piegādes vēsture{% endif %}</a>
+                          {% else %}
+                            <span class="hint">Nav piegādes tiesību</span>
+                          {% endif %}
+                        </td>
+                        {% endif %}
+                        {% if native_correction_panel %}
+                          <td>
+                            {% if row.correction_url %}
+                              <a class="btn btn-secondary btn-sm" href="{{ row.correction_url }}">Korekcija</a>
+                            {% endif %}
+                          </td>
+                        {% endif %}
+                      </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+            {% else %}
+              <p class="hint">Neviens {% if not local_billing_enabled %}testa {% endif %}rēķins vēl nav izrakstīts.</p>
+            {% endif %}
+            {% if native_termination_url %}
+              <p class="hint" style="margin-top:12px">
+                <a class="btn btn-secondary btn-sm" href="{{ native_termination_url }}">Pārtraukšanas korekcija</a>
+              </p>
+            {% endif %}
+          </div>
+        </section>
+      {% endif %}
+
+      {% if native_correction_panel and not native_panel %}
+        <section class="card">
+          <div class="card__head">
+            <span class="card__step">6</span>
+            <h2 class="anton">{% if local_billing_enabled %}Rēķinu korekcijas{% else %}TEST rēķinu korekcijas{% endif %}</h2>
+          </div>
+          <div class="card__body">
+            <div class="callout" style="margin-bottom:14px">
+              <span class="callout__icon">i</span>
+              <span>
+                Sagatavojiet un apstipriniet {% if not local_billing_enabled %}TEST {% endif %}rēķinu un pārtraukšanas korekcijas.
+              </span>
+            </div>
+            {% if native_correction_documents %}
+              <div class="tablewrap">
+                <table class="grid">
+                  <thead>
+                    <tr><th>Numurs</th><th>Mēnesis</th><th>Korekcija</th></tr>
+                  </thead>
+                  <tbody>
+                    {% for row in native_correction_documents %}
+                      <tr>
+                        <td class="strong">{{ row.document.number_display }}</td>
+                        <td>{{ row.document.covered_month }}</td>
+                        <td><a class="btn btn-secondary btn-sm" href="{{ row.correction_url }}">Korekcija</a></td>
+                      </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+            {% else %}
+              <p class="hint">Nav {% if not local_billing_enabled %}TEST {% endif %}rēķinu, kuriem veikt korekciju.</p>
+            {% endif %}
+            {% if native_termination_url %}
+              <p class="hint" style="margin-top:12px">
+                <a class="btn btn-secondary btn-sm" href="{{ native_termination_url }}">Pārtraukšanas korekcija</a>
+              </p>
+            {% endif %}
+          </div>
+        </section>
+      {% endif %}
+
+      {% for season in correction_seasons %}
+        <section class="card">
+          <div class="card__head">
+            <h2 class="anton">Rēķinu korekcijas · {{ season.record.season }}</h2>
+          </div>
+          <div class="card__body">
+            {% for document in season.documents %}
+              <p>{{ document.number_display }} · {{ document.covered_month }}
+                <a class="btn btn-secondary btn-sm" href="{% url 'admin_hub:native-correction' application.pk document.pk %}">Korekcija</a>
+              </p>
+            {% endfor %}
+            {% if season.can_terminate %}
+              <a class="btn btn-secondary btn-sm" href="{% url 'admin_hub:native-termination-correction' application.pk season.record.pk %}">Pārtraukšanas korekcija</a>
+            {% endif %}
+          </div>
+        </section>
+      {% endfor %}
+
+      {% if native_recovery_panel and not native_panel %}
+        {% comment %}
+        Narrow discovery for recovery-only staff: delivery history of issued
+        invoices with an existing attempt, while delivery is enabled. No issuance preview, no initial send and no PDF link.
+        {% endcomment %}
+        <section class="card">
+          <div class="card__head">
+            <span class="card__step">6</span>
+            <h2 class="anton">Piegādes vēsture</h2>
+          </div>
+          <div class="card__body">
+            <div class="callout" style="margin-bottom:14px">
+              <span class="callout__icon">i</span>
+              <span>
+                Tikai rēķini, kuriem jau reģistrēts piegādes mēģinājums. Piegādes vēsture un iznākuma atzīmes ir redzamas bez
+                izrakstīšanas un sūtīšanas tiesībām.
+              </span>
+            </div>
+            <div class="tablewrap">
+              <table class="grid">
+                <thead>
+                  <tr>
+                    <th>Numurs</th><th>Mēnesis</th><th class="num">Summa</th>
+                    <th>Piegāde</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for row in native_recovery_documents %}
+                    <tr>
+                      <td class="strong">{{ row.document.number_display }}</td>
+                      <td>{{ row.document.covered_month }}</td>
+                      <td class="num">{{ row.document.amount }} €</td>
+                      <td>
+                        {% if row.attempt %}
+                          <span class="badge badge--sm badge--neutral" data-delivery-status="{{ row.attempt.status }}">
+                            {{ row.attempt.delivery_label }} ({{ row.attempt.status }})
+                          </span>
+                        {% endif %}
+                        <a class="btn btn-secondary btn-sm" href="{{ row.delivery_url }}">Piegādes vēsture</a>
+                      </td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      {% endif %}
 
       <section class="card {% if not record %}card--locked{% endif %}">
         <div class="card__head {% if not record %}card__head--locked{% endif %}">

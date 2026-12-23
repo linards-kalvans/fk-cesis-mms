@@ -1,0 +1,9 @@
+<div class="payment-details" style="overflow-wrap:anywhere;line-height:1.55;margin:.4rem 0">
+{% if details %}
+  <div><strong>Maksātājs</strong> <bdi{% if details.payer %} data-receipt-text{% endif %}>{{ details.payer|default:"Nav norādīts" }}</bdi></div>
+  <div><strong>Mērķis</strong> <bdi{% if details.purpose %} data-receipt-text{% endif %}>{{ details.purpose|default:"Nav norādīts" }}</bdi></div>
+  <div><strong>Konts</strong> <bdi>{{ details.account|default:"Nav norādīts" }}</bdi></div>
+{% else %}
+  <span class="muted">Maksātāja dati un maksājuma mērķis nav pieejami.</span>
+{% endif %}
+</div>

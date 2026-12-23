@@ -1,0 +1,118 @@
+{% extends "admin_hub/base_hub.html" %}
+{% block hub_page_class %}finance{% endblock %}
+{% block hub_title %}Karantīna · FK Cēsis{% endblock %}
+{% block hub_content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">Karantīnas ieraksts #{{ row.pk }}</h1>
+    <p class="page-sub">{% if not local_billing_enabled %}TEST · {% endif %}{{ row.source }} · Reģistrēts {{ row.created_at|date:"d.m.Y H:i" }}</p>
+  </div>
+  <a class="btn btn-secondary" href="{% url 'admin_hub:native-statement-import' %}?status={% if closed %}history{% else %}open{% endif %}#quarantine">Atpakaļ uz sarakstu</a>
+</div>
+{% if error %}<p class="callout callout--danger" role="alert">{{ error }}</p>{% endif %}
+<section class="card"><div class="card__body">
+  <h2>{{ row.amount|floatformat:2 }} {{ row.currency }}</h2>
+  {% if row.value_date %}<p>Vērtības datums: {{ row.value_date|date:"d.m.Y" }}</p>{% endif %}
+  <p>{% include "admin_hub/_statement_reason.html" with reason=row.reason only %}</p>
+  {% include "admin_hub/_payment_details.html" with details=row.bank_details only %}
+  <details><summary>Darījuma atsauce</summary>{{ row.reference }}</details>
+  {% for original in originals %}
+    <a class="btn btn-secondary" href="{% url 'admin_hub:native-statement-original' original.pk %}">Lejupielādēt izrakstu #{{ original.statement_id }}</a>
+  {% empty %}<p class="muted">Saistītais izraksts nav pieejams.</p>{% endfor %}
+</div></section>
+{% if plan %}
+<section class="card"><div class="card__body">
+  <h2>Pārbaudiet lēmumu</h2>
+  <p><strong>{{ label }}</strong></p>
+  {% if plan.receipt %}<p>Ieņēmums #{{ plan.receipt }}. Jauns ieņēmums netiks izveidots.</p>{% endif %}
+  {% if plan.source %}<p>{{ plan.source }} · {{ plan.reference }} · {{ plan.value_date }} · {{ plan.amount }} EUR</p>{% endif %}
+  {% if plan.action == 'record' %}
+    <p>Tiks izveidots jauns nesadalīts ieņēmums. Pārbaudiet, vai maksājums jau nav reģistrēts.</p>
+    {% if plan.matches %}<p class="callout callout--warn">Iespējama sakritība. Šajā datumā tāda pati summa ir ieņēmumiem #{{ plan.matches|join:", #" }}. Ja tas ir tas pats maksājums, atgriezieties un saistiet to.</p>{% endif %}
+  {% elif plan.action == 'defer' %}<p>Ieraksts paliks neizskatīto sarakstā.</p>
+  {% elif plan.action == 'ignore' %}<p>Ieraksts tiks slēgts, nemainot ieņēmumus.</p>{% endif %}
+  <p>Pamatojums: {{ plan.reason }}</p>
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="intent" value="confirm">
+    <input type="hidden" name="token" value="{{ token }}">
+    {% if plan.source %}
+      <p><label><input type="checkbox" name="verified" value="yes" required> Pārbaudīju datumu, summu un darījumu bankas izrakstā un grāmatvedībā. Maksājums netiks uzskaitīts divreiz.</label></p>
+    {% endif %}
+    <button class="btn btn-primary" type="submit">Apstiprināt lēmumu</button>
+    <a class="btn btn-secondary" href="{{ request.path }}">Atgriezties</a>
+  </form>
+</div></section>
+{% elif not closed %}
+<section class="card"><div class="card__body">
+  <h2>Izskatīt ierakstu</h2>
+  <p>Pārbaudiet maksājumu grāmatvedības datos. Slēgtu ierakstu vairs nevar mainīt.</p>
+  {% if money and not candidates %}<p class="muted">Nav atbilstoša ieņēmuma, ko varētu saistīt ar šo ierakstu.</p>{% endif %}
+  {% if money and not sources %}<p class="muted">Šim ierakstam nav pieejama jauna ieņēmuma reģistrācija.</p>{% endif %}
+  <form method="post" id="review-form">
+    {% csrf_token %}
+    <input type="hidden" name="intent" value="preview">
+    <label for="action">Darbība</label>
+    <select name="action" id="action" required>
+      <option value="">Izvēlieties darbību</option>
+      {% if sources %}<option value="record">Reģistrēt ieņēmumu</option>{% endif %}
+      {% if candidates %}<option value="link">Saistīt ar esošu ieņēmumu</option>{% endif %}
+      <option value="defer">Atlikt</option>
+      <option value="ignore">Ignorēt</option>
+    </select>
+    {% if sources %}
+    <div data-action="record">
+      <p>Izmantojiet tikai neatkarīgi pārbaudītu maksājumu. Ja ieņēmums jau pastāv, izvēlieties saistīšanu.</p>
+      <div class="finance-fields">
+        <label>Manuālais avots<select name="source">{% for key,label in sources.items %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+        <label>Vērtības datums<input type="date" name="value_date" {% if row.value_date %}value="{{ row.value_date|date:'Y-m-d' }}" readonly{% endif %}></label>
+        <label>Unikāla {% if not local_billing_enabled %}TEST {% endif %}atsauce<input name="reference" {% if not local_billing_enabled %}placeholder="fixture:…" {% endif %}maxlength="255" autocomplete="off"></label>
+      </div>
+    </div>
+    {% endif %}
+    {% if candidates %}
+    <div data-action="link">
+      <p>Izvēlieties pārbaudīto ieņēmumu ar tādu pašu summu. Sakritība pēc summas vien nav pietiekama.</p>
+      <label>Ieņēmums<select name="receipt">
+        <option value="">Izvēlieties ieņēmumu</option>
+        {% for item in candidates %}<option value="{{ item.pk }}">#{{ item.pk }} · {{ item.value_date|date:"d.m.Y" }} · {{ item.amount }} EUR · {{ item.source }} · {{ item.reference }}</option>{% endfor %}
+      </select></label>
+    </div>
+    {% endif %}
+    <p><label>Pamatojums (bez personas un bankas datiem)
+      <input name="reason" required maxlength="300" autocomplete="off">
+    </label></p>
+    <button class="btn btn-primary" type="submit">Priekšskatīt lēmumu</button>
+  </form>
+</div></section>
+{% endif %}
+{% if events %}
+<section class="card"><div class="card__body">
+  <h2>Lēmumu vēsture</h2>
+  {% for event in events %}
+    <p><strong>{{ event.get_action_display }}</strong> · {{ event.created_at|date:"d.m.Y H:i" }} · {{ event.actor.get_username }}</p>
+    <p>{{ event.reason }}</p>
+    {% if event.receipt_id and can_read %}<a class="btn btn-secondary" href="{% url 'admin_hub:native-reconciliation' %}?receipt={{ event.receipt_id }}">Ieņēmums #{{ event.receipt_id }}</a>{% endif %}
+  {% endfor %}
+</div></section>
+{% endif %}
+{% endblock %}
+{% block hub_scripts %}
+<script>
+(function () {
+  const action = document.getElementById('action');
+  if (!action) return;
+  function showFields() {
+    document.querySelectorAll('#review-form [data-action]').forEach(section => {
+      section.hidden = section.dataset.action !== action.value;
+      section.querySelectorAll('select,input').forEach(field => {
+        field.disabled = section.hidden;
+        field.required = !section.hidden;
+      });
+    });
+  }
+  action.addEventListener('change', showFields);
+  showFields();
+})();
+</script>
+{% endblock %}

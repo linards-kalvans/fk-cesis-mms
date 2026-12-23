@@ -1,23 +1,43 @@
-{% comment %} Installment schedule preview. Shared by step 5 (agreement page,
-   where the plan must be set before signing) and step 6 (billing page), so
-   the same plan and month render the same rows on both. Expects `schedule`
-   as a list of (due_date, amount) pairs — see views._plan_preview. {% endcomment %}
+{% comment %} Installment rows for the agreement card. Shared by step 5's
+   planned state and its real-invoice state, so the two can never show
+   different numbers for the same member. Expects `schedule` — rows exposing
+   `due_date`, `amount`, `covered_month` and `is_due_date_rolled` (see
+   views._plan_preview) — plus `schedule_is_actual`. The first column is the
+   month the installment pays for, which is the snapshotted covered month, NOT
+   the due date: past-due catch-up moves due dates and several installments can
+   share one catch-up date. {% endcomment %}
 {% if schedule %}
   <div>
     <div class="row" style="justify-content:space-between;margin-bottom:10px">
-      <strong style="color:var(--fk-blue)">Aprēķinātais grafiks</strong>
+      <strong style="color:var(--fk-blue)">{% if schedule_is_actual %}Rēķinu termiņi{% else %}Aprēķinātais grafiks{% endif %}</strong>
       <span class="muted" style="font-weight:600">{{ schedule|length }} daļas</span>
     </div>
     <div class="sched">
-      {% for due_date, amount in schedule %}
+      {% for row in schedule %}
         <div class="schedrow">
           <span class="schedrow__seq">{{ forloop.counter }}</span>
-          <span>{{ due_date|date:"F Y" }}</span>
-          <span class="muted">termiņš {{ due_date|date:"d.m.Y" }}</span>
-          <span class="schedrow__amt">{{ amount }} €</span>
+          <span>{{ row.covered_month|default:row.due_date|date:"F Y" }}</span>
+          <span class="muted">termiņš {{ row.due_date|date:"d.m.Y" }}</span>
+          <span class="schedrow__amt">{{ row.amount }} €</span>
         </div>
       {% endfor %}
     </div>
+    {% if schedule_is_actual %}
+      <p class="hint">
+        Pirmā kolonna ir mēnesis, par kuru rēķins izrakstīts; termiņš ir
+        faktiskā apmaksas diena. Kavētiem maksājumiem termiņš var būt pārcelts
+        uz vēlāku mēnesi.
+      </p>
+      {% if schedule_has_cancelled %}
+        <p class="hint">Atceltie rēķini šajā sarakstā nav iekļauti.</p>
+      {% endif %}
+    {% else %}
+      <p class="hint">
+        Grafiks ir aprēķins. Ja kāds no šiem termiņiem jau ir pagājis,
+        izrakstīšanas brīdī tas tiks pārcelts uz nākamo maksājuma dienu, tāpēc
+        faktiskie termiņi var atšķirties no šeit redzamajiem.
+      </p>
+    {% endif %}
   </div>
 {% else %}
   <p class="hint">Izvēlieties plānu un pirmo mēnesi, lai redzētu grafiku.</p>

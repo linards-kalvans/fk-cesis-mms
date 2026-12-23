@@ -9,11 +9,12 @@ This repository builds the application image. The `fk-cesis` infrastructure repo
 - Production tag: `main`
 - Immutable release tags: `<major>.<minor>`, for example `0.42`
 
-The Dockerfile pins the Python 3.14/Bookworm base by digest for both builder and
-runtime. CI scans the built final image before registry login/promotion and gates
+The [Dockerfile](../Dockerfile#L14) uses the mutable `python:3.14-slim-trixie` tag
+for both builder and runtime by default. CI pulls the base image on each build,
+so rebuilding the same commit can pick up a different base image. CI scans the built final image before registry login/promotion and gates
 fixable HIGH/CRITICAL vulnerabilities; unfixed findings remain in its reports.
 Runtime has no pip/ensurepip, uv, mypy or ruff: dependency changes require a new
-image. See [security evidence and handoff](runtime-image-security-2026-11-03.md)
+image. See [security evidence and handoff](archive/evidence/runtime-image-security-2026-11-03.md)
 for the locally verified candidate, remaining risks and publication limitations.
 Both web and qcluster must use the same accepted image reference. Digest rollout
 requires coordinated support in the deployment repository's repository/tag
@@ -70,13 +71,21 @@ A Postgres database must be reachable through `DATABASE_URL`.
 
 ### Agreement platform
 
+New agreements use `AGREEMENT_DOCUMENT_MODE=local` by default. Existing records keep their selected backend. Follow the [local PDF guide](local-agreement-pdfs.md). The following provider settings apply to the DocuSeal integration.
+
 - `AGREEMENT_PROVIDER_MODE=stub|docuseal`
 - `DOCUSEAL_API_URL`
 - `DOCUSEAL_API_KEY`
 - `DOCUSEAL_TEMPLATE_ID`
 - `DOCUSEAL_WEBHOOK_SECRET`
 
+### Native billing
+
+Follow the [local deployment and activation procedure](local-billing.md) before selecting `LOCAL_BILLING_ENABLED=true`. This implies `W2_NATIVE_ONLY=true`. Explicitly disable operations, issuance, delivery and scheduled email for initial deployment. Native-only startup requires `INVOICE_PROVIDER_MODE=stub`, empty Invoice Ninja URL and API key, and `BILLING_AUTOSEND_ENABLED=false`. Keep the [TEST profile](w2-dev-integration.md) separate.
+
 ### Billing / Invoice Ninja
+
+The following settings describe the legacy integration. Supply provider credentials only for authorised legacy use.
 
 - `INVOICE_PROVIDER_MODE=stub|invoiceninja`
 - `INVOICE_NINJA_API_URL`

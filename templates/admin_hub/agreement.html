@@ -241,10 +241,30 @@
                 <div><strong>{{ first_billing_month|default:"—" }}</strong></div>
               </div>
             </div>
-            <p class="hint">
-              Līgums ir parakstīts, tāpēc plāns pieder maksājumu ierakstam.
-              <a href="{% url 'admin_hub:billing' application.pk %}" style="text-decoration:underline">Mainīt 6. solī →</a>
-            </p>
+            {% if plan_change_url %}
+              {% comment %} Step 6 is invoices-only, so the locked plan's own
+                 control is the record's reassignment form (the endpoint
+                 _billing_change_route resolves). The link carries a `next`
+                 back here, which the form — having no action attribute —
+                 reposts along with its own POST body. This is the only branch
+                 that may claim a signature: the view empties the URL for every
+                 other agreement state. {% endcomment %}
+              <p class="hint">
+                Līgums ir parakstīts, tāpēc plāns pieder maksājumu ierakstam.
+                <a href="{{ plan_change_url }}" style="text-decoration:underline">Pārpiešķirt norēķinu ierakstu →</a>
+              </p>
+            {% else %}
+              {% comment %} Why the plan cannot change here: a confirmed record,
+                 invoices already issued or e-mailed, a push in flight, a
+                 terminal agreement state, or missing billing rights. One
+                 string, decided by the view — never a second rule in markup. {% endcomment %}
+              <p class="hint">{{ plan_change_blocked_reason }}</p>
+              {% if plan_change_recreate_url %}
+                <p class="hint">
+                  <a href="{{ plan_change_recreate_url }}" style="text-decoration:underline">Atjaunot ierakstu pilnajā administrācijā →</a>
+                </p>
+              {% endif %}
+            {% endif %}
           {% endif %}
 
           {% include "admin_hub/_schedule_preview.html" %}
@@ -399,7 +419,9 @@
                     </div>
                   </div>
 
-                  {% if discontinuation_invoices %}
+                  {% if local_billing_enabled %}
+                    <p class="hint" style="margin-top:10px">Pēc dalības pārtraukšanas veiciet rēķinu korekcijas sadaļā “Maksājumi”, izvēloties “Pārtraukšanas korekcija”.</p>
+                  {% elif discontinuation_invoices %}
                     <div class="tablewrap tablewrap--lifecycle" role="region" aria-label="Dalības pārtraukšanai atlasāmo rēķinu tabula" tabindex="0" style="margin-top:14px">
                       <table class="table lifecycle-table">
                         <thead>
@@ -458,7 +480,7 @@
                   {% endif %}
 
                   <div class="row" style="margin-top:12px">
-                    <button type="submit" name="action" value="discontinue_member" class="btn btn-danger-outline">Pārtraukt dalību un norēķinus</button>
+                    <button type="submit" name="action" value="discontinue_member" class="btn btn-danger-outline">Pārtraukt dalību{% if not local_billing_enabled %} un norēķinus{% endif %}</button>
                   </div>
                 </form>
               </div>

@@ -1,0 +1,151 @@
+{% extends "admin_hub/base_hub.html" %}
+{% block hub_page_class %}invoice-page{% endblock %}
+
+{% block hub_title %}FK Cēsis Admin — {{ member.full_name }} · Rēķina korekcija{% endblock %}
+
+{% block hub_content %}
+  <div class="crumbs">
+    <a href="{% url 'admin_hub:queue' %}">← Pieteikumu rinda</a><span>/</span>
+    <a href="{{ billing_url }}">{{ member.full_name }}</a><span>/</span>
+    <span>Rēķina korekcija</span>
+  </div>
+
+  <div class="page-head" style="margin-bottom:16px">
+    <div>
+      <h1 class="page-title">{{ member.full_name }} · Rēķina korekcija</h1>
+      <p class="page-sub">
+        Vietējais {% if not local_billing_enabled %}TEST {% endif %}rēķins <strong>{{ document.number_display }}</strong>
+        · pārklātais mēnesis <strong>{{ document.covered_month }}</strong>
+        · sākotnējā summa <strong>{{ document.amount }} {{ currency }}</strong>
+      </p>
+    </div>
+  </div>
+
+  <section class="card">
+    <div class="card__head">
+      <span class="card__step">6</span>
+      <h2 class="anton">Nemainīgais oriģināls</h2>
+    </div>
+    <div class="card__body">
+      <table class="grid">
+        <tbody>
+          <tr><th>Numurs</th><td>{{ document.number_display }}</td></tr>
+          <tr><th>Pārklātais mēnesis</th><td>{{ document.covered_month }}</td></tr>
+          <tr><th>Sākotnējā summa</th><td>{{ document.amount }} {{ currency }}</td></tr>
+          <tr><th>SHA-256</th><td>{{ document.sha256 }}</td></tr>
+          <tr>
+            <th>Atlikums</th>
+            <td>
+              {% if balance.verified %}
+                {{ balance.outstanding_text }} ({{ balance.outstanding_display }})
+                {% if balance.reserved_text %}<br><small>Rezervēti līdz valutēšanas datumam · {{ balance.reserved_text }} {{ currency }}</small>{% endif %}
+              {% else %}
+                {{ balance.display }}
+              {% endif %}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="hint">
+        {% include "admin_hub/_invoice_pdf.html" with href=pdf_url number=document.number_display label="Lejupielādēt oriģinālo PDF" only %}
+      </p>
+    </div>
+  </section>
+
+  {% if preview %}
+    <section class="card" style="margin-top:16px">
+      <div class="card__head">
+        <h2 class="anton">Korekcijas priekšskatījums</h2>
+      </div>
+      <div class="card__body">
+        <table class="grid">
+          <tbody>
+            <tr><th>Darbība</th><td>{{ preview.kind_label }}</td></tr>
+            <tr><th>Summa</th><td>{{ preview.amount_text }} {{ preview.currency }} ({{ preview.amount_display }})</td></tr>
+            <tr><th>Pašreizējais verificētais atlikums</th><td>{{ preview.current_balance_text }} {{ preview.currency }} ({{ preview.current_balance_display }})</td></tr>
+            <tr><th>Rezultāts</th><td>{{ preview.result_label }}</td></tr>
+            <tr><th>Atlikums pēc darbības</th><td>{{ preview.resulting_balance_text }} {{ preview.currency }} ({{ preview.resulting_balance_display }})</td></tr>
+            <tr><th>Iemesls</th><td>{{ preview.reason }}</td></tr>
+          </tbody>
+        </table>
+        <form method="post" action="{{ correction_url }}" data-d4-confirm>
+          {% csrf_token %}
+          <input type="hidden" name="preview_token" value="{{ preview.token }}">
+          <button type="submit" name="intent" value="confirm" class="btn btn-red">Apstiprināt korekciju</button>
+        </form>
+      </div>
+    </section>
+  {% elif correction %}
+    <section class="card" style="margin-top:16px">
+      <div class="card__head">
+        <h2 class="anton">Korekcija reģistrēta</h2>
+      </div>
+      <div class="card__body">
+        <p>Korekcija #{{ correction.pk }} ({{ correction.get_kind_display }}) — {{ correction.amount }} {{ currency }}.</p>
+        {% if committed_balance %}
+          <p>
+            Atlikums pēc apstiprināšanas:
+            {% if committed_balance.verified %}
+              {{ committed_balance.outstanding_text }} ({{ committed_balance.outstanding_display }})
+            {% else %}
+              {{ committed_balance.display }}
+            {% endif %}
+          </p>
+        {% endif %}
+      </div>
+    </section>
+  {% else %}
+    <section class="card" style="margin-top:16px">
+      <div class="card__head">
+        <h2 class="anton">Jauna korekcija</h2>
+      </div>
+      <div class="card__body">
+        <form method="post" action="{{ correction_url }}" data-d4-preview>
+          {% csrf_token %}
+          <div class="f">
+            <label for="correction-kind">Darbība</label>
+            <select name="kind" id="correction-kind">
+              <option value="credit" {% if kind == "credit" %}selected{% endif %}>Kredīts</option>
+              <option value="void" {% if kind == "void" %}selected{% endif %}>Anulēšana</option>
+            </select>
+          </div>
+          <div class="f">
+            <label for="correction-amount">Summa</label>
+            <input type="text" name="amount" id="correction-amount" value="{{ amount }}"{% if local_billing_enabled %} aria-describedby="correction-amount-help"{% endif %}>
+            {% if local_billing_enabled %}
+              <p class="hint" id="correction-amount-help">Anulēšanai ievadiet pilnu rēķina summu.</p>
+            {% endif %}
+          </div>
+          <div class="f">
+            <label for="correction-reason">Iemesls</label>
+            <textarea name="reason" id="correction-reason">{{ reason }}</textarea>
+          </div>
+          {% if local_billing_enabled %}
+            <div class="f">
+              <label>
+                <input type="checkbox" name="unpaid_confirmed" value="yes" required>
+                Pārbaudīju maksājumus un apstiprinu, ka par šo rēķinu nav saņemts maksājums.
+              </label>
+            </div>
+          {% endif %}
+          <button type="submit" name="intent" value="preview" class="btn btn-secondary">Priekšskatīt</button>
+        </form>
+      </div>
+    </section>
+  {% endif %}
+
+  {% if existing_corrections %}
+    <section class="card" style="margin-top:16px">
+      <div class="card__head">
+        <h2 class="anton">Esošās korekcijas</h2>
+      </div>
+      <div class="card__body">
+        <ul>
+          {% for item in existing_corrections %}
+            <li>{{ item.pk }} — {{ item.get_kind_display }} — {{ item.amount }} {{ currency }}</li>
+          {% endfor %}
+        </ul>
+      </div>
+    </section>
+  {% endif %}
+{% endblock %}

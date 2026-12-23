@@ -217,6 +217,38 @@ a { color: inherit; text-decoration: none; }
 /* --------------------------------------------------------------- toolbar */
 
 .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.invoice-page .stack { grid-template-columns: minmax(0, 1fr); }
+.invoice-page .card__body > table.grid { min-width: 0; overflow-wrap: anywhere; }
+.invoice-page .card__body > table.grid th { white-space: normal; }
+@media (max-width: 680px) {
+  .invoice-page .field-inline { flex-wrap: wrap; height: auto; }
+  .invoice-page .btn { max-width: 100%; white-space: normal; }
+  .invoice-page .card__head { flex-wrap: wrap; }
+}
+.batch-preview .stack { grid-template-columns: minmax(0, 1fr); }
+.batch-preview .card__foot .btn { max-width: 100%; white-space: normal; }
+.batch-preview .card__foot form { min-width: 0; }
+.batch-table .invoice-pdf { display: flex; width: fit-content; margin-top: 6px; }
+.batch-all:not([hidden]) { display: inline-flex; gap: 8px; align-items: center; min-height: 44px; cursor: pointer; }
+.batch-all input { width: 18px; height: 18px; accent-color: var(--fk-blue); }
+.field-inline.batch-month select { appearance: auto; padding-right: 4px; }
+.field-inline.batch-month select:focus-visible { outline: 2px solid var(--draft); }
+@media (max-width: 960px) {
+  .batch-month { height: auto; min-height: 44px; flex-wrap: wrap; padding: 6px 12px; }
+  table.grid.batch-table, .batch-table :is(tbody, tfoot, tr) { display: block; min-width: 0; }
+  .batch-table thead, .batch-table tfoot td:empty { display: none; }
+  .batch-table tr { padding: 10px 0; border-top: 1px solid var(--line); }
+  table.grid.batch-table td {
+    display: block; padding: 4px 10px; text-align: left; border: 0; overflow-wrap: anywhere;
+  }
+  .batch-table td[data-label]::before {
+    content: attr(data-label); display: inline-block; min-width: 38%; padding-right: 6px;
+    font-size: .82rem; color: var(--muted); font-weight: 500;
+  }
+  .batch-table .badge { white-space: normal; }
+  .batch-table input[type=checkbox] { width: 20px; height: 20px; }
+  .batch-table label { cursor: pointer; }
+}
 .toolbar__spacer { flex: 1 1 auto; }
 
 .field-inline {
@@ -1086,6 +1118,153 @@ pre.corr-msg__note {
   .corr-dialog { width: 96vw; max-height: 92vh; }
   .corr-msg__head { flex-direction: column; }
   .corr-summary { max-width: 100%; }
+}
+
+/* Bank reconciliation, statement review and register */
+.finance .card, .finance .tablecard { margin-bottom: 18px; }
+.finance .card__body { min-width: 0; overflow-wrap: anywhere; }
+.finance h2 { margin: 0 0 14px; }
+.finance h3 { margin: 22px 0 12px; }
+.finance details { font-size: .88rem; color: var(--muted); overflow-wrap: anywhere; }
+.finance summary { cursor: pointer; color: var(--draft); padding: 6px 0; font-weight: 600; }
+.finance .grid { min-width: 0; }
+.finance .grid th { white-space: normal; }
+.finance .grid td { overflow-wrap: anywhere; }
+.finance .grid tbody tr:has(input:checked) { background: var(--soft-blue); }
+.finance .payment-meta, .finance .receipt-line {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 12px 24px;
+  justify-content: space-between; font-variant-numeric: tabular-nums;
+}
+.finance .receipt-line { padding: 16px 0; border-top: 1px solid var(--line); }
+.receipt-line > div { flex: 1 1 260px; min-width: 0; }
+.receipt-line > div > span, .finance [data-search-member] { color: var(--muted); font-weight: 500; }
+.finance .receipt-line:has(.receipt-insight) { align-items: flex-start; }
+.finance .receipt-line:has(.receipt-insight) > :is(strong, span) { padding-top: 11px; }
+.insight-number { display: inline-block; max-width: 100%; }
+.finance .receipt-insight { min-width: 0; font-size: .92rem; line-height: 1.45; }
+.finance .allocation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.finance .receipt-insight .allocation-actions .btn { flex: 1 1 auto; }
+.finance .allocation-actions label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.finance .allocation-actions .muted { flex: 1 1 180px; overflow-wrap: anywhere; }
+.finance .allocation-actions .btn { font-size: .92rem; white-space: normal; }
+.finance .receipt-insight summary {
+  justify-content: space-between; background: var(--soft-blue); border-color: #d8dffa;
+  box-shadow: none; min-height: 44px;
+}
+.receipt-insight summary::after {
+  content: ""; flex: none; width: 7px; height: 7px; margin-right: 3px;
+  border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+.receipt-insight [open] summary::after { transform: rotate(225deg); }
+.receipt-insight summary:focus-visible { outline: 2px solid var(--draft); outline-offset: 2px; }
+.insight-preview { display: block; font-weight: 500; margin-top: 2px; }
+.insight-body { color: var(--text); font-variant-numeric: tabular-nums; }
+.receipt-insight > .insight-body {
+  max-width: 40rem; margin: 12px 0; padding: 14px; background: var(--soft-blue);
+  border: 1px solid #d8dffa; border-radius: 12px;
+}
+.insight-body ul { margin: 0 0 10px; padding-left: 1.2em; list-style: disc; }
+.insight-body dl {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px;
+  margin: 6px 0 0; align-items: baseline;
+}
+.insight-body dd { margin: 0; text-align: right; font-weight: 700; }
+.insight-body dd, .insight-alternative b, .insight-preview b { white-space: nowrap; }
+.insight-alternative { padding-top: 10px; margin-top: 10px; border-top: 1px solid var(--line); }
+.finance .payment-meta strong { color: var(--fk-blue); background: var(--soft-blue); padding: 10px 14px; border-radius: 12px; }
+.finance-fields, .finance form:has(.field-inline) {
+  display: flex; flex-wrap: wrap; align-items: end; gap: 14px;
+}
+.finance .field-inline, .finance-fields label {
+  display: grid; flex: 1 1 160px; min-width: 0; gap: 6px; height: auto;
+  box-shadow: none; padding: 0; border: 0; font-size: .88rem; font-weight: 600;
+}
+.register-periods { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.finance .register-periods summary {
+  padding: 8px 14px; color: var(--fk-blue); font-weight: 700; font-size: 1rem;
+}
+.register-periods summary::after { content: "▾"; }
+.register-periods details[open] { flex-basis: 100%; }
+.register-periods [open] summary::after { content: "▴"; }
+.register-months {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 8px; margin-top: 8px;
+}
+.finance-fields label:last-of-type { flex-basis: 320px; }
+.finance input:not([type=hidden],[type=checkbox]), .finance select {
+  display: block; width: 100%; min-width: 0; min-height: 44px; border: 1px solid var(--line-strong);
+  border-radius: 10px; padding: 10px 12px; font: inherit; color: var(--text); background: white;
+}
+.finance select { appearance: auto; }
+.finance input:focus-visible, .finance select:focus-visible { outline: 2px solid var(--draft); outline-offset: 1px; }
+.finance input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--fk-blue); cursor: pointer; }
+.finance .grid .select-col { width: 92px; white-space: nowrap; text-align: center; }
+.finance .allocations .invoice-description { padding: 0; cursor: pointer; }
+.finance .allocation-summary { font-weight: 700; color: var(--fk-blue); }
+.invoice-description label { display: block; cursor: pointer; padding: 16px 10px; font-weight: 700; }
+.invoice-description span { display: block; margin-top: 3px; }
+.finance .allocations input[name=amount] { max-width: 9rem; text-align: right; margin-left: auto; }
+.finance .allocations input:disabled { background: var(--bg); cursor: default; }
+.finance .allocations input[aria-invalid=true] { border-color: var(--danger); background: var(--danger-bg); }
+.finance [data-allocation-error] { color: var(--danger); font-weight: 600; }
+.finance #d5-invoice-search { margin-top: 6px; max-width: 32rem; scroll-margin-top: 160px; }
+.finance [data-d7-preview] { scroll-margin-top: 156px; }
+.finance [data-d7-reselect], .finance .muted { color: var(--muted); }
+.finance [data-d7-form=confirm] label { display: flex; gap: 10px; align-items: start; padding: 14px; background: var(--warn-bg); border-radius: 12px; }
+.finance [data-d7-form=confirm] input { flex-shrink: 0; }
+.finance .finance-table td { min-width: 7rem; }
+.finance .finance-table td:first-child { width: 18%; }
+.finance form > p:empty:not([data-allocation-error]) { display: none; }
+@media (max-width: 1180px) {
+  .hub-header__inner { flex-wrap: wrap; gap: 8px; }
+  .hub-header__right { margin-left: auto; }
+  .hub-nav { order: 3; display: flex; flex: 1 1 100%; min-width: 0; flex-wrap: wrap; }
+  .hub-nav a { padding: 8px 10px; font-size: .86rem; }
+}
+@media (max-width: 680px) {
+  .hub-header { position: static; }
+  .finance .card__body { padding: 14px; }
+  .finance .receipt-line { gap: 8px; }
+  .finance .field-inline, .finance-fields label { flex-basis: 100%; }
+  .finance .grid td, .finance .grid th { padding: 10px 5px; font-size: .83rem; }
+  .finance .grid th { font-size: .7rem; }
+  .finance .grid.allocations .select-col { width: 54px; }
+  .finance .receipt-line .btn { width: 100%; }
+  .finance .allocations input[name=amount] { width: 5.2rem; padding: 8px 4px; font-size: 1rem; }
+  .finance .invoice-description label { padding: 10px 0; }
+  .finance .finance-table thead { display: none; }
+  .finance .finance-table tr { display: block; padding: 10px 0; border-top: 1px solid var(--line); }
+  .finance .finance-table td[data-label] {
+    display: grid; grid-template-columns: 35% minmax(0,1fr); gap: 8px;
+    width: 100%; padding: 6px 0; border: 0;
+  }
+  .finance-table td[data-label]::before { content: attr(data-label); color: var(--muted); font-weight: 600; }
+  .finance-table td[data-label] > :is(strong,span) { grid-column: 2; }
+  .finance-table td[data-label] br { display: none; }
+  .finance summary { padding: 0; }
+}
+@media (max-width: 520px) {
+  .finance .allocations, .finance .allocations :is(thead,tbody) { display: block; }
+  .finance .allocations tr { display: grid; grid-template-columns: minmax(0,1fr) 32% 28%; align-items: center; }
+  .finance .allocations tr:has(.select-col) { grid-template-columns: 19% minmax(0,1fr) 32%; }
+  .finance .allocations tr:has(.select-col) [data-d5-outstanding] {
+    grid-column: 2; grid-row: 2; text-align: left; padding-top: 0; white-space: normal;
+  }
+  .finance .allocations tr:has(.select-col) [data-d5-outstanding]::before { content: "Atlikums € "; color: var(--muted); font-weight: 400; }
+  .finance .allocations tr:has(.select-col) th:nth-child(3) { display: none; }
+  .finance .allocations tr:has(.select-col) td:is(:first-child,:last-child) { grid-row: span 2; }
+  .finance .allocations td { border: 0; }
+  .finance .allocations td[colspan] { grid-column: 1 / -1; }
+  .finance .allocations tbody tr { border-bottom: 1px solid var(--line); }
+  .finance .allocations .invoice-description label { padding: 10px 5px 0; }
+  .finance .allocations input[name=amount] { width: 100%; }
+  .finance .allocations .num { white-space: normal; }
 }
 
 /* lifecycle action tables + mobile clearance */

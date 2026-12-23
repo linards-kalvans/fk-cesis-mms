@@ -39,8 +39,10 @@ from apps.agreements.services import (
     void_agreement,
 )
 from apps.billing.models import BillingRecord, MembershipPlan
+from apps.billing.controls import BillingPlanningBlocked, safety_blocked_reason, staff_message
 from apps.billing.services import (
     DiscontinuationInvoiceError,
+    NativeInvoiceIssuedSelected,
     PaidInvoiceSelected,
     parse_first_billing_month,
     renew_member_billing,
@@ -57,6 +59,10 @@ from apps.documents.medical_permits import (
     upload_member_medical_permit,
 )
 from apps.integrations import agreement_platform
+from apps.integrations.invoice_platform import (
+    LEGACY_BILLING_DISABLED_MESSAGE,
+    legacy_billing_blocked,
+)
 from apps.integrations.tasks import (
     enqueue_create_agreement_submission,
     enqueue_push_billing_record,
@@ -79,6 +85,10 @@ from apps.members.models import (
     TrainingGroup,
 )
 from apps.members.services import assign_training_group
+from apps.registrations.imported_members import (
+    ImportedMemberMatchError,
+    imported_member_candidate,
+)
 from apps.registrations.models import RegistrationApplication
 from apps.registrations.services import (
     approve_application,
@@ -312,21 +322,39 @@ class GuardianAdmin(admin.ModelAdmin):
         guardian = get_object_or_404(
             Guardian.objects.select_related("parent_account"), pk=guardian_id
         )
+        from apps.billing import native_corrections
+
+        family_corrections = (
+            settings.LOCAL_BILLING_ENABLED and native_corrections.corrections_enabled()
+            and native_corrections.user_can_correct(request.user)
+        )
         # Pop the one-shot inline billing-setup error flash so a subsequent
         # GET (or a successful POST) does not re-render the same error.
         raw_errors = request.session.pop("hub_billing_setup_errors", {}) or {}
         billing_setup_errors = {
             int(pk): msg for pk, msg in raw_errors.items() if str(pk).isdigit()
         }
+        imported_review_ids = set()
+        for application in guardian.applications.filter(
+            status=RegistrationApplication.Status.SUBMITTED
+        ):
+            try:
+                if imported_member_candidate(application) is not None:
+                    imported_review_ids.add(application.pk)
+            except ImportedMemberMatchError:
+                imported_review_ids.add(application.pk)
         context = {
             **self.admin_site.each_context(request),
             "title": f"Ģimenes centrs — {guardian.display_name or guardian.pk}",
             "guardian": guardian,
+            "imported_review_ids": imported_review_ids,
+            "legacy_billing_blocked": legacy_billing_blocked(),
             "action_url": reverse(
                 "admin:members_guardian_family_hub_action", args=[guardian.pk]
             ),
             "hub": build_family_hub_context(
-                guardian, billing_setup_errors=billing_setup_errors
+                guardian, billing_setup_errors=billing_setup_errors,
+                correction_series=settings.NATIVE_INVOICE_SERIES if family_corrections else "",
             ),
             "opts": self.model._meta,
         }
@@ -504,6 +532,13 @@ class GuardianAdmin(admin.ModelAdmin):
             approve_application(
                 application, request.user, training_group=selected_group
             )
+        except ImportedMemberMatchError:
+            self.message_user(
+                request,
+                "Atveriet pieteikuma apstiprināšanu, lai pārbaudītu esošo dalībnieku.",
+                level=messages.ERROR,
+            )
+            return
         except ValueError as exc:
             raw = str(exc)
             if "inactive" in raw:
@@ -656,10 +691,6 @@ class GuardianAdmin(admin.ModelAdmin):
                 latvian = "Izvēlētais norēķinu plāns nav aktīvs."
             elif "first billing month must use YYYY-MM" in raw:
                 latvian = "Pirmajam mēnesim jābūt formātā GGGG-MM."
-            elif "cannot be before cutoff-derived default" in raw:
-                latvian = (
-                    "Izvēlētais mēnesis ir pirms pirmā pieejamā rēķina mēneša."
-                )
             else:
                 # Unmapped errors keep the existing top-level admin message
                 # behavior (out of scope for the inline-error spec).
@@ -891,6 +922,13 @@ class GuardianAdmin(admin.ModelAdmin):
                 level=messages.ERROR,
             )
             return
+        except NativeInvoiceIssuedSelected:
+            self.message_user(
+                request,
+                NativeInvoiceIssuedSelected.staff_message,
+                level=messages.ERROR,
+            )
+            return
         except DiscontinuationInvoiceError as exc:
             self.message_user(request, str(exc), level=messages.ERROR)
             return
@@ -903,20 +941,32 @@ class GuardianAdmin(admin.ModelAdmin):
         record = self._get_guardian_billing_record(
             guardian, request.POST.get("billing_record_id", "")
         )
-        if record.status == BillingRecord.Status.DRAFT:
-            record.status = BillingRecord.Status.CONFIRMED
-            record.save(update_fields=["status", "updated_at"])
-            record_audit_event(
-                action=str(AuditEvent.Action.BILLING_RECORD_CONFIRMED),
-                actor=request.user, request=request, target=record,
-            )
-            self.message_user(request, "Norēķinu ieraksts apstiprināts.")
-        else:
-            self.message_user(
-                request, "Ieraksts jau ir apstiprināts.", level=messages.INFO
-            )
+        # Same row-lock discipline as the billing admin confirm view: a
+        # concurrent draft reassignment either commits first (this confirms its
+        # new amounts) or waits. The status re-read under the lock is what
+        # makes the ordering safe.
+        with transaction.atomic():
+            locked = BillingRecord.objects.select_for_update().get(pk=record.pk)
+            if locked.status == BillingRecord.Status.DRAFT:
+                if reason := safety_blocked_reason():
+                    self.message_user(request, staff_message(reason), level=messages.ERROR)
+                    return
+                locked.status = BillingRecord.Status.CONFIRMED
+                locked.save(update_fields=["status", "updated_at"])
+                record_audit_event(
+                    action=str(AuditEvent.Action.BILLING_RECORD_CONFIRMED),
+                    actor=request.user, request=request, target=locked,
+                )
+                self.message_user(request, "Norēķinu ieraksts apstiprināts.")
+            else:
+                self.message_user(
+                    request, "Ieraksts jau ir apstiprināts.", level=messages.INFO
+                )
 
     def _family_hub_handle_push_billing(self, request, guardian):
+        if legacy_billing_blocked():
+            self.message_user(request, LEGACY_BILLING_DISABLED_MESSAGE, level=messages.ERROR)
+            return
         record = self._get_guardian_billing_record(
             guardian, request.POST.get("billing_record_id", "")
         )
@@ -927,10 +977,22 @@ class GuardianAdmin(admin.ModelAdmin):
                 level=messages.ERROR,
             )
             return
+        if record.external_status == "pending":
+            # The enqueue is a no-op while a claim is committed; do not tell
+            # staff a new push was queued.
+            self.message_user(
+                request,
+                "Rēķinu izrakstīšana jau notiek. Uzgaidiet tās pabeigšanu.",
+                level=messages.INFO,
+            )
+            return
         enqueue_push_billing_record(record.pk)
         self.message_user(request, "Rēķinu izsūtīšana ielikta rindā.")
 
     def _family_hub_handle_sync_billing_payments(self, request, guardian):
+        if legacy_billing_blocked():
+            self.message_user(request, LEGACY_BILLING_DISABLED_MESSAGE, level=messages.ERROR)
+            return
         record = self._get_guardian_billing_record(
             guardian, request.POST.get("billing_record_id", "")
         )
@@ -1064,13 +1126,48 @@ class TrainingGroupAdmin(admin.ModelAdmin):
         )
 
 
+class ExternalAgreementFilter(admin.SimpleListFilter):
+    title = "Dalībnieka imports"
+    parameter_name = "external_agreement"
+
+    def lookups(self, request, model_admin):
+        return [("active", "Spēkā ārējais līgums"), ("replaced", "Aizstāts ar MMS līgumu")]
+
+    def queryset(self, request, queryset):
+        if self.value() in {"active", "replaced"}:
+            return queryset.filter(
+                external_membership__isnull=False,
+                external_membership__replaced_at__isnull=self.value() == "active",
+            )
+        return queryset
+
+
 @admin.register(Member)
 class MemberAdmin(admin.ModelAdmin):
-    list_display = ("full_name", "guardian", "birth_date", "training_group")
-    list_filter = ("training_group", MemberMedicalPermitStatusFilter)
+    list_display = ("full_name", "guardian", "birth_date", "training_group", "import_status")
+    list_select_related = ("guardian", "training_group", "external_membership", "source_application")
+
+    @admin.display(description="Dalībnieka imports")
+    def import_status(self, obj):
+        evidence = getattr(obj, "external_membership", None)
+        if evidence is None:
+            return "—"
+        if evidence.replaced_at:
+            return "Parakstīts MMS līgums"
+        if hasattr(obj, "source_application"):
+            return "Ārējais līgums · gaida MMS līguma parakstu"
+        return "Importēts · ārējais līgums"
+
+    list_filter = ("training_group", MemberMedicalPermitStatusFilter, ExternalAgreementFilter)
     search_fields = ("full_name", "personal_id")
     actions = ["export_csv", "export_csv_with_sensitive", "renew_billing"]
     readonly_fields = ("related_records",)
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = super().get_readonly_fields(request, obj)
+        if obj and hasattr(obj, "external_membership"):
+            return (*fields, "guardian")
+        return fields
 
     @admin.display(description="Saistītie ieraksti")
     def related_records(self, obj):
@@ -1160,15 +1257,24 @@ class MemberAdmin(admin.ModelAdmin):
                 ).exists():
                     skipped_existing += 1
                     continue
-                if (
-                    renew_member_billing(
+                try:
+                    record = renew_member_billing(
                         member,
                         plan,
                         first_billing_month=first_billing_month,
                         actor=request.user,
                     )
-                    is not None
-                ):
+                except BillingPlanningBlocked as exc:
+                    self.message_user(request, str(exc), level=messages.ERROR)
+                    break
+                except ValueError:
+                    self.message_user(
+                        request,
+                        "Pārbaudiet, vai norēķinu plāns un pirmais mēnesis atbilst atjaunošanas gadam.",
+                        level=messages.ERROR,
+                    )
+                    break
+                if record is not None:
                     created += 1
             self.message_user(
                 request,

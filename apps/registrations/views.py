@@ -37,7 +37,11 @@ from apps.analytics import services as analytics_services
 from apps.analytics.consent import consent_dependent_page
 from apps.analytics.sanitize import sanitize_referral_code
 from apps.billing.models import BillingInvoice
-from apps.billing.parent_portal import parent_invoice_groups
+from apps.billing.parent_portal import (
+    family_summary,
+    parent_invoice_groups,
+    parent_native_deliveries,
+)
 from apps.documents.models import Document, MedicalPermit
 from apps.documents.medical_permits import (
     can_parent_upload_application_medical_permit,
@@ -51,8 +55,12 @@ from apps.integrations.ocr_messages import get_ocr_error_message
 from apps.integrations.tasks import (
     enqueue_ocr_job,
 )
-from apps.members.models import Guardian
+from apps.members.models import Guardian, Member
 from apps.registrations.forms import RegistrationApplicationForm
+from apps.registrations.imported_members import (
+    portal_imported_members,
+    start_imported_member_application,
+)
 from apps.registrations.messages import (
     CONSENT_REQUIRED,
     SAVE_INDICATOR_ERROR,
@@ -646,6 +654,17 @@ def parent_portal(request: HttpRequest) -> HttpResponse:
         draft = _portal_primary_application(account)
         if draft:
             return redirect("registrations:application-workspace", application_id=draft.id)
+    if request.method == "POST" and request.POST.get("action") == "complete_imported_member":
+        try:
+            member_id = int(request.POST.get("member", ""))
+            if not 0 < member_id < 2**63:
+                raise ValueError
+            draft = start_imported_member_application(
+                account, member_id, _get_reusable_guardian_document(account)
+            )
+        except (ValueError, Member.DoesNotExist) as exc:
+            raise Http404 from exc
+        return redirect("registrations:application-workspace", application_id=draft.pk)
 
     # Show all applications linked to this verified parent
     # select_related("guardian", "parent_account") avoids N+1 from the guardian-read accessors
@@ -732,7 +751,9 @@ def parent_portal(request: HttpRequest) -> HttpResponse:
     # superseded, voided, discontinued), newest first per member. Rows carry
     # only same-origin proxy URLs — never storage/provider paths or filenames.
     artifact_groups = _parent_artifact_groups(account)
-    return render(
+    deliveries = parent_native_deliveries(account)
+    imported_members = list(portal_imported_members(account).order_by("full_name", "pk"))
+    response = render(
         request,
         "registrations/parent_portal.html",
         {
@@ -742,9 +763,15 @@ def parent_portal(request: HttpRequest) -> HttpResponse:
             "primary_application": _portal_primary_application(account),
             "greeting_name": greeting_name,
             "invoice_groups": parent_invoice_groups(account),
+            "native_deliveries": deliveries,
+            "native_summary": family_summary(deliveries),
             "artifact_groups": artifact_groups,
+            "imported_members": imported_members,
         },
     )
+    if deliveries or imported_members:
+        response["Cache-Control"] = "private, no-store"
+    return response
 
 
 def _parent_artifact_groups(account: ParentAccount) -> list[dict[str, object]]:
@@ -795,6 +822,11 @@ def open_parent_invoice(request: HttpRequest, invoice_id: int) -> HttpResponse:
     never revealed, and a non-http(s) URL (defense-in-depth against a future
     provider bug) is also refused.
     """
+    from apps.integrations.invoice_platform import native_only
+
+    if native_only():
+        raise Http404
+
     account = _current_parent_account(request)
     if account is None:
         return redirect("registrations:start-registration")

@@ -27,11 +27,11 @@ def member_export_template(db):
 
 
 def _regular_staff_client():
-    User.objects.create_user(
-        username="regular", password="pw", is_staff=True, is_active=True
+    user = User.objects.create_user(
+        username="regular", is_staff=True, is_active=True
     )
     client = Client()
-    client.login(username="regular", password="pw")
+    client.force_login(user)
     return client
 
 
@@ -87,7 +87,7 @@ def test_anonymous_get_redirects_to_login(member_export_template):
 
 def test_authenticated_non_staff_redirects_to_login(member_export_template, client):
     non_staff = User.objects.create_user(
-        username="nonstaff", password="pass", is_staff=False, is_active=True
+        username="nonstaff", is_staff=False, is_active=True
     )
     client.force_login(non_staff)
     response = client.get(
@@ -181,7 +181,7 @@ def test_run_page_csrf_protected(member_export_template):
     )
     client = Client(enforce_csrf_checks=True)
     staff = User.objects.create_user(
-        username="csrf-staff", password="pass", is_staff=True, is_active=True
+        username="csrf-staff", is_staff=True, is_active=True
     )
     client.force_login(staff)
     response = client.post(url, {"fmt": "xlsx"})

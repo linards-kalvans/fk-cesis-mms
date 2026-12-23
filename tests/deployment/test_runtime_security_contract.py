@@ -1,5 +1,8 @@
 """Protect image scanning and the production-only dependency build contract."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 import re
 
@@ -71,3 +74,25 @@ def test_scanner_is_pinned_and_reports_unfixed_without_a_docker_socket():
     assert "--ignorefile ''" in script
     assert "--ignore-unfixed" not in script
     assert 'jq -e \'length == 0\'' in script
+
+
+def test_collectstatic_without_runtime_pdf_libraries():
+    """The slim builder has Python dependencies but no native renderer."""
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import runpy, sys; sys.modules['weasyprint'] = None; "
+            "runpy.run_path('manage.py', run_name='__main__')",
+            "collectstatic", "--noinput", "--dry-run", "--verbosity=0",
+        ],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "PYTHON_DOTENV_DISABLED": "1",
+            "DATABASE_URL": "sqlite://:memory:",
+            "DJANGO_DEBUG": "false",
+            "DJANGO_SECRET_KEY": "build-time-not-secret",
+        },
+        check=True,
+    )

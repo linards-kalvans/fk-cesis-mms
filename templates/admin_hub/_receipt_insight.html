@@ -1,0 +1,72 @@
+{% if insight.reasons or insight.document %}
+  <div class="receipt-insight">
+    {% if compact %}
+      <details class="tray">
+        <summary>
+          <span>
+            {% if insight.reasons %}Jāpārbauda{% else %}Rēķins{% endif %}
+            {% if insight.document %} · <span class="insight-number">{{ insight.document.number_display }}</span>{% endif %}
+            {% if item.quick_token %}
+              · <bdi>{{ insight.document.billing_record.member.full_name }}</bdi>
+            {% endif %}
+            {% if item.quick_token and not insight.excess %}
+              <span class="insight-preview">Pēc sadales atlikums <b>{{ item.quick_balance|floatformat:2 }} €</b></span>
+            {% elif insight.excess > 0 %}
+              <span class="insight-preview">Iespējamais pārpalikums <b>{{ insight.excess|floatformat:2 }} €</b></span>
+            {% elif insight.reasons %}
+              <span class="insight-preview">{{ insight.reasons.0 }}</span>
+            {% else %}
+              <span class="insight-preview">Var sadalīt <b>{{ insight.applicable|floatformat:2 }} €</b></span>
+            {% endif %}
+          </span>
+        </summary>
+    {% endif %}
+    <div class="insight-body{% if compact %} tray__body{% endif %}">
+      {% if insight.reasons %}
+        {% if not compact %}<strong>Jāpārbauda</strong>{% endif %}
+        <ul>{% for reason in insight.reasons %}<li>{{ reason }}</li>{% endfor %}</ul>
+      {% endif %}
+      {% if insight.document and not compact %}<strong>Rēķins <span class="insight-number">{{ insight.document.number_display }}</span></strong>{% endif %}
+      <dl>
+        {% if insight.reasons %}
+          <dt>Sadalīts</dt><dd>{{ insight.allocated|floatformat:2 }} €</dd>
+          <dt>Nesadalīts</dt><dd>{{ insight.remaining|floatformat:2 }} €</dd>
+        {% endif %}
+        {% if insight.document %}
+          <dt>Rēķina atlikums</dt><dd>{{ insight.recognized_outstanding|floatformat:2 }} €</dd>
+          {% if insight.reserved %}<dt>Rezervēts</dt><dd>{{ insight.reserved|floatformat:2 }} €</dd>{% endif %}
+          <dt>Var sadalīt</dt><dd>{{ insight.applicable|floatformat:2 }} €</dd>
+          <dt>Iespējamais pārpalikums</dt><dd>{{ insight.excess|floatformat:2 }} €</dd>
+        {% endif %}
+      </dl>
+      {% if insight.reasons %}
+        {% for doc in insight.alternatives %}
+          <div class="insight-alternative">
+            <strong>Iespējamais rēķins <span class="insight-number">{{ doc.number_display }}</span></strong><br>
+            <bdi>{{ doc.member_name }}</bdi> · atlikums <b>{{ doc.outstanding|floatformat:2 }} €</b>
+          </div>
+        {% endfor %}
+      {% endif %}
+    </div>
+    {% if compact %}</details>{% endif %}
+    {% if compact and item.quick_token %}
+      <form method="post" action="{{ endpoint }}" data-d5-form="quick_allocate" class="allocation-actions">
+        {% csrf_token %}
+        <input type="hidden" name="intent" value="quick_allocate">
+        <input type="hidden" name="receipt" value="{{ item.pk }}">
+        <input type="hidden" name="document" value="{{ insight.document.pk }}">
+        <input type="hidden" name="amount" value="{{ item.quick_amount }}">
+        <input type="hidden" name="allocation_token" value="{{ item.quick_token }}">
+        {% if insight.excess > 0 %}
+          <span>Nesadalīti paliks <strong>{{ insight.excess|floatformat:2 }} €</strong></span>
+          <button class="btn btn-primary" type="submit">Apstiprināt sadalījumu · {{ insight.applicable|floatformat:2 }} €</button>
+        {% else %}
+          <button class="btn btn-secondary" type="submit">Sadalīt {{ item.amount|floatformat:2 }} €</button>
+        {% endif %}
+        {% if item.quick_remember %}
+          <button class="btn btn-primary" type="submit" name="remember" value="1">Sadalīt un atcerēties maksātāju</button>
+        {% endif %}
+      </form>
+    {% endif %}
+  </div>
+{% endif %}

@@ -1,6 +1,6 @@
 """Querysets, totals and paging for the outstanding-invoice review page.
 
-Reads Invoice Ninja sync state that the nightly sweeps and the per-record
+Native-only mode reads issued native evidence. Legacy mode reads sync state that the nightly sweeps and the per-record
 push write; it never calls the provider itself.
 
 Two deliberate shapes here, both the result of review findings:
@@ -21,6 +21,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
+from django.conf import settings
 from django.core.paginator import EmptyPage, PageNotAnInteger, Paginator
 from django.db.models import (
     BooleanField,
@@ -164,3 +165,59 @@ def invoice_page(queryset, page_number: Any) -> tuple[list[Any], Any]:
     paginator = Paginator(queryset, PAGE_SIZE)
     page_obj = paginator.page(normalize_page(page_number, paginator))
     return list(page_obj.object_list), page_obj
+
+
+NATIVE_TABS = {
+    "visi": "Visi",
+    "neapmaksati": "Neapmaksāti",
+    "kaveti": "Kavēti",
+    "daleji": "Daļēji apmaksāti",
+}
+
+
+def native_list(raw_tab, page_number):
+    """EUR documents in the active profile, with D4 corrections and unreversed D5 allocations."""
+    from apps.billing.native_balances import with_balances
+    from apps.billing.models import NativeInvoiceDocument
+    from apps.billing.native_issuance import SERIES_PATTERN, configured_series
+
+    docs = NativeInvoiceDocument.objects.filter(currency__iexact="EUR")
+    if settings.LOCAL_BILLING_ENABLED:
+        docs = docs.filter(series=configured_series())
+    else:
+        docs = docs.filter(series__regex=SERIES_PATTERN.pattern)
+    docs = docs.only(
+        "series", "number", "member_name", "covered_month", "amount", "due_date",
+    )
+    docs = with_balances(docs).annotate(
+        is_overdue=Case(
+            When(balance__gt=0, due_date__lt=timezone.localdate(), then=True),
+            default=False, output_field=BooleanField(),
+        ),
+    ).order_by("-issue_date", "-pk")
+    tab = raw_tab if raw_tab in NATIVE_TABS else "visi"
+    if tab == "kaveti":
+        docs = docs.filter(is_overdue=True)
+    elif tab == "neapmaksati":
+        docs = docs.filter(balance__gt=0)
+    elif tab == "daleji":
+        docs = docs.filter(balance__gt=0, paid_to_date__gt=0)
+    totals = docs.aggregate(
+        count=Count("pk"), outstanding=Sum("balance"), paid_total=Sum("paid_to_date"),
+        overdue_count=Count("pk", filter=Q(is_overdue=True)),
+    )
+    for key in ("outstanding", "paid_total"):
+        totals[key] = _money(totals[key])
+    rows, page = invoice_page(docs, page_number)
+    for row in rows:
+        if row.voided:
+            row.label = "Anulēts"
+        elif not row.amount:
+            row.label = "Nav jāmaksā"
+        elif not row.balance:
+            row.label = "Segts" if row.credits else "Apmaksāts"
+        elif row.paid_to_date:
+            row.label = "Daļēji apmaksāts"
+        else:
+            row.label = "Nav apmaksāts"
+    return tab, totals, rows, page

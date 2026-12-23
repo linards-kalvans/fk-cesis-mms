@@ -1,11 +1,8 @@
 """Subprocess-driven env-isolation tests for Django settings bootstrap.
 
-Each test writes its own temporary .env file and spawns a fresh Python
-subprocess to import Django settings. This guarantees complete isolation
-from the project-root user .env and from Django's settings import cache.
-
-No test depends on the project's .env file. All env values come from
-temp files created per-test.
+Each distinct environment is written to a temporary .env file and loaded
+by a fresh subprocess. Identical environments can share a read-only settings
+snapshot. Tests that modify the parent environment use a separate subprocess.
 
 Helper script: tests/helpers/print_settings_snapshot.py
   Contract: python print_settings_snapshot.py <temp_env_dir>
@@ -17,7 +14,10 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, cast
+
+import pytest
 
 from tests.helpers.print_settings_snapshot import _ENV_ISOLATION_KEYS
 
@@ -71,6 +71,70 @@ def _run_helper(env_dir: Path) -> dict:
             f"stdout: {result.stdout}\n"
             f"Error: {exc}\n"
         )
+
+
+def _shared_snapshot(tmp_path_factory, name, contents):
+    env_file = tmp_path_factory.mktemp(name) / ".env"
+    env_file.write_text(contents)
+    snapshot = _run_helper(env_file.parent)
+    # This helper emits scalars and flat lists of strings.
+    return MappingProxyType({
+        key: tuple(value) if isinstance(value, list) else value
+        for key, value in snapshot.items()
+    })
+
+
+@pytest.fixture(scope="module")
+def site_snapshot(tmp_path_factory):
+    return _shared_snapshot(
+        tmp_path_factory, "site_env",
+        "SITE_URL=http://isolated-test.example.com:9999\nDJANGO_SECRET_KEY=test-key\n",
+    )
+
+
+@pytest.fixture(scope="module")
+def local_hosts_snapshot(tmp_path_factory):
+    return _shared_snapshot(
+        tmp_path_factory, "local_hosts_env",
+        "SITE_URL=http://isolated.example.com\nDJANGO_SECRET_KEY=test-key\n",
+    )
+
+
+@pytest.fixture(scope="module")
+def https_snapshot(tmp_path_factory):
+    return _shared_snapshot(
+        tmp_path_factory, "https_env",
+        "SITE_URL=https://secure-tunnel.example.com\nDJANGO_SECRET_KEY=test-key\n",
+    )
+
+
+@pytest.fixture(scope="module")
+def ocr_snapshot(tmp_path_factory):
+    return _shared_snapshot(
+        tmp_path_factory, "ocr_env",
+        "SITE_URL=http://ocr-test.example.com\n"
+        "DJANGO_SECRET_KEY=test-key\n"
+        "OCR_PROVIDER_MODE=tiny_idp\n"
+        "TINY_IDP_API_URL=http://tiny-idp.local/api\n"
+        "TINY_IDP_API_KEY=tiny-key-12345\n"
+        "OCR_ENCRYPTION_KEY=enc-key-abcdef0123456789\n",
+    )
+
+
+@pytest.fixture(scope="module")
+def billing_defaults_snapshot(tmp_path_factory):
+    return _shared_snapshot(
+        tmp_path_factory, "billing_defaults_env",
+        "SITE_URL=http://billing-test.example.com\nDJANGO_SECRET_KEY=test-key\n",
+    )
+
+
+@pytest.fixture(scope="module")
+def audit_defaults_snapshot(tmp_path_factory):
+    return _shared_snapshot(
+        tmp_path_factory, "audit_defaults_env",
+        "SITE_URL=http://audit-test.example.com\nDJANGO_SECRET_KEY=test-key\n",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -165,13 +229,10 @@ class TestSubprocessBootstrap:
 class TestSiteUrlFromEnv:
     """SITE_URL must come from the temp .env file, not from user's .env."""
 
-    def test_site_url_from_temp_dotenv(self, tmp_path):
+    def test_site_url_from_temp_dotenv(self, site_snapshot):
         """settings.SITE_URL must match the SITE_URL written to temp .env."""
         temp_url = "http://isolated-test.example.com:9999"
-        env_file = tmp_path / ".env"
-        env_file.write_text(f"SITE_URL={temp_url}\nDJANGO_SECRET_KEY=test-key\n")
-
-        snapshot = _run_helper(tmp_path)
+        snapshot = site_snapshot
         assert snapshot["site_url"] == temp_url, (
             f"Expected SITE_URL={temp_url}, got {snapshot['site_url']}. "
             "SITE_URL is not being read from the temp .env file."
@@ -205,36 +266,26 @@ class TestSecretKeyFromEnv:
 class TestAllowedHosts:
     """ALLOWED_HOSTS must derive from temp .env SITE_URL and include dev hosts."""
 
-    def test_allowed_hosts_contains_site_hostname(self, tmp_path):
+    def test_allowed_hosts_contains_site_hostname(self, site_snapshot):
         """ALLOWED_HOSTS must include the hostname extracted from temp .env SITE_URL."""
-        temp_url = "http://isolated-test.example.com:9999"
-        env_file = tmp_path / ".env"
-        env_file.write_text(f"SITE_URL={temp_url}\nDJANGO_SECRET_KEY=test-key\n")
-
-        snapshot = _run_helper(tmp_path)
+        snapshot = site_snapshot
         allowed = snapshot["allowed_hosts"]
         assert "isolated-test.example.com" in allowed, (
             f"ALLOWED_HOSTS={allowed} must contain 'isolated-test.example.com' "
             "derived from temp .env SITE_URL."
         )
 
-    def test_allowed_hosts_contains_localhost(self, tmp_path):
+    def test_allowed_hosts_contains_localhost(self, local_hosts_snapshot):
         """ALLOWED_HOSTS must include 'localhost' for local dev."""
-        env_file = tmp_path / ".env"
-        env_file.write_text("SITE_URL=http://isolated.example.com\nDJANGO_SECRET_KEY=test-key\n")
-
-        snapshot = _run_helper(tmp_path)
+        snapshot = local_hosts_snapshot
         allowed = snapshot["allowed_hosts"]
         assert "localhost" in allowed, (
             f"ALLOWED_HOSTS={allowed} must include 'localhost'."
         )
 
-    def test_allowed_hosts_contains_127_0_0_1(self, tmp_path):
+    def test_allowed_hosts_contains_127_0_0_1(self, local_hosts_snapshot):
         """ALLOWED_HOSTS must include '127.0.0.1' for local dev."""
-        env_file = tmp_path / ".env"
-        env_file.write_text("SITE_URL=http://isolated.example.com\nDJANGO_SECRET_KEY=test-key\n")
-
-        snapshot = _run_helper(tmp_path)
+        snapshot = local_hosts_snapshot
         allowed = snapshot["allowed_hosts"]
         assert "127.0.0.1" in allowed, (
             f"ALLOWED_HOSTS={allowed} must include '127.0.0.1'."
@@ -248,13 +299,10 @@ class TestAllowedHosts:
 class TestCsrfTrustedOrigins:
     """CSRF_TRUSTED_ORIGINS must contain the full SITE_URL from temp .env."""
 
-    def test_csrf_trusted_origins_contains_site_url(self, tmp_path):
+    def test_csrf_trusted_origins_contains_site_url(self, site_snapshot):
         """CSRF_TRUSTED_ORIGINS must include the full SITE_URL from temp .env."""
         temp_url = "http://isolated-test.example.com:9999"
-        env_file = tmp_path / ".env"
-        env_file.write_text(f"SITE_URL={temp_url}\nDJANGO_SECRET_KEY=test-key\n")
-
-        snapshot = _run_helper(tmp_path)
+        snapshot = site_snapshot
         origins = snapshot["csrf_trusted_origins"]
         assert temp_url in origins, (
             f"CSRF_TRUSTED_ORIGINS={origins} must contain '{temp_url}' "
@@ -269,25 +317,17 @@ class TestCsrfTrustedOrigins:
 class TestSecureCookieFlagsHttps:
     """When temp .env SITE_URL is https://, secure cookie flags must be True."""
 
-    def _https_snapshot(self, tmp_path) -> dict:
-        env_file = tmp_path / ".env"
-        env_file.write_text(
-            "SITE_URL=https://secure-tunnel.example.com\n"
-            "DJANGO_SECRET_KEY=test-key\n"
-        )
-        return _run_helper(tmp_path)
-
-    def test_session_cookie_secure_true_for_https(self, tmp_path):
+    def test_session_cookie_secure_true_for_https(self, https_snapshot):
         """SESSION_COOKIE_SECURE must be True when SITE_URL is https://."""
-        snapshot = self._https_snapshot(tmp_path)
+        snapshot = https_snapshot
         assert snapshot["session_cookie_secure"] is True, (
             f"SESSION_COOKIE_SECURE={snapshot['session_cookie_secure']}, "
             "expected True for https:// SITE_URL."
         )
 
-    def test_csrf_cookie_secure_true_for_https(self, tmp_path):
+    def test_csrf_cookie_secure_true_for_https(self, https_snapshot):
         """CSRF_COOKIE_SECURE must be True when SITE_URL is https://."""
-        snapshot = self._https_snapshot(tmp_path)
+        snapshot = https_snapshot
         assert snapshot["csrf_cookie_secure"] is True, (
             f"CSRF_COOKIE_SECURE={snapshot['csrf_cookie_secure']}, "
             "expected True for https:// SITE_URL."
@@ -301,25 +341,17 @@ class TestSecureCookieFlagsHttps:
 class TestSameSiteCookieAttrsHttps:
     """When temp .env SITE_URL is https://, SameSite attrs must be 'None'."""
 
-    def _https_snapshot(self, tmp_path) -> dict:
-        env_file = tmp_path / ".env"
-        env_file.write_text(
-            "SITE_URL=https://secure-tunnel.example.com\n"
-            "DJANGO_SECRET_KEY=test-key\n"
-        )
-        return _run_helper(tmp_path)
-
-    def test_session_cookie_samesite_none_for_https(self, tmp_path):
+    def test_session_cookie_samesite_none_for_https(self, https_snapshot):
         """SESSION_COOKIE_SAMESITE must be 'None' when SITE_URL is https://."""
-        snapshot = self._https_snapshot(tmp_path)
+        snapshot = https_snapshot
         assert snapshot["session_cookie_samesite"] == "None", (
             f"SESSION_COOKIE_SAMESITE={snapshot['session_cookie_samesite']!r}, "
             "expected 'None' for https:// SITE_URL."
         )
 
-    def test_csrf_cookie_samesite_none_for_https(self, tmp_path):
+    def test_csrf_cookie_samesite_none_for_https(self, https_snapshot):
         """CSRF_COOKIE_SAMESITE must be 'None' when SITE_URL is https://."""
-        snapshot = self._https_snapshot(tmp_path)
+        snapshot = https_snapshot
         assert snapshot["csrf_cookie_samesite"] == "None", (
             f"CSRF_COOKIE_SAMESITE={snapshot['csrf_cookie_samesite']!r}, "
             "expected 'None' for https:// SITE_URL."
@@ -340,45 +372,33 @@ class TestOcrSettingsExposed:
     always hits the default.
     """
 
-    def _ocr_env(self, tmp_path) -> dict:
-        env_file = tmp_path / ".env"
-        env_file.write_text(
-            "SITE_URL=http://ocr-test.example.com\n"
-            "DJANGO_SECRET_KEY=test-key\n"
-            "OCR_PROVIDER_MODE=tiny_idp\n"
-            "TINY_IDP_API_URL=http://tiny-idp.local/api\n"
-            "TINY_IDP_API_KEY=tiny-key-12345\n"
-            "OCR_ENCRYPTION_KEY=enc-key-abcdef0123456789\n"
-        )
-        return _run_helper(tmp_path)
-
-    def test_ocr_provider_mode_from_env(self, tmp_path):
+    def test_ocr_provider_mode_from_env(self, ocr_snapshot):
         """OCR_PROVIDER_MODE must be exported as settings.OCR_PROVIDER_MODE."""
-        snapshot = self._ocr_env(tmp_path)
+        snapshot = ocr_snapshot
         assert snapshot["ocr_provider_mode"] == "tiny_idp", (
             f"settings.OCR_PROVIDER_MODE not exposed. Got {snapshot['ocr_provider_mode']!r}. "
             "Expected 'tiny_idp' from OCR_PROVIDER_MODE env var."
         )
 
-    def test_tiny_idp_api_url_from_env(self, tmp_path):
+    def test_tiny_idp_api_url_from_env(self, ocr_snapshot):
         """TINY_IDP_API_URL must be exported as settings.TINY_IDP_API_URL."""
-        snapshot = self._ocr_env(tmp_path)
+        snapshot = ocr_snapshot
         assert snapshot["tiny_idp_api_url"] == "http://tiny-idp.local/api", (
             f"settings.TINY_IDP_API_URL not exposed. Got {snapshot['tiny_idp_api_url']!r}. "
             "Expected 'http://tiny-idp.local/api' from TINY_IDP_API_URL env var."
         )
 
-    def test_tiny_idp_api_key_from_env(self, tmp_path):
+    def test_tiny_idp_api_key_from_env(self, ocr_snapshot):
         """TINY_IDP_API_KEY must be exported as settings.TINY_IDP_API_KEY."""
-        snapshot = self._ocr_env(tmp_path)
+        snapshot = ocr_snapshot
         assert snapshot["tiny_idp_api_key"] == "tiny-key-12345", (
             f"settings.TINY_IDP_API_KEY not exposed. Got {snapshot['tiny_idp_api_key']!r}. "
             "Expected 'tiny-key-12345' from TINY_IDP_API_KEY env var."
         )
 
-    def test_ocr_encryption_key_from_env(self, tmp_path):
+    def test_ocr_encryption_key_from_env(self, ocr_snapshot):
         """OCR_ENCRYPTION_KEY must be exported as settings.OCR_ENCRYPTION_KEY."""
-        snapshot = self._ocr_env(tmp_path)
+        snapshot = ocr_snapshot
         assert snapshot["ocr_encryption_key"] == "enc-key-abcdef0123456789", (
             f"settings.OCR_ENCRYPTION_KEY not exposed. Got {snapshot['ocr_encryption_key']!r}. "
             "Expected 'enc-key-abcdef0123456789' from OCR_ENCRYPTION_KEY env var."
@@ -426,16 +446,16 @@ class TestBillingAutosendSettingsExposed:
         )
         return _run_helper(tmp_path)
 
-    def test_autosend_defaults_off_when_unset(self, tmp_path):
-        snapshot = self._billing_env(tmp_path)
+    def test_autosend_defaults_off_when_unset(self, billing_defaults_snapshot):
+        snapshot = billing_defaults_snapshot
         assert snapshot["billing_autosend_enabled"] is False
 
     def test_autosend_enabled_from_env(self, tmp_path):
         snapshot = self._billing_env(tmp_path, "BILLING_AUTOSEND_ENABLED=true\n")
         assert snapshot["billing_autosend_enabled"] is True
 
-    def test_send_due_hour_defaults_to_4_when_unset(self, tmp_path):
-        snapshot = self._billing_env(tmp_path)
+    def test_send_due_hour_defaults_to_4_when_unset(self, billing_defaults_snapshot):
+        snapshot = billing_defaults_snapshot
         assert snapshot["billing_send_due_hour"] == 4
 
     def test_send_due_hour_from_env(self, tmp_path):
@@ -455,16 +475,16 @@ class TestAuditRetentionSettingsExposed:
         )
         return _run_helper(tmp_path)
 
-    def test_retention_days_default(self, tmp_path):
-        snapshot = self._audit_env(tmp_path)
+    def test_retention_days_default(self, audit_defaults_snapshot):
+        snapshot = audit_defaults_snapshot
         assert snapshot["audit_retention_days"] == 730
 
     def test_retention_days_from_env(self, tmp_path):
         snapshot = self._audit_env(tmp_path, "AUDIT_RETENTION_DAYS=365\n")
         assert snapshot["audit_retention_days"] == 365
 
-    def test_prune_hour_default(self, tmp_path):
-        snapshot = self._audit_env(tmp_path)
+    def test_prune_hour_default(self, audit_defaults_snapshot):
+        snapshot = audit_defaults_snapshot
         assert snapshot["audit_prune_hour"] == 2
 
 
@@ -493,3 +513,19 @@ class TestAgreementDocumentModeSettingsExposed:
             tmp_path, "AGREEMENT_DOCUMENT_MODE=docuseal\n"
         )
         assert snapshot["agreement_document_mode"] == "docuseal"
+
+
+def test_w2_switches_are_isolated_from_runner(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.setenv("W2_NATIVE_ONLY", "true")
+    monkeypatch.setenv("INVOICE_NINJA_API_URL", "https://example.invalid")
+    (tmp_path / ".env").write_text("SITE_URL=https://fixture.invalid\n")
+    assert _run_helper(tmp_path)["site_url"] == "https://fixture.invalid"
+
+
+def test_native_mode_refuses_legacy_adapter_at_startup(tmp_path):
+    (tmp_path / ".env").write_text(
+        "W2_NATIVE_ONLY=true\nINVOICE_NINJA_API_URL=https://example.invalid\n"
+    )
+    with pytest.raises(RuntimeError, match="Remove legacy provider configuration"):
+        _run_helper(tmp_path)

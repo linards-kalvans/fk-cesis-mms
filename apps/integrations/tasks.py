@@ -393,6 +393,7 @@ _INVOICE_ERROR_CODES: dict[type[Exception], tuple[str, bool]] = {
     invoice_platform.InvoicePlatformTransientError: ("unavailable", True),
     invoice_platform.InvoicePlatformAuthError: ("auth_failed", False),
     invoice_platform.InvoicePlatformConfigError: ("misconfigured", False),
+    invoice_platform.InvoicePlatformConflictError: ("due_date_conflict", False),
     invoice_platform.InvoicePlatformNotFoundError: ("not_found", False),
 }
 
@@ -402,6 +403,15 @@ def _classify_invoice_error(exc: Exception) -> tuple[str, bool]:
         if isinstance(exc, exc_type):
             return mapping
     return ("provider_error", False)
+
+
+def _legacy_invoice_job_blocked(task_name: str) -> bool:
+    # Old task names remain importable so a restored queue cannot replay
+    # legacy operations. Avoid touching billing state when consuming them.
+    if invoice_platform.legacy_billing_blocked():
+        logger.info("Legacy invoice task blocked: %s", task_name)
+        return True
+    return False
 
 
 def enqueue_push_billing_record(record_id: int) -> None:
@@ -420,6 +430,9 @@ def enqueue_push_billing_record(record_id: int) -> None:
     committed pending record with no queued job cannot strand the UI in a
     no-retry state.
     """
+    if _legacy_invoice_job_blocked("enqueue_push_billing_record"):
+        return
+
     from apps.billing.models import BillingRecord
 
     with transaction.atomic():
@@ -429,7 +442,7 @@ def enqueue_push_billing_record(record_id: int) -> None:
             )
         except BillingRecord.DoesNotExist:
             return
-        if record.status != BillingRecord.Status.CONFIRMED:
+        if record.status != BillingRecord.Status.CONFIRMED or record.external_membership_id is not None:
             return
         if record.external_status in ("synced", "pending"):
             return
@@ -524,36 +537,94 @@ def _ensure_client_id(guardian_id: int) -> str:
 
 
 def push_billing_record(record_id: int) -> None:
+    if _legacy_invoice_job_blocked("push_billing_record"):
+        return
+
     from apps.billing.models import BillingRecord
-    from apps.billing.services import materialize_installments
+    from apps.billing.services import (
+        ScheduleUnavailableError,
+        materialize_installments,
+        roll_forward_past_due_installments,
+    )
 
     try:
-        record = BillingRecord.objects.select_related(
-            "plan", "member__guardian"
-        ).get(pk=record_id)
+        # Claim the record under its row lock: re-read the status, refuse a
+        # stale/unconfirmed row, and commit ``pending`` in the same atomic
+        # block. A concurrent draft reassignment therefore either finishes
+        # before this claim (and is never seen as confirmed) or is refused by
+        # its own ``pending`` fence while this push is in flight.
+        with transaction.atomic():
+            record = (
+                BillingRecord.objects.select_related("plan", "member__guardian")
+                .select_for_update()
+                .get(pk=record_id)
+            )
+            if record.status != BillingRecord.Status.CONFIRMED or record.external_membership_id is not None:
+                return
+            if record.external_status == "synced":
+                return
+
+            # P14: a 100 % tier record (final_amount == 0) is a local-only row —
+            # it must not touch the provider, the client, the product, or the
+            # invoice list. Mark it locally synced and return.
+            if record.final_amount == Decimal("0.00"):
+                record.external_status = "synced"
+                record.external_error_code = ""
+                record.save(
+                    update_fields=[
+                        "external_status",
+                        "external_error_code",
+                        "updated_at",
+                    ]
+                )
+                return
+
+            record.external_status = "pending"
+            record.external_error_code = ""
+            record.save(
+                update_fields=["external_status", "external_error_code", "updated_at"]
+            )
     except BillingRecord.DoesNotExist:
         return
-    if record.status != BillingRecord.Status.CONFIRMED:
-        return
-    if record.external_status == "synced":
-        return
 
-    # P14: a 100 % tier record (final_amount == 0) is a local-only row —
-    # it must not touch the provider, the client, the product, or the
-    # invoice list. Mark it locally synced and return.
-    if record.final_amount == Decimal("0.00"):
-        record.external_status = "synced"
-        record.external_error_code = ""
+    # Step 1: materialize the installment rows and apply the past-due catch-up.
+    #
+    # This is deliberately the FIRST provider-independent step. A plan whose
+    # every month is skipped cannot produce any date, so materialization or
+    # catch-up raises ScheduleUnavailableError before a product, a client or an
+    # invoice is touched — which is what makes the recorded failure provably
+    # local. It is permanent (a retry cannot fix a plan configuration) and it
+    # must never leave the record in ``pending``: that hides the push action and
+    # strands the record with no retry path.
+    #
+    # The code names the local schedule problem only. Earlier attempts may
+    # already have reached the provider, so nothing here claims a remote state.
+    try:
+        rows = materialize_installments(record)
+        # Catch-up policy — every still-unpushed row that is already past due is
+        # moved onto the plan's next regular billable due date BEFORE any remote
+        # invoice exists, so a push can never hand Invoice Ninja an installment
+        # that is already overdue on arrival. The rows are re-read afterwards so
+        # the creates below use the persisted (rolled-forward) dates. The
+        # covered month of each row is snapshotted at materialization and is
+        # deliberately left untouched.
+        roll_forward_past_due_installments(record)
+        rows = list(record.invoices.order_by("sequence"))
+    except ScheduleUnavailableError:
+        record.external_status = "failed"
+        record.external_error_code = "schedule_unavailable"
         record.save(
             update_fields=["external_status", "external_error_code", "updated_at"]
         )
+        record_audit_event(
+            action=str(AuditEvent.Action.INVOICE_PUSH_FAILED),
+            actor_label="system: push_billing_record",
+            target=record,
+            metadata={"error_code": "schedule_unavailable"},
+        )
         return
 
-    record.external_status = "pending"
-    record.external_error_code = ""
-    record.save(update_fields=["external_status", "external_error_code", "updated_at"])
-
-    # Steps 1-2: ensure product + client. Each is created at most once under a
+    # Steps 2-3: ensure product + client. Each is created at most once under a
     # row lock so concurrent sibling pushes (separate django-q workers, same
     # guardian/plan) reuse the shared id instead of creating duplicates. The
     # returned ids are written back onto the in-memory record so the downstream
@@ -577,10 +648,8 @@ def push_billing_record(record_id: int) -> None:
             raise RetryableInvoiceError(code) from exc
         return
 
-    # Step 3: materialize installment rows (idempotent).
-    rows = materialize_installments(record)
-
     # Step 4: create one invoice per row lacking an external id.
+
     failed_code = ""
     for billing_invoice in rows:
         if billing_invoice.cancelled_at is not None:
@@ -633,6 +702,9 @@ def push_billing_record(record_id: int) -> None:
 
 
 def enqueue_archive_invoice(invoice_id: int) -> None:
+    if _legacy_invoice_job_blocked("enqueue_archive_invoice"):
+        return
+
     try:
         async_task("apps.integrations.tasks.archive_invoice_job", invoice_id)
     except RetryableInvoiceError:
@@ -640,6 +712,9 @@ def enqueue_archive_invoice(invoice_id: int) -> None:
 
 
 def enqueue_cancel_invoice(invoice_id: int) -> None:
+    if _legacy_invoice_job_blocked("enqueue_cancel_invoice"):
+        return
+
     try:
         async_task("apps.integrations.tasks.cancel_invoice_job", invoice_id)
     except RetryableInvoiceError:
@@ -690,6 +765,9 @@ def _run_invoice_cancellation_job(
 
 
 def archive_invoice_job(invoice_id: int) -> None:
+    if _legacy_invoice_job_blocked("archive_invoice_job"):
+        return
+
     _run_invoice_cancellation_job(
         invoice_id,
         action="archive",
@@ -698,6 +776,9 @@ def archive_invoice_job(invoice_id: int) -> None:
 
 
 def cancel_invoice_job(invoice_id: int) -> None:
+    if _legacy_invoice_job_blocked("cancel_invoice_job"):
+        return
+
     from apps.billing.models import BillingInvoice
 
     try:
@@ -752,6 +833,9 @@ def sync_billing_payments() -> None:
     """Scheduled nightly sweep: refresh the payment projection for every
     invoice with an external id. Per-row errors are logged and skipped so one
     bad row never aborts the run."""
+    if _legacy_invoice_job_blocked("sync_billing_payments"):
+        return
+
     from apps.billing.models import BillingInvoice
     from apps.billing.services import roll_up_payment_status
 
@@ -780,6 +864,9 @@ def send_due_invoices() -> None:
     invoice email. Per-row errors are recorded on the invoice and logged so one
     bad row never aborts the run; the row stays 'created' and is retried on the
     next nightly run (the cadence is the retry loop)."""
+    if _legacy_invoice_job_blocked("send_due_invoices"):
+        return
+
     from django.conf import settings
 
     if not getattr(settings, "BILLING_AUTOSEND_ENABLED", False):
@@ -834,6 +921,13 @@ def send_due_invoices() -> None:
 
 
 def enqueue_sync_billing_record_payments(record_id: int) -> None:
+    if _legacy_invoice_job_blocked("enqueue_sync_billing_record_payments"):
+        return
+    from apps.billing.models import BillingRecord
+
+    if BillingRecord.objects.filter(pk=record_id, external_membership__isnull=False).exists():
+        return
+
     try:
         async_task(
             "apps.integrations.tasks.sync_billing_record_payments", record_id
@@ -846,6 +940,9 @@ def sync_billing_record_payments(record_id: int) -> None:
     """Manual single-record payment sync (admin action). Surfaces a terminal
     error on the record's payment_error_code; re-raises transient errors so
     the cluster retries."""
+    if _legacy_invoice_job_blocked("sync_billing_record_payments"):
+        return
+
     from apps.billing.models import BillingRecord
     from apps.billing.services import roll_up_payment_status
 
@@ -854,6 +951,8 @@ def sync_billing_record_payments(record_id: int) -> None:
     except BillingRecord.DoesNotExist:
         return
 
+    if record.external_membership_id is not None:
+        return
     for billing_invoice in record.invoices.exclude(external_invoice_id=""):
         try:
             _sync_invoice_payment(billing_invoice)
@@ -882,6 +981,9 @@ def sync_billing_record_payments(record_id: int) -> None:
 
 
 def enqueue_create_credit_note(adjustment_id: int) -> None:
+    if _legacy_invoice_job_blocked("enqueue_create_credit_note"):
+        return
+
     try:
         async_task("apps.integrations.tasks.create_credit_note_job", adjustment_id)
     except RetryableInvoiceError:
@@ -894,6 +996,9 @@ def create_credit_note_job(adjustment_id: int) -> None:
     Terminal failures persist on the adjustment and audit the failure; transient
     failures raise RetryableInvoiceError so django-q2 retries.
     """
+    if _legacy_invoice_job_blocked("create_credit_note_job"):
+        return
+
     from apps.billing.models import BillingAdjustment
 
     try:

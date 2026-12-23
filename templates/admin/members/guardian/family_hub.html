@@ -26,6 +26,10 @@
       {% include "admin/members/guardian/_lane_status.html" with status=child.application_status %}
     </p>
     {% if child.application_status.key == "application" and child.application.status == "submitted" %}
+      {% if child.application.pk in imported_review_ids %}
+        {% url 'admin:members_guardian_family_hub' guardian.pk as family_url %}
+        <p><a href="{% url 'admin:registrations_registrationapplication_approve' child.application.pk %}?next={{ family_url|urlencode }}">Pārbaudīt esošā dalībnieka saistību</a></p>
+      {% else %}
       <details>
         <summary>Apstiprināt ar izvēlētu grupu</summary>
         <form method="post" action="{{ action_url }}">
@@ -43,6 +47,7 @@
           <button type="submit" class="default">Apstiprināt</button>
         </form>
       </details>
+      {% endif %}
       <details>
         <summary>Pieprasīt labojumu</summary>
         <form method="post" action="{{ action_url }}">
@@ -297,14 +302,22 @@
         <input type="date" name="effective_date" id="eff_date_{{ child.agreement.pk }}" required>
         <label for="discont_reason_{{ child.agreement.pk }}">Iemesls:</label>
         <textarea name="reason" id="discont_reason_{{ child.agreement.pk }}" rows="2" required></textarea>
-        {% if child.billing_groups %}
+        {% if local_billing_enabled %}
+          <p>Pēc dalības pārtraukšanas veiciet rēķinu korekcijas biedra sadaļā “Maksājumi”, izvēloties “Pārtraukšanas korekcija”.</p>
+        {% elif child.billing_groups %}
           <fieldset>
             <legend>Atlasīt atceļamos rēķinus (neobligāts):</legend>
             {% for group in child.billing_groups %}
               {% for inv in group.invoices %}
                 <label style="display:block">
-                  <input type="checkbox" name="selected_invoices" value="{{ inv.invoice.pk }}">
+                  {% if inv.selectable %}
+                    <input type="checkbox" name="selected_invoices" value="{{ inv.invoice.pk }}">
+                  {% else %}
+                    <input type="checkbox" disabled title="{{ inv.selectable_reason }}" aria-label="Rēķinu #{{ inv.invoice.sequence }} nevar atlasīt">
+                  {% endif %}
                   Nr. {{ inv.invoice.sequence }} — {{ inv.due_date|date:"Y-m-d" }} — {{ inv.amount }} — {{ inv.payment_status_label }}
+                  {% if inv.proposed_action %} — {{ inv.proposed_action }}{% endif %}
+                  {% if not inv.selectable and inv.selectable_reason %} — {{ inv.selectable_reason }}{% endif %}
                 </label>
               {% endfor %}
             {% endfor %}
@@ -340,7 +353,7 @@
         </form>
       {% elif group.record.status == "confirmed" and group.record.external_status == "pending" %}
         {# Push action intentionally hidden while pending — see enqueue_push_billing_record. #}
-      {% elif group.record.status == "confirmed" and group.record.external_status != "synced" %}
+      {% elif not legacy_billing_blocked and group.record.status == "confirmed" and group.record.external_status != "synced" %}
         <form method="post" action="{{ action_url }}" style="display:inline">
           {% csrf_token %}
           <input type="hidden" name="return_anchor" value="{{ child.anchor_id }}">
@@ -349,6 +362,7 @@
           <button type="submit">Izrakstīt rēķinus</button>
         </form>
       {% endif %}
+      {% if not legacy_billing_blocked %}
       <form method="post" action="{{ action_url }}" style="display:inline">
         {% csrf_token %}
         <input type="hidden" name="return_anchor" value="{{ child.anchor_id }}">
@@ -356,6 +370,7 @@
         <input type="hidden" name="billing_record_id" value="{{ group.record.pk }}">
         <button type="submit">Pārbaudīt maksājumus</button>
       </form>
+      {% endif %}
       {% if group.invoices %}
         <details>
           <summary>Rēķini ({{ group.invoices|length }})</summary>
@@ -382,6 +397,14 @@
             </tbody>
           </table>
         </details>
+      {% endif %}
+      {% for document in group.correction_documents %}
+        <p>{{ document.number_display }} · {{ document.covered_month }}
+          <a href="{% url 'admin_hub:family-correction' guardian.pk document.pk %}">Korekcija</a>
+        </p>
+      {% endfor %}
+      {% if group.termination_enabled %}
+        <p><a href="{% url 'admin_hub:family-termination-correction' guardian.pk group.record.pk %}">Pārtraukšanas korekcija</a></p>
       {% endif %}
       <p><a href="{{ group.deep_link }}">Atvērt detalizēti rēķinu ierakstu →</a></p>
     </div>

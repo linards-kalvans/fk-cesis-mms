@@ -1,0 +1,13 @@
+# Experiment only. Record BASE_IMAGE's immutable ID before and after the build.
+# This does not replace the production Dockerfile or publish an image.
+ARG BASE_IMAGE=fk-cesis-mms:security-py314
+FROM ${BASE_IMAGE}
+ARG WEASYPRINT_VERSION=70.0
+USER root
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-dejavu-core \
+ && rm -rf /var/lib/apt/lists/*
+RUN --mount=from=ghcr.io/astral-sh/uv:0.9.9,source=/uv,target=/usr/local/bin/uv \
+    uv pip install --python /app/.venv/bin/python --no-cache "weasyprint==${WEASYPRINT_VERSION}"
+USER app

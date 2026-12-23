@@ -16,7 +16,6 @@ rows. Manual override remains final total and splits across saved count.
 from __future__ import annotations
 
 import datetime
-from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -526,15 +525,15 @@ class TestCountCapsAtInstallmentCount:
 
 
 # ---------------------------------------------------------------------------
-# 9c. No-backdating — set_billing_setup enforces cutoff-derived floor
+# 9c. Past months — the cutoff-derived month is a default, not a floor
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture
 def pinned_today_and_plan(member, monkeypatch):
-    """Shared setup for no-backdating tests: pins today to 2026-08-21 and
-    creates a plan with cutoff day 20 (so cutoff-derived month is 2026-09)
-    and skip_months="8" (so "2026-08" normalizes to "2026-09")."""
+    """Shared setup: pins today to 2026-08-21 and creates a plan with cutoff
+    day 20 (so the cutoff-derived *default* month is 2026-09) and
+    skip_months="8" (so "2026-08" normalizes to "2026-09")."""
     from datetime import date
 
     from apps.agreements.models import Agreement
@@ -563,21 +562,43 @@ def pinned_today_and_plan(member, monkeypatch):
     return plan, agreement
 
 
-class TestNoBackdating:
-    def test_set_billing_setup_rejects_month_before_cutoff_derived(
+class TestPastMonthAccepted:
+    def test_set_billing_setup_accepts_month_before_cutoff_derived(
         self, pinned_today_and_plan
     ):
-        """Pinned today = 2026-08-21, cutoff day = 20 → cutoff-derived
-        month is 2026-09. set_billing_setup with a month earlier than the
-        cutoff-derived month raises ValueError and does not mutate the
-        agreement or emit a BILLING_PLAN_ASSIGNED audit event."""
+        """Pinned today = 2026-08-21, cutoff day = 20 → default month is
+        2026-09. A month earlier than that default inside the season year
+        (2026-06) is a legitimate staff choice: it persists with the count
+        derived from the chosen month and audits BILLING_PLAN_ASSIGNED."""
         from apps.agreements.services import set_billing_setup
         from apps.core.models import AuditEvent
 
         plan, agreement = pinned_today_and_plan
 
-        with pytest.raises(ValueError):
-            set_billing_setup(agreement, plan, "2026-06", actor=None)
+        set_billing_setup(agreement, plan, "2026-06", actor=None)
+
+        agreement.refresh_from_db()
+        assert agreement.billing_plan_id == plan.pk
+        assert agreement.first_billing_month == "2026-06"
+        audit = AuditEvent.objects.get(
+            action=str(AuditEvent.Action.BILLING_PLAN_ASSIGNED)
+        )
+        assert audit.metadata["new_first_billing_month"] == "2026-06"
+        # Jun, Jul, Sep, Oct, Nov, Dec 2026 (August skipped) = 6 installments.
+        assert audit.metadata["scheduled_installment_count"] == 6
+
+    def test_month_outside_the_season_year_still_refused(
+        self, pinned_today_and_plan
+    ):
+        """The season-year guard survives the change: 2025 is outside the
+        2026/2027 plan and must be refused before any mutation."""
+        from apps.agreements.services import set_billing_setup
+        from apps.core.models import AuditEvent
+
+        plan, agreement = pinned_today_and_plan
+
+        with pytest.raises(ValueError, match="next year plan required"):
+            set_billing_setup(agreement, plan, "2025-06", actor=None)
 
         agreement.refresh_from_db()
         assert agreement.billing_plan_id is None
@@ -586,12 +607,11 @@ class TestNoBackdating:
             action=str(AuditEvent.Action.BILLING_PLAN_ASSIGNED)
         ).exists()
 
-    def test_skipped_raw_month_normalizes_to_cutoff_derived_floor(
+    def test_skipped_raw_month_normalizes_forward(
         self, pinned_today_and_plan
     ):
-        """A raw month that normalizes (via plan skip_months) to the
-        cutoff-derived month remains valid and is persisted as the
-        normalized value."""
+        """A raw month that normalizes (via plan skip_months) remains valid
+        and is persisted as the normalized value."""
         from apps.agreements.services import set_billing_setup
 
         plan, agreement = pinned_today_and_plan
@@ -688,20 +708,15 @@ class TestApprovedFormulaPartialBaseOnPlanStartMonth:
 
 class TestReassignLegacyNullCountTransforms:
     def test_reassign_with_plan_and_month_transforms_legacy_draft(
-        self, member, monkeypatch
+        self, member
     ):
         """Explicit reassignment of a legacy (scheduled_installment_count=NULL)
         DRAFT BillingRecord with a new plan + first_billing_month='2026-08'
         recalculates count=4 (Aug-Nov; Dec skipped) and partial base
         €300 * 4 / 10 = €120.00. The saved count is updated from NULL to 4.
 
-        The billing clock is pinned to 2026-07-01 so the no-backdate guard
-        derives a July default (advancing to August) rather than September,
-        keeping '2026-08' a valid forward month regardless of run date."""
-        monkeypatch.setattr(
-            "apps.billing.services.timezone.localdate",
-            lambda: date(2026, 7, 1),
-        )
+        No clock pin is needed: the month is inside the plan's season year,
+        so it is valid whatever today is."""
         from apps.billing.models import BillingRecord
         from apps.billing.services import reassign_draft_billing_record
 

@@ -24,6 +24,11 @@ from apps.integrations.ocr import OCR_SUPPORTED_KINDS
 from apps.integrations.tasks import enqueue_ocr_job
 from apps.members.models import Guardian, KitSizeOption, Member, TrainingGroup
 from apps.members.services import resolve_guardian_for_account
+from apps.registrations.imported_members import (
+    ImportedMemberMatchError,
+    imported_member_candidate,
+    normalized_id,
+)
 from apps.registrations.validators import (
     PERSONAL_ID_FORMAT_MESSAGE,
     is_valid_personal_id,
@@ -386,6 +391,7 @@ def create_or_update_draft(
     verified_account: ParentAccount | None = None,
     reusable_guardian_document: Document | None = None,
     referral_code: str = "",
+    update_guardian: bool = True,
 ) -> RegistrationApplication:
     """Create or update a draft registration application.
 
@@ -437,7 +443,7 @@ def create_or_update_draft(
     # Slice B2: when a Guardian is linked, write only the canonical Guardian
     # row; the legacy columns are not written. Unverified drafts hold only
     # claimed_email — no guardian_* column writes.
-    if application.guardian_id is not None:
+    if update_guardian and application.guardian_id is not None:
         _guardian = application.guardian
         _guardian.first_name = str(data.get("guardian_first_name", "")).strip()
         _guardian.family_name = str(data.get("guardian_family_name", "")).strip()
@@ -585,6 +591,14 @@ def _require_complete_application(application: RegistrationApplication) -> None:
             missing.append(field)
     if missing:
         raise ValueError(f"missing required fields: {', '.join(missing)}")
+    if (
+        application.imported_member_id is not None
+        and normalized_id(application.member_personal_id)
+        != normalized_id(application.imported_member.personal_id)
+    ):
+        raise ValueError(
+            "Bērna personas kods neatbilst izvēlētajam dalībniekam. Sazinieties ar klubu."
+        )
 
 
 def _require_active_guardian_identity_document(application: RegistrationApplication) -> None:
@@ -908,16 +922,23 @@ def approve_application(
     application: RegistrationApplication,
     reviewer: settings.AUTH_USER_MODEL,
     training_group: TrainingGroup | None = None,
+    *,
+    existing_member_id: int | None = None,
 ) -> RegistrationApplication:
-    """Approve an application, reusing the resolved Guardian and creating Member + Agreement.
-    Idempotent and atomic.
+    """Approve an application and create its agreement atomically.
 
-    Optionally assigns the new Member to a TrainingGroup at create-time.
-    Idempotent re-approval ignores the training_group argument — assignment
-    edits go through apps.members.services.assign_training_group. The
-    @transaction.atomic decorator guards against partial-write inconsistency
-    across the three cross-table writes (Guardian, Member, Agreement).
+    Assign a training group only when creating a new member. An imported
+    member needs a confirmed match and keeps their training group.
+    Repeated approval returns the already approved application.
     """
+    from apps.members.external_import import lock_identity
+
+    personal_id = normalized_id(application.member_personal_id)
+    if personal_id:
+        lock_identity(personal_id)
+    application.refresh_from_db(
+        from_queryset=RegistrationApplication.objects.select_for_update()
+    )
     # Idempotent: if already approved with linked member, return as-is
     if application.approved_member_id is not None:
         return application
@@ -927,6 +948,20 @@ def approve_application(
 
     if training_group is not None and not training_group.is_active:
         raise ValueError("cannot assign inactive training group at approval time")
+
+    if normalized_id(application.member_personal_id) != personal_id:
+        raise ImportedMemberMatchError("application personal code changed during approval")
+    candidate = imported_member_candidate(application)
+    if (candidate.pk if candidate is not None else None) != existing_member_id:
+        raise ImportedMemberMatchError("explicit existing member confirmation required")
+
+    if candidate is not None:
+        member = Member.objects.select_for_update().get(pk=candidate.pk)
+        if (
+            imported_member_candidate(application) is None
+            or Agreement.objects.filter(member=member).exists()
+        ):
+            raise ImportedMemberMatchError("existing member relationship requires review")
 
     # Guardian is resolved at initiation and its profile is written at draft-save
     # (Slice B1), so approval just reuses it — no snapshot copy. The fallback
@@ -938,14 +973,18 @@ def approve_application(
         guardian = resolve_guardian_for_account(application.parent_account)
         application.guardian = guardian
 
-    # Create Member linked to Guardian, optionally to a TrainingGroup
-    member = Member.objects.create(
-        full_name=application.member_full_name,
-        personal_id=application.member_personal_id,
-        birth_date=application.member_birth_date,
-        guardian=guardian,
-        training_group=training_group,
-    )
+    if candidate is None:
+        member = Member.objects.create(
+            full_name=application.member_full_name,
+            personal_id=application.member_personal_id,
+            birth_date=application.member_birth_date,
+            guardian=guardian,
+            training_group=training_group,
+        )
+    elif application.member_birth_date:
+        # The canonical name, guardian and group remain the billing identity.
+        member.birth_date = application.member_birth_date
+        member.save(update_fields=["birth_date"])
 
     # P23 — carry the application's medical permit onto the member inside the
     # same atomic approval. No permit → no-op (the permit stays optional).
@@ -967,11 +1006,17 @@ def approve_application(
     application.reviewed_at = timezone.now()
     application.save(update_fields=["status", "approved_member_id", "guardian", "reviewed_by_id", "reviewed_at", "updated_at"])
 
+    approval_metadata = {
+        "to_status": application.status,
+        "member_id": application.approved_member_id,
+    }
+    if candidate is not None:
+        approval_metadata["external_membership_id"] = candidate.external_membership.pk
     record_audit_event(
         action=str(AuditEvent.Action.APPLICATION_APPROVED),
         actor=reviewer,
         target=application,
-        metadata={"to_status": application.status, "member_id": application.approved_member_id},
+        metadata=approval_metadata,
     )
 
     _render_and_send_notification(

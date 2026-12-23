@@ -1,0 +1,150 @@
+{% extends "admin_hub/base_hub.html" %}
+{% load hub_tags %}
+
+{% block hub_title %}FK Cēsis Admin — {% if local_billing_enabled %}Rēķinu piegāde{% else %}Testa rēķinu piegāde{% endif %}{% endblock %}
+
+{% block hub_content %}
+  {% url 'admin_hub:native-delivery-batch' as selection_url %}
+  {% invoices_visible as can_see_invoices %}
+  <div class="page-head">
+    <div>
+      <h1 class="page-title">
+        {% if phase == "preview" %}Piegādes priekšskatījums
+        {% elif phase == "result" %}Piegādes rezultāti
+        {% else %}{% if local_billing_enabled %}Rēķinu piegāde{% else %}Testa rēķinu piegāde{% endif %}{% endif %}
+      </h1>
+      <p class="page-sub">{% if phase == "preview" and smtp %}Rindām ar atzīmi SMTP pēc apstiprināšanas nosūtīs īstu e-pastu ar rēķina PDF.{% elif not local_billing_enabled %}Testa rēķinu piegāde{% endif %}</p>
+    </div>
+  </div>
+
+  {% if error %}
+    <p class="callout" role="alert">{{ error }}</p>
+  {% endif %}
+
+  {% if phase == "select" %}
+    <nav class="tabs" aria-label="Piegādes statuss">
+      <a href="?status=all"{% if status_filter == "all" %} class="is-active" aria-current="page"{% endif %}>Visi</a>
+      <a href="?status=unsent"{% if status_filter == "unsent" %} class="is-active" aria-current="page"{% endif %}>Bez piegādes mēģinājuma</a>
+      <a href="?status=attempted"{% if status_filter == "attempted" %} class="is-active" aria-current="page"{% endif %}>Ar piegādes mēģinājumu</a>
+      <a href="?status=review"{% if status_filter == "review" %} class="is-active" aria-current="page"{% endif %}>Jāpārbauda</a>
+    </nav>
+    <form method="post" id="delivery-batch-select" action="{{ selection_url }}?status={{ status_filter }}{% if page_obj.number %}&amp;page={{ page_obj.number }}{% endif %}">
+      {% csrf_token %}
+      <label class="batch-all" hidden>
+        <input id="delivery-batch-all" type="checkbox">
+        Atlasīt visus pieejamos rēķinus šajā lapā
+      </label>
+  {% elif phase == "preview" %}
+    <p>Gatavi piegādei {{ ready_count }} no {{ rows|length }} rēķiniem.</p>
+  {% elif phase == "result" %}
+    <p>Šajā apstiprinājumā pieņemti {{ sent_count }} no {{ rows|length }} rēķiniem.</p>
+  {% endif %}
+
+  <div class="tablecard">
+    <div class="tablewrap">
+      <table class="grid batch-table">
+        <thead>
+          <tr>
+            {% if phase == "select" %}<th>Atlasīt</th>{% endif %}
+            <th>Rēķins</th>
+            <th>Periods</th>
+            <th class="num">Summa</th>
+            {% if phase == "preview" %}<th>Adresāts</th>{% endif %}
+            <th>Piegādes statuss</th>
+            <th>Vēsture</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+            <tr>
+              {% if phase == "select" %}
+                <td data-label="Atlasīt">
+                  {% if row.status == "ready" %}
+                    <input type="checkbox" name="documents" value="{{ row.pk }}" aria-label="Atlasīt rēķinu {{ row.number }}">
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+              {% endif %}
+              <td data-label="Rēķins">{{ row.number }}</td>
+              <td data-label="Periods">{{ row.month }}</td>
+              <td data-label="Summa" class="num">{{ row.amount }}</td>
+              {% if phase == "preview" %}
+                <td data-label="Adresāts">{{ row.recipient|default:"—" }}</td>
+              {% endif %}
+              <td data-label="Piegādes statuss">{{ row.label }}</td>
+              <td data-label="Vēsture">
+                {% if row.detail_url %}
+                  <a href="{{ row.detail_url }}" aria-label="Rēķina {{ row.number }} piegādes vēsture">Skatīt</a>
+                {% else %}
+                  —
+                {% endif %}
+              </td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="{% if phase == 'result' %}5{% else %}6{% endif %}">Šajā skatā nav {% if not local_billing_enabled %}testa {% endif %}rēķinu.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  {% if phase != "select" or can_see_invoices or ready_count %}
+  <div class="card__foot">
+    {% if phase == "select" %}
+      {% if can_see_invoices %}
+        <a class="btn btn-secondary" href="{% url 'admin_hub:invoices' %}">← Rēķini</a>
+      {% endif %}
+      {% if ready_count %}
+        <button type="submit" class="btn btn-primary">Priekšskatīt izvēli</button>
+      {% endif %}
+    {% else %}
+      <a class="btn btn-secondary" href="{{ selection_url }}">← {% if local_billing_enabled %}Rēķinu piegāde{% else %}Testa rēķinu piegāde{% endif %}</a>
+      {% if phase == "preview" and ready_count and preview_token %}
+        <form method="post" action="{% url 'admin_hub:native-delivery-batch-confirm' %}">
+          {% csrf_token %}
+          <input type="hidden" name="preview_token" value="{{ preview_token }}">
+          <button type="submit" class="btn btn-red">{% if smtp %}Nosūtīt īstu e-pastu (SMTP){% else %}Apstiprināt testa piegādi{% endif %} ({{ ready_count }})</button>
+        </form>
+      {% endif %}
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if phase == "select" %}</form>{% endif %}
+
+  {% if phase == "select" and page_obj.paginator.num_pages > 1 %}
+    <nav class="pager" aria-label="Rēķinu lapas">
+      {% if page_obj.has_previous %}
+        <a href="?status={{ status_filter }}&amp;page={{ page_obj.previous_page_number }}">Iepriekšējā</a>
+      {% endif %}
+      <span class="is-active" aria-current="page">{{ page_obj.number }} / {{ page_obj.paginator.num_pages }}</span>
+      {% if page_obj.has_next %}
+        <a href="?status={{ status_filter }}&amp;page={{ page_obj.next_page_number }}">Nākamā</a>
+      {% endif %}
+    </nav>
+  {% endif %}
+  {% if phase == "select" %}
+    <script>
+      (() => {
+        const all = document.getElementById('delivery-batch-all');
+        const form = document.getElementById('delivery-batch-select');
+        const boxes = Array.from(form.elements).filter(input => input.name === 'documents');
+        if (!boxes.length) return;
+        all.closest('label').hidden = false;
+        function update() {
+          const count = boxes.filter(box => box.checked).length;
+          all.checked = count === boxes.length;
+          all.indeterminate = count > 0 && !all.checked;
+        }
+        all.addEventListener('change', () => {
+          boxes.forEach(box => { box.checked = all.checked; });
+          update();
+        });
+        boxes.forEach(box => box.addEventListener('change', update));
+        window.addEventListener('pageshow', update);
+        update();
+      })();
+    </script>
+  {% endif %}
+{% endblock %}

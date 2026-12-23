@@ -89,6 +89,11 @@ WORKDIR /app
 # Bring over the venv and the app source (including collected staticfiles).
 COPY --from=builder --chown=app:app /app /app
 
+# CI supplies the commit of the image source for staff acceptance checks.
+ARG BUILD_REVISION=""
+RUN printf '%s\n' "$BUILD_REVISION" > /app/.build-revision \
+ && chmod 0444 /app/.build-revision
+
 # Bind-mount targets — create them so first start doesn't trip on permissions.
 RUN mkdir -p /app/uploads /app/private-uploads \
  && chown -R app:app /app/uploads /app/private-uploads \

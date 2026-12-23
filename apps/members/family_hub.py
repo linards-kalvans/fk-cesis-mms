@@ -23,7 +23,7 @@ from apps.registrations.models import RegistrationApplication
 
 if TYPE_CHECKING:
     from apps.agreements.models import Agreement
-    from apps.billing.models import BillingInvoice
+    from apps.billing.models import BillingInvoice, NativeInvoiceDocument
     from apps.members.models import Guardian, Member
 
 # Lane derivation moved to apps/members/lanes.py (2026-09-07). Re-exported so
@@ -60,6 +60,9 @@ class _InvoiceRow(TypedDict):
     payment_status_label: str
     external_invoice_id: str
     error_message: str
+    selectable: bool
+    selectable_reason: str
+    proposed_action: str
 
 
 class _BillingGroup(TypedDict):
@@ -70,6 +73,8 @@ class _BillingGroup(TypedDict):
     invoices: list[_InvoiceRow]
     error_message: str
     deep_link: str
+    correction_documents: list[NativeInvoiceDocument]
+    termination_enabled: bool
 
 
 class _Child(TypedDict):
@@ -243,6 +248,7 @@ def build_family_queue_rows() -> list[_QueueRow]:
 def build_family_hub_context(
     guardian: "Guardian",
     billing_setup_errors: dict[int, str] | None = None,
+    correction_series: str = "",
 ) -> dict[str, object]:
     """Return the full per-family hub context."""
     from apps.billing.models import MembershipPlan
@@ -303,10 +309,34 @@ def build_family_hub_context(
     _permit_by_app = {p.application_id: p for p in _permit_rows}
 
     # Group billing records by member for the unified billing block
+    from apps.registrations.admin_panels import annotate_discontinuation_candidates
+
+    invoices_by_record = {
+        record.pk: list(record.invoices.all().order_by("sequence"))
+        for record in billing_records
+    }
+    all_billing_invoices = [
+        invoice
+        for record_invoices in invoices_by_record.values()
+        for invoice in record_invoices
+    ]
+    annotate_discontinuation_candidates(all_billing_invoices)
+    from apps.billing import native_corrections
+    from apps.billing.models import NativeInvoiceDocument
+
+    documents: dict[int, list[NativeInvoiceDocument]] = {}
+    if correction_series:
+        for document in NativeInvoiceDocument.objects.filter(
+            billing_record__member__guardian=guardian,
+            billing_record__status=BillingRecord.Status.CONFIRMED,
+            series=correction_series,
+        ).only("pk", "billing_record_id", "series", "number", "covered_month").order_by("-covered_month"):
+            documents.setdefault(document.billing_record_id, []).append(document)
+
     billing_groups: list[_BillingGroup] = []
     for record in billing_records:
         member = record.member
-        invoices = list(record.invoices.all().order_by("sequence"))
+        invoices = invoices_by_record[record.pk]
         billing_groups.append(
             {
                 "record": record,
@@ -322,6 +352,8 @@ def build_family_hub_context(
                     else ""
                 ),
                 "deep_link": _billing_deep_link(record),
+                "correction_documents": documents.get(record.pk, []),
+                "termination_enabled": bool(correction_series) and native_corrections.is_correction_record(record),
             }
         )
 
@@ -590,6 +622,9 @@ def _invoice_row(invoice: "BillingInvoice") -> _InvoiceRow:
             if invoice.external_error_code
             else ""
         ),
+        "selectable": bool(getattr(invoice, "selectable", True)),
+        "selectable_reason": str(getattr(invoice, "selectable_reason", "") or ""),
+        "proposed_action": str(getattr(invoice, "proposed_action", "") or ""),
     }
 
 

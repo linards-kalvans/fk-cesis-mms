@@ -482,6 +482,7 @@ def test_policy_page_makes_no_provider_or_retention_claims(client):
         signing.dumps(CONSENT_GRANTED),  # signed without the consent salt
         encode_consent_choice(CONSENT_DENIED) + "x",
     ],
+    ids=["empty", "unsigned", "invalid", "tampered-grant", "wrong-salt", "tampered-denial"],
 )
 def test_malformed_or_tampered_cookie_denies(consenting_client, raw_cookie):
     consenting_client.cookies[CONSENT_COOKIE_NAME] = raw_cookie

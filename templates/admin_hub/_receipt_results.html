@@ -1,0 +1,56 @@
+<div id="receipt-results">
+  {% if filter_error %}<p role="alert">{{ filter_error }}</p>{% endif %}
+  <span class="muted" id="receipt-count" role="status" aria-live="polite">Redzami {{ page.start_index }}–{{ page.end_index }} no {{ page.paginator.count }}</span>
+{% include "admin_hub/_receipt_pages.html" %}
+        {% if can_classify %}<form id="receipt-classify" method="post" action="{{ endpoint }}">
+          {% csrf_token %}<input type="hidden" name="intent" value="classify"><input type="hidden" name="tab" value="{{ tab }}">
+          <input type="hidden" name="return_sort" value="{{ filters.sort }}">
+          <input type="hidden" name="return_start" value="{{ filters.start|date:'Y-m-d' }}">
+          <input type="hidden" name="return_end" value="{{ filters.end|date:'Y-m-d' }}">
+          <input type="hidden" name="return_page" value="{{ page.number }}"></form>{% endif %}
+        {% if can_allocate and receipts and tab != "other" %}
+          <p>Izvēlieties ieņēmumu, lai meklētu rēķinu pēc vecāka vai bērna vārda vai rēķina numura.</p>
+        {% endif %}
+        {% if can_classify %}
+          {% if has_editable or has_other %}
+          <p>
+            <button type="button" class="btn btn-secondary" id="select-receipts">Atlasīt šajā lapā</button>
+            <button type="button" class="btn btn-secondary" id="clear-receipts">Noņemt atlasi</button>
+          </p>
+          {% endif %}
+        {% endif %}
+        <ul style="list-style:none;padding:0">
+          {% for item in receipts %}
+            <li class="receipt-line">
+              <div>
+                {% if can_classify and item.classification.can_change %}<input type="checkbox" form="receipt-classify" name="selection" data-kind="{{ item.classification.kind }}" value="{{ item.pk }}:{{ item.classification.version }}" aria-label="Atlasīt ieņēmumu {{ item.pk }}">{% endif %}
+                <a href="?receipt={{ item.pk }}"><strong>#{{ item.pk }} · {{ item.amount|floatformat:2 }} {{ item.currency }}</strong></a>
+                <span> · Maksājuma datums {{ item.value_date|date:"d.m.Y" }}</span><br><span>{% if tab == "all" %}<b>{% if item.classification.kind == "invoice" %}Rēķinu maksājumi{% elif item.classification.kind == "other" %}Citi ieņēmumi{% else %}Neklasificēti{% endif %}</b>{% if item.classification.version %} · {% endif %}{% endif %}{% if item.classification.version or tab != "all" %}{{ item.classification.reason }}{% endif %}</span>
+                {% include "admin_hub/_payment_details.html" with details=item.bank_details only %}
+              <details><summary>Darījuma atsauce</summary>{{ item.reference }}</details>
+              </div>
+              {% include "admin_hub/_receipt_insight.html" with insight=item.insight compact=True %}
+              {% if item.value_date_pending %}<span>Gaida valutēšanas datumu</span>
+              {% elif item.classification.kind == "other" %}<span>Citi ieņēmumi</span>
+              {% elif item.unallocated > 0 %}
+                <strong>Nesadalīts: {{ item.unallocated|floatformat:2 }} {{ item.currency }}</strong>
+              {% else %}<span>Sadalīts</span>{% endif %}
+              {% if can_allocate and not item.value_date_pending and item.unallocated > 0 and item.classification.kind != "other" %}
+                <a class="btn {% if item.quick_token %}btn-secondary{% else %}btn-primary{% endif %}" href="?receipt={{ item.pk }}#d5-invoice-search">Meklēt rēķinu</a>
+              {% else %}<a class="btn btn-secondary" href="?receipt={{ item.pk }}">Skatīt</a>{% endif %}
+            </li>
+          {% empty %}
+            <li class="muted">Šajā sadaļā nav ieņēmumu.</li>
+          {% endfor %}
+        </ul>
+        {% if can_classify %}
+          {% if has_editable or has_other %}
+          <div id="bulk-actions" style="background:white;padding:.5rem 0;display:flex;flex-wrap:wrap;gap:.5rem;align-items:center">
+            <output id="selection-count" aria-live="polite"></output>
+            {% if has_editable %}<button class="btn btn-primary" form="receipt-classify" name="action" value="other">Atzīmēt kā citus ieņēmumus</button>{% endif %}
+            {% if has_other %}<button class="btn btn-secondary" form="receipt-classify" name="action" value="undo">Atcelt klasifikāciju</button>{% endif %}
+          </div>
+          {% endif %}
+        {% endif %}
+{% include "admin_hub/_receipt_pages.html" %}
+</div>

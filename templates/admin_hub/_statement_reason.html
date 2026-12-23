@@ -1,0 +1,10 @@
+{% if reason == "Missing or mismatched bank identity" %}Trūkst darījuma identifikatora vai tas neatbilst.
+{% elif reason == "Malformed amount" %}Nederīgs summas formāts.
+{% elif reason == "Conflicting duplicate identity in statement" %}Izrakstā vienam identifikatoram ir atšķirīgi darījumi.
+{% elif reason == "Conflicting known bank identity" %}Darījuma identifikators jau pastāv ar atšķirīgiem datiem.
+{% elif reason == "Ambiguous entry with multiple transaction details" %}Ierakstā ir vairāki darījumi, kurus nevar droši nodalīt.
+{% elif reason == "Reversal entry is not an ordinary receipt" %}Atcelšanas ieraksts nav parasts ieņēmums.
+{% elif reason == "Invalid value date" %}Nederīgs vērtības datums.
+{% elif reason == "Unsupported currency" %}Neatbalstīta valūta.
+{% elif reason == "Unsupported FiDAViSta credit type" %}Neatbalstīts FiDAViSta ienākošā darījuma veids.
+{% else %}{{ reason }}{% endif %}

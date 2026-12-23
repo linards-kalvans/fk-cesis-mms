@@ -14,9 +14,9 @@ pytestmark = [pytest.mark.django_db, pytest.mark.admin_view, pytest.mark.slow]
 
 
 def _staff_client():
-    User.objects.create_superuser("staff", "s@example.com", "pw")
+    staff = User.objects.create_superuser("staff", "s@example.com")
     c = Client()
-    c.login(username="staff", password="pw")
+    c.force_login(staff)
     return c
 
 
@@ -67,9 +67,9 @@ def test_confirm_rejected_for_staff_without_change_permission(active_plan, guard
     # Authenticated staff (passes admin_view's is_staff gate) but lacking the
     # billingrecord change permission must be rejected by has_change_permission.
     rec = _draft_record(active_plan, guardian)
-    User.objects.create_user("viewonly", "v@example.com", "pw", is_staff=True)
+    viewer = User.objects.create_user("viewonly", "v@example.com", is_staff=True)
     c = Client()
-    c.login(username="viewonly", password="pw")
+    c.force_login(viewer)
     url = reverse("admin:billing_billingrecord_confirm", args=[rec.pk])
     resp = c.post(url)
     assert resp.status_code == 403

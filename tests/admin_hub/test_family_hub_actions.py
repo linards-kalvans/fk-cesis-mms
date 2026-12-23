@@ -12,8 +12,8 @@ pytestmark = pytest.mark.django_db
 
 
 def _freeze_billing_clock(monkeypatch):
-    """Pin ``localdate`` to 2026-09-01 so the fixed 2026-09 first-billing
-    month equals the cutoff-derived default (cutoff day 20)."""
+    """Kept for the two tests that clear the approval-time default intent;
+    no cutoff floor remains, so the 2026-09 they post is valid on any date."""
     import django.utils.timezone as timezone_module
 
     monkeypatch.setattr(timezone_module, "localdate", lambda: date(2026, 9, 1))
@@ -220,6 +220,34 @@ def test_push_billing_from_hub_calls_enqueue(
 
     assert response.status_code == 302
     enqueue.assert_called_once_with(record.pk)
+
+
+def test_push_billing_from_hub_does_not_reenqueue_a_pending_claim(
+    staff_client, approved_application, billing_record_factory,
+):
+    """A committed push claim must not be re-enqueued (the worker no-ops) and
+    staff must not be told a new push was queued."""
+    from apps.billing.models import BillingRecord
+
+    member = approved_application.approved_member
+    record = billing_record_factory(
+        member, status=BillingRecord.Status.CONFIRMED, external_status="pending"
+    )
+    guardian = approved_application.guardian
+
+    with patch("apps.members.admin.enqueue_push_billing_record") as enqueue:
+        response = staff_client.post(
+            _action_url(guardian),
+            {
+                "action": "push_billing",
+                "billing_record_id": record.pk,
+            },
+            follow=True,
+        )
+
+    assert response.status_code == 200
+    enqueue.assert_not_called()
+    assert "Rēķinu izrakstīšana jau notiek." in response.content.decode()
 
 
 def test_sync_billing_payments_from_hub_calls_enqueue(

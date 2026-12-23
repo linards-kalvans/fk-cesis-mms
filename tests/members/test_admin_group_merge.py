@@ -13,9 +13,9 @@ pytestmark = [pytest.mark.django_db, pytest.mark.admin_view, pytest.mark.slow]
 
 
 def _staff_client():
-    User.objects.create_superuser("staff", "s@example.com", "pw")
+    staff = User.objects.create_superuser("staff", "s@example.com")
     c = Client()
-    c.login(username="staff", password="pw")
+    c.force_login(staff)
     return c
 
 
@@ -92,11 +92,11 @@ def test_merge_requires_delete_permission():
 
     a = TrainingGroup.objects.create(name="U10 A")
     b = TrainingGroup.objects.create(name="Dublikāts")
-    user = User.objects.create_user("editor", "e@example.com", "pw", is_staff=True)
+    user = User.objects.create_user("editor", "e@example.com", is_staff=True)
     for codename in ("view_traininggroup", "change_traininggroup"):
         user.user_permissions.add(Permission.objects.get(codename=codename))
     c = Client()
-    c.login(username="editor", password="pw")
+    c.force_login(user)
     url = reverse("admin:members_traininggroup_changelist")
     resp = c.post(url, {
         "action": "merge_training_groups",

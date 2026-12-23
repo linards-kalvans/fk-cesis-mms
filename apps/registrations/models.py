@@ -126,6 +126,14 @@ class RegistrationApplication(TimeStampedModel):
         blank=True,
         related_name="source_application",
     )
+    imported_member = models.ForeignKey(
+        "members.Member",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        editable=False,
+        related_name="onboarding_applications",
+    )
 
     # Canonical guardian (1:1 with ParentAccount), resolved at initiation.
     guardian = models.ForeignKey(
@@ -135,6 +143,15 @@ class RegistrationApplication(TimeStampedModel):
         blank=True,
         related_name="applications",
     )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["imported_member"],
+                condition=models.Q(status__in=["draft", "submitted", "fix_requested"]),
+                name="registrations_one_open_imported_member_application",
+            )
+        ]
 
     def is_draft(self) -> bool:
         result: bool = self.status == self.Status.DRAFT

@@ -1,0 +1,238 @@
+{% extends "admin_hub/base_hub.html" %}
+{% block hub_page_class %}finance{% endblock %}
+
+{% block hub_title %}FK Cēsis Admin — Bankas izraksta imports{% if not local_billing_enabled %} (TEST){% endif %}{% endblock %}
+
+{% block hub_content %}
+  <div class="page-head">
+    <div>
+      <h1 class="page-title">Bankas izraksta imports{% if not local_billing_enabled %} (TEST){% endif %}</h1>
+      <p class="page-sub">
+        {% if local_billing_enabled %}
+          Izvēlieties Swedbank XML failu (FiDAViSta 1.01).
+        {% else %}
+          TEST · Izvēlieties Swedbank XML failu (FiDAViSta 1.01 vai camt.053.001.02). Izmantojiet tikai testa datus.
+        {% endif %}
+      </p>
+    </div>
+    <div class="row">
+      <a class="btn btn-ghost" href="{% url 'admin_hub:native-statement-import' %}">Jauns imports</a>
+    </div>
+  </div>
+
+  {% if bank_accounts %}
+    <section class="card" data-d7-bank-details style="margin-bottom:18px">
+      <div class="card__body">
+        <h2>Bankas konts{% if not local_billing_enabled %} (TEST){% endif %}</h2>
+        <ul>
+          {% for account in bank_accounts %}
+            <li><code>{{ account }}</code></li>
+          {% endfor %}
+        </ul>
+      </div>
+    </section>
+  {% endif %}
+
+  {% if can_import and not preview %}
+    <section class="card" style="margin-bottom:18px">
+      <div class="card__body">
+        <h2>Izvēlieties izrakstu</h2>
+        <form method="post" action="{% url 'admin_hub:native-statement-import' %}" enctype="multipart/form-data" data-d7-form="preview">
+          {% csrf_token %}
+          <input type="hidden" name="intent" value="preview">
+          <div class="field-inline">
+            <label for="d7-source">Avots / konts</label>
+            <select id="d7-source" name="source" required>
+              {% for key in sources %}
+                <option value="{{ key }}">{{ key }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="field-inline">
+            <label for="d7-statement">Izraksts XML formātā</label>
+            <input id="d7-statement" type="file" name="statement" accept="application/xml,text/xml" required>
+          </div>
+          <button type="submit" class="btn btn-primary">Priekšskatīt</button>
+        </form>
+      </div>
+    </section>
+  {% endif %}
+
+  {% if preview %}
+    <section class="card" tabindex="-1" data-d7-preview style="margin-bottom:18px">
+      <div class="card__body">
+        <h2>Priekšskatījums</h2>
+        <h3>Ieņēmumi</h3>
+        <div class="finance-table"><table class="grid">
+          <thead>
+            <tr><th>Atsauce</th><th>Summa</th><th>Vērtības datums</th><th>Statuss un norādes</th></tr>
+          </thead>
+          <tbody>
+            {% for item, details in payment_rows %}
+              <tr data-d7-receipt data-d7-action="{{ item.action }}">
+                <td data-label="Atsauce"><details><summary>Rādīt atsauci</summary><code style="overflow-wrap:anywhere">{{ item.reference }}</code></details>{% include "admin_hub/_payment_details.html" with details=details only %}</td>
+                <td data-label="Summa">{{ item.amount_text }} {{ item.currency }}</td>
+                <td data-label="Vērtības datums">{{ item.value_date_text }}</td>
+                <td data-label="Statuss un norādes">
+                  {% if item.action == "existing" %}<strong>Jau reģistrēts</strong>{% else %}<strong>Jauns ieņēmums</strong>{% endif %}<br>
+                  {% if item.match.reason and item.action == "create" %}<span>{{ item.match.reason }}</span><br>{% endif %}
+                  {% if item.overpayment %}<strong>Iespējama pārmaksa. Izrakstā norādītā kopsumma pārsniedz rēķina {{ item.referenced_document.number_display }} atlikumu {{ item.outstanding_balance }} EUR.</strong>{% endif %}
+                  {% if item.manual_overlap_count %}<strong>Iespējama sakritība ar manuālu maksājumu ({{ item.manual_overlap_count }}). Sakrīt datums, summa un valūta.</strong>{% endif %}
+                  {% if item.suggested_document %}
+                    <span data-d7-suggestion-document="{{ item.suggested_document.pk }}">{{ item.suggested_document.number_display }}</span>
+                  {% endif %}
+                </td>
+              </tr>
+            {% empty %}
+              <tr><td colspan="4" class="muted">Nav jaunu ieņēmumu.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table></div>
+
+        <h3 style="margin-top:16px">Karantīna</h3>
+        <div class="finance-table"><table class="grid">
+          <thead>
+            <tr><th>Atsauce</th><th>Summa</th><th>Iemesls</th></tr>
+          </thead>
+          <tbody>
+            {% for item, details in exception_rows %}
+              <tr data-d7-quarantine>
+                <td data-label="Atsauce"><details><summary>Rādīt atsauci</summary><code style="overflow-wrap:anywhere">{{ item.reference }}</code></details>{% include "admin_hub/_payment_details.html" with details=details only %}</td>
+                <td data-label="Summa">{{ item.amount_text }} {{ item.currency }}</td>
+                <td data-label="Iemesls">{% include "admin_hub/_statement_reason.html" with reason=item.reason only %}</td>
+              </tr>
+            {% empty %}
+              <tr><td colspan="3" class="muted">Karantīnā nav ierakstu.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table></div>
+
+        <form method="post" action="{% url 'admin_hub:native-statement-import' %}" enctype="multipart/form-data" data-d7-form="confirm" style="margin-top:16px">
+          {% csrf_token %}
+          <input type="hidden" name="intent" value="confirm">
+          <input type="hidden" name="preview_token" value="{{ preview.token }}">
+          {% if requires_review %}
+            <p><label><input type="checkbox" name="reviewed" value="yes" required> Pārbaudīju grāmatvedības ierakstus un apstiprinu norādītos maksājumus. Atlikums paliks nesadalīts.</label></p>
+          {% endif %}
+          <p data-d7-reselect><label>Vēlreiz izvēlieties to pašu XML failu. Oriģinālu glabāsim sešus mēnešus.
+            <input type="file" name="statement" required>
+          </label></p>
+          <button type="submit" class="btn btn-primary">Apstiprināt importu</button>
+        </form>
+      </div>
+    </section>
+  {% endif %}
+
+  {% if can_view_quarantine and not preview %}
+  <section class="card">
+    <div class="card__body">
+      <h2 id="quarantine" style="scroll-margin-top:160px">Karantīna</h2>
+      <nav class="row" aria-label="Karantīnas ieraksti">
+        <a class="btn {% if history %}btn-secondary{% else %}btn-primary{% endif %}" href="?status=open#quarantine">Neizskatītie</a>
+        <a class="btn {% if history %}btn-primary{% else %}btn-secondary{% endif %}" href="?status=history#quarantine">Vēsture</a>
+      </nav>
+      <p class="muted">Atliktie ieraksti paliek neizskatīto sarakstā. Karantīnas summas nav iekļautas ieņēmumos.</p>
+      <div class="finance-table"><table class="grid">
+        <thead>
+          <tr><th>Atsauce</th><th>Summa</th><th>Iemesls</th><th>Reģistrēts</th><th>Statuss</th></tr>
+        </thead>
+        <tbody>
+          {% for row in quarantine_rows %}
+            <tr data-d7-quarantine-row data-d7-quarantine-id="{{ row.identifier }}">
+              <td data-label="Atsauce">{% if row.reference %}<details><summary>Rādīt atsauci</summary><code style="overflow-wrap:anywhere">{{ row.reference }}</code></details>{% else %}—{% endif %}{% if can_import %}{% include "admin_hub/_payment_details.html" with details=row.bank_details only %}{% endif %}</td>
+              <td data-label="Summa">{{ row.amount|floatformat:2 }} {{ row.currency }}</td>
+              <td data-label="Iemesls">{% include "admin_hub/_statement_reason.html" with reason=row.reason only %}</td>
+              <td data-label="Reģistrēts">{{ row.created_at|date:"d.m.Y H:i" }}</td>
+              <td data-label="Statuss">
+                <div>
+                  {% with last=row.decisions.first %}
+                    {% if last %}{{ last.get_action_display }}{% else %}Jauns{% endif %}
+                  {% endwith %}
+                  {% if can_import %}
+                    <a class="btn btn-secondary" href="{% url 'admin_hub:quarantine-review' row.pk %}">{% if history %}Skatīt{% else %}Izskatīt{% endif %}</a>
+                  {% endif %}
+                </div>
+              </td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="5" class="muted">Šajā sarakstā nav ierakstu.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+    </div>
+  </section>
+
+  {% endif %}
+
+  {% if originals and not preview %}
+    <section class="card"><div class="card__body">
+      <h2>Izrakstu oriģināli</h2>
+      <ul>{% for original in originals %}
+        <li><a href="{% url 'admin_hub:native-statement-original' original.pk %}">Lejupielādēt #{{ original.statement_id }} · {{ original.statement.source }} · {{ original.statement.created_at|date:"d.m.Y H:i" }}</a>
+          (pieejams līdz {{ original.expires_at|date:"d.m.Y H:i" }})</li>
+      {% endfor %}</ul>
+    </div></section>
+  {% endif %}
+{% endblock %}
+
+{% block hub_scripts %}
+{% if can_import and not preview %}
+<script>
+(function () {
+  const form = document.querySelector('[data-d7-form="preview"]');
+  if (!form || !window.fetch) return;
+  const input = form.elements.statement;
+  const button = form.querySelector('[type="submit"]');
+  const status = document.createElement('p');
+  status.setAttribute('role', 'status');
+  form.append(status);
+
+  form.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    if (button.disabled) return;
+    const body = new FormData(form);
+    const files = input.files;
+    button.disabled = true;
+    status.textContent = 'Sagatavo priekšskatījumu…';
+    try {
+      const response = await fetch(form.action, {
+        method: 'POST', body, redirect: 'error', cache: 'no-store',
+        headers: {Accept: 'text/html'}
+      });
+      if (!response.ok) {
+        const notice = response.headers.get('Content-Type')?.startsWith('text/html')
+          ? new DOMParser().parseFromString(await response.text(), 'text/html')
+              .querySelector('[data-billing-warning]')
+          : null;
+        status.textContent = notice?.textContent ||
+          'Izrakstu nevar priekšskatīt. Pārbaudiet avotu un XML failu. (' + response.status + ')';
+        return;
+      }
+      const result = new DOMParser().parseFromString(await response.text(), 'text/html');
+      const preview = result.querySelector('[data-d7-preview]');
+      const confirm = preview.querySelector('[data-d7-form="confirm"]');
+      const file = confirm.elements.statement;
+      // Keep the original FileList only for this page. The server verifies the
+      // bytes against the preview digest before committing the import.
+      try { file.files = files; } catch { /* Keep the manual file picker. */ }
+      if (file.files.length === 1) {
+        file.hidden = true;
+        confirm.append(file);
+        confirm.querySelector('[data-d7-reselect]').textContent =
+          'Izvēlētais fails: ' + files[0].name + '. Oriģinālu glabāsim sešus mēnešus.';
+      }
+      document.querySelectorAll('main > section').forEach(section => {
+        if (!section.contains(form)) section.hidden = true;
+      });
+      form.closest('section').replaceWith(preview);
+      preview.focus();
+    } catch {
+      status.textContent = 'Neizdevās ielādēt priekšskatījumu. Atjaunojiet lapu un mēģiniet vēlreiz.';
+    } finally {
+      button.disabled = false;
+    }
+  });
+})();
+</script>
+{% endif %}
+{% endblock %}

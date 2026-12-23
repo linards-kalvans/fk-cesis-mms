@@ -1,0 +1,4 @@
+interface:
+  display_name: "MMS Plan"
+  short_description: "Scope a feature or prepare an MMS handoff"
+  default_prompt: "Use $mms-plan to assess the current milestone and recommend the next bounded task."

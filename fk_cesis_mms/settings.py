@@ -4,12 +4,20 @@ Django settings for fk_cesis_mms.
 Task 1: minimal scaffold. Full settings will be fleshed out in later tasks.
 """
 
+import hmac
 import os
+import sys
+from datetime import datetime
 from urllib.parse import urlparse
 
 import dj_database_url
 from dotenv import load_dotenv
+from django.core.exceptions import ImproperlyConfigured
 from pathlib import Path
+
+from apps.billing.club import SWEDBANK_IBAN
+from apps.billing.test_contract import LOCAL_SERIES_PATTERN
+from fk_cesis_mms.w2_config import load_test_config, reconciliation_thresholds
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -103,6 +111,8 @@ TEMPLATES = [
             "context_processors": [
                 "django.template.context_processors.debug",
                 "django.template.context_processors.request",
+                "apps.core.context_processors.local_billing",
+                "apps.core.context_processors.build_revision",
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
             ],
@@ -150,6 +160,7 @@ EMAIL_HOST = os.environ.get("EMAIL_HOST", "localhost")
 EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "25"))
 EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "false").lower() in {"1", "true", "yes"}
 DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "noreply@fkcesis.local")
+INVOICE_FROM_EMAIL = os.environ.get("INVOICE_FROM_EMAIL", "").strip()
 EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
 EMAIL_TIMEOUT = int(os.environ.get("EMAIL_TIMEOUT", "30"))
@@ -241,6 +252,74 @@ BILLING_AUTOSEND_ENABLED = os.environ.get("BILLING_AUTOSEND_ENABLED", "false").l
 # Hour (local time) for the nightly send sweep; offset from payment-sync (3).
 BILLING_SEND_DUE_HOUR = int(os.environ.get("BILLING_SEND_DUE_HOUR", "4"))
 INVOICE_NINJA_NUMBER_PREFIX = os.environ.get("INVOICE_NINJA_NUMBER_PREFIX") or "MMS"
+
+# Native invoice issuance (W2). Blank by default: the native issuance workflow
+# fails closed (404) until an explicit, non-legal test series is configured.
+# Live activation needs the accountant-approved legal series; that decision is
+# out of scope for this slice.
+NATIVE_INVOICE_SERIES = os.environ.get("NATIVE_INVOICE_SERIES", "")
+
+# Native invoice synthetic test delivery (W2 D3). Off by default: the local,
+# test-only delivery endpoint fails closed (404) until this is explicitly
+# enabled. Only signed TEST-DEV previews can opt into W2_DEV_SMTP_VERIFIED_FROM.
+NATIVE_INVOICE_TEST_DELIVERY_ENABLED = (
+    os.environ.get("NATIVE_INVOICE_TEST_DELIVERY_ENABLED", "false").lower()
+    in {"1", "true", "yes"}
+)
+
+# Native invoice corrections (W2 D4). Off by default: preview and every
+# mutation fail closed until explicitly enabled for local synthetic tests.
+NATIVE_INVOICE_TEST_CORRECTIONS_ENABLED = (
+    os.environ.get("NATIVE_INVOICE_TEST_CORRECTIONS_ENABLED", "false").lower()
+    in {"1", "true", "yes"}
+)
+# Process-owned synthetic payment-state fixture allowlist. Shape:
+# {str(document_id): {source_id: state}}. Never writable by HTTP and empty by
+# default; the persistent TEST configuration or isolated tests may populate it.
+NATIVE_INVOICE_TEST_EVIDENCE_FIXTURES: dict[str, dict[str, str]] = {}
+# Process-owned synthetic termination evidence allowlist. Shape:
+# {str(billing_record_id): source_id}. Never writable by HTTP and empty by
+# default; the persistent TEST configuration or isolated tests may populate it.
+NATIVE_INVOICE_TEST_TERMINATION_FIXTURES: dict[str, str] = {}
+
+# Native payment reconciliation (W2 D5). Off by default: receipt entry,
+# allocation preview/confirmation and reversal fail closed until explicitly
+# enabled for local synthetic tests. The sources mapping is an explicit
+# process-owned synthetic source/account key -> staff label map; never writable
+# by HTTP and empty by default.
+NATIVE_INVOICE_TEST_RECONCILIATION_ENABLED = (
+    os.environ.get("NATIVE_INVOICE_TEST_RECONCILIATION_ENABLED", "false").lower()
+    in {"1", "true", "yes"}
+)
+# Parent read model only. Existing delivery and reconciliation gates also apply.
+NATIVE_INVOICE_TEST_PARENT_BALANCES_ENABLED = (
+    os.environ.get("NATIVE_INVOICE_TEST_PARENT_BALANCES_ENABLED", "false").lower()
+    in {"1", "true", "yes"}
+)
+NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES: dict[str, str] = {}
+
+# Local TEST financial register and private CSV export (W2 D6). Read-only and
+# off by default: enabling it exposes no writer, no bank statement import and
+# no provider call. Quarantine is process-owned synthetic evidence only and is
+# never writable by HTTP.
+NATIVE_INVOICE_TEST_REGISTER_ENABLED = (
+    os.environ.get("NATIVE_INVOICE_TEST_REGISTER_ENABLED", "false").lower()
+    in {"1", "true", "yes"}
+)
+NATIVE_INVOICE_TEST_REGISTER_QUARANTINE: list[dict[str, str]] = []
+
+# W2 D7 — local TEST Swedbank Latvia statement import.
+# Explicit TEST gate (default off) and configured synthetic source/account
+# pairs. No live account data or production activation.
+NATIVE_INVOICE_TEST_STATEMENT_IMPORT_ENABLED = (
+    os.environ.get("NATIVE_INVOICE_TEST_STATEMENT_IMPORT_ENABLED", "false").lower()
+    in {"1", "true", "yes", "on"}
+)
+NATIVE_INVOICE_TEST_STATEMENT_ACCOUNTS: dict[str, str] = {}
+# A configured source is pinned to FiDAViSta. Supply a stable, private
+# 32-byte key as lowercase hex via the persistent TEST configuration.
+NATIVE_INVOICE_TEST_FIDAVISTA_KEYS: dict[str, str] = {}
+
 # Localization / time zone. Datetimes are stored in UTC (USE_TZ); TIME_ZONE is
 # the project's local zone used for `timezone.localtime()` and admin rendering.
 # This also fixes the local hour interpreted by the nightly payment-sync schedule
@@ -353,3 +432,92 @@ Q_CLUSTER = {
     "orm": "default",
     "sync": os.environ.get("Q_CLUSTER_SYNC", "").lower() in {"1", "true", "yes"},
 }
+
+# TEST reconciliation advice. Empty key disables payer recognition.
+W2_PAYER_KEY = os.environ.get("W2_PAYER_KEY", "")
+W2_EXCESS_MIN, W2_EXCESS_RATIO, W2_REVIEW_DAYS = reconciliation_thresholds()
+
+
+def _w2_switch(name: str, *, default: bool = False) -> bool:
+    value = os.getenv(name, str(default)).lower()
+    if value not in {"true", "false", "1", "0"}:
+        raise ImproperlyConfigured(f"{name} requires true or false")
+    return value in {"true", "1"}
+
+
+LOCAL_BILLING_ENABLED = _w2_switch("LOCAL_BILLING_ENABLED")
+W2_NATIVE_ONLY = _w2_switch("W2_NATIVE_ONLY")
+W2_RECOVERY_REQUIRED = _w2_switch("W2_RECOVERY_REQUIRED")
+W2_FINANCIAL_PAUSED = _w2_switch("W2_FINANCIAL_PAUSED")
+W2_OPERATIONS_READY = _w2_switch("W2_OPERATIONS_READY", default=LOCAL_BILLING_ENABLED)
+W2_ISSUANCE_ENABLED = _w2_switch("W2_ISSUANCE_ENABLED", default=LOCAL_BILLING_ENABLED)
+W2_DELIVERY_ENABLED = _w2_switch("W2_DELIVERY_ENABLED")
+LOCAL_INVOICE_AUTO_ENABLED = _w2_switch("LOCAL_INVOICE_AUTO_ENABLED")
+LOCAL_INVOICE_AUTO_USER_ID = None
+if LOCAL_INVOICE_AUTO_ENABLED:
+    try:
+        LOCAL_INVOICE_AUTO_USER_ID = int(os.getenv("LOCAL_INVOICE_AUTO_USER_ID", ""))
+        if not LOCAL_BILLING_ENABLED or LOCAL_INVOICE_AUTO_USER_ID <= 0:
+            raise ValueError
+    except ValueError:
+        raise ImproperlyConfigured(
+            "Scheduled local delivery requires local billing and a staff ID"
+        ) from None
+W2_DEV_SMTP_VERIFIED_FROM = None
+if _smtp_start := os.getenv("W2_DEV_SMTP_VERIFIED_FROM"):
+    try:
+        W2_DEV_SMTP_VERIFIED_FROM = datetime.fromisoformat(_smtp_start)
+        if W2_DEV_SMTP_VERIFIED_FROM.tzinfo is None:
+            raise ValueError
+    except ValueError:
+        raise ImproperlyConfigured(
+            "W2_DEV_SMTP_VERIFIED_FROM requires an ISO timestamp with time zone"
+        ) from None
+W2_TEST_MAIL_DIRECTORY = os.getenv("W2_TEST_MAIL_DIRECTORY", "")
+
+# Local billing is independent of the legacy TEST profile and its mail sinks.
+LOCAL_BILLING_IBAN = SWEDBANK_IBAN
+if LOCAL_BILLING_ENABLED:
+    if W2_DEV_SMTP_VERIFIED_FROM or W2_TEST_MAIL_DIRECTORY or "W2_TEST_CONFIG_FILE" in os.environ:
+        raise ImproperlyConfigured("Remove TEST profile and delivery settings for local billing")
+    if not SECRET_KEY.strip() or SECRET_KEY.startswith("django-insecure-") or SECRET_KEY == "change-me-in-production":
+        raise ImproperlyConfigured("Local billing requires a private stable DJANGO_SECRET_KEY")
+    NATIVE_INVOICE_SERIES = NATIVE_INVOICE_SERIES.strip() or "FKC"
+    if (
+        not LOCAL_SERIES_PATTERN.fullmatch(NATIVE_INVOICE_SERIES)
+        or NATIVE_INVOICE_SERIES.split("-")[0] == "TEST"
+    ):
+        raise ImproperlyConfigured("Invalid local invoice series")
+    W2_NATIVE_ONLY = True
+    NATIVE_INVOICE_TEST_DELIVERY_ENABLED = False
+    NATIVE_INVOICE_TEST_CORRECTIONS_ENABLED = False
+    NATIVE_INVOICE_TEST_RECONCILIATION_ENABLED = True
+    NATIVE_INVOICE_TEST_PARENT_BALANCES_ENABLED = True
+    NATIVE_INVOICE_TEST_REGISTER_ENABLED = True
+    NATIVE_INVOICE_TEST_STATEMENT_IMPORT_ENABLED = True
+    NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES = {
+        "local:manual": "Manuāli reģistrēts maksājums",
+        "local:bank": "Swedbank",
+    }
+    NATIVE_INVOICE_TEST_STATEMENT_ACCOUNTS = {"local:bank": LOCAL_BILLING_IBAN}
+    NATIVE_INVOICE_TEST_FIDAVISTA_KEYS = {
+        "local:bank": hmac.digest(SECRET_KEY.encode(), b"billing.local.fidavista.v1", "sha256").hex()
+    }
+    W2_PAYER_KEY = hmac.digest(SECRET_KEY.encode(), b"billing.local.payer.v1", "sha256").hex()
+    DEFAULT_EXCEPTION_REPORTER_FILTER = "fk_cesis_mms.w2_debug.W2ExceptionReporterFilter"
+
+if W2_NATIVE_ONLY and (
+    INVOICE_NINJA_API_URL or INVOICE_NINJA_API_KEY
+    or INVOICE_PROVIDER_MODE != "stub" or BILLING_AUTOSEND_ENABLED
+):
+    raise ImproperlyConfigured("Remove legacy provider configuration before native startup")
+if not W2_NATIVE_ONLY and (
+    W2_DEV_SMTP_VERIFIED_FROM
+    or W2_OPERATIONS_READY or W2_ISSUANCE_ENABLED or W2_DELIVERY_ENABLED or W2_TEST_MAIL_DIRECTORY
+):
+    raise ImproperlyConfigured("W2 operating switches require W2_NATIVE_ONLY")
+
+W2_TEST_CONFIG_FILE = os.getenv("W2_TEST_CONFIG_FILE")
+if W2_TEST_CONFIG_FILE is not None:
+    DEFAULT_EXCEPTION_REPORTER_FILTER = "fk_cesis_mms.w2_debug.W2ExceptionReporterFilter"
+    globals().update(load_test_config(sys.modules[__name__]))

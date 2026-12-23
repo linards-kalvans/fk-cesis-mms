@@ -12,7 +12,6 @@ its own dedicated "no next" assertion distinct from the others.
 
 from __future__ import annotations
 
-from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -50,13 +49,11 @@ def _changelist_url():
 
 
 @pytest.fixture
-def signed_active_application(submitted_application, reviewer, monkeypatch):
+def signed_active_application(submitted_application, reviewer):
     """An approved application whose current agreement is SIGNED with an
     explicit billing plan + first billing month, and an ACTIVE member - the
     minimum `_signed_active_agreement` guard needs for next-season billing."""
-    # Pin localdate to 2026-09-01 so the fixed 2026-09 first-billing month
-    # equals the cutoff-derived default (cutoff day 20).
-    monkeypatch.setattr(timezone, "localdate", lambda: date(2026, 9, 1))
+    # No cutoff floor remains: the explicit 2026-09 month is valid on any date.
     app = approve_application(submitted_application, reviewer)
     agreement = get_current_agreement(app.approved_member)
     plan = MembershipPlan.objects.create(

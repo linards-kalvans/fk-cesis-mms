@@ -18,9 +18,9 @@ pytestmark = [pytest.mark.django_db, pytest.mark.admin_view, pytest.mark.slow]
 
 
 def _staff_client():
-    User.objects.create_superuser("staff", "s@example.com", "pw")
+    staff = User.objects.create_superuser("staff", "s@example.com")
     c = Client()
-    c.login(username="staff", password="pw")
+    c.force_login(staff)
     return c
 
 
@@ -111,3 +111,39 @@ def test_save_model_no_audit_when_not_a_transition(active_plan, guardian):
     assert not AuditEvent.objects.filter(
         action=AuditEvent.Action.BILLING_RECORD_CONFIRMED
     ).exists()
+
+
+def test_native_only_rejects_stale_legacy_push_without_confirming(
+    active_plan, guardian, settings, admin_user,
+):
+    settings.W2_NATIVE_ONLY = True
+    rec = _draft(active_plan, guardian)
+    url = reverse("admin:billing_billingrecord_push", args=[rec.pk])
+
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(admin_user)
+    client.get(reverse("admin:billing_billingrecord_change", args=[rec.pk]))
+    token = client.cookies["csrftoken"].value
+
+    with patch("apps.integrations.tasks.enqueue_push_billing_record") as enqueue:
+        response = client.post(url, {"confirm_and_push": "1", "csrfmiddlewaretoken": token})
+
+    assert response.status_code == 302
+    rec.refresh_from_db()
+    assert rec.status == BillingRecord.Status.DRAFT
+    enqueue.assert_not_called()
+    assert not AuditEvent.objects.filter(target_id=str(rec.pk)).exists()
+
+
+def test_recovery_hold_refuses_admin_confirmation(active_plan, guardian):
+    from apps.billing.models import RecoveryHold
+
+    rec = _draft(active_plan, guardian)
+    RecoveryHold.objects.create()
+    response = _staff_client().post(
+        reverse("admin:billing_billingrecord_confirm", args=[rec.pk]), follow=True
+    )
+    rec.refresh_from_db()
+    assert rec.status == BillingRecord.Status.DRAFT
+    assert "Pēc atjaunošanas jāpārbauda finanšu dati".encode() in response.content
+    assert not AuditEvent.objects.filter(action=AuditEvent.Action.BILLING_RECORD_CONFIRMED).exists()

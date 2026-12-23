@@ -228,3 +228,17 @@ def test_no_session_redirects_to_start_registration(
     resp = client.get(url)
     assert resp.status_code == 302
     assert resp.url == reverse("registrations:start-registration")
+
+
+def test_native_only_returns_unavailable_for_owned_legacy_invoice(
+    settings, verified_client, owned_issued_invoice_with_url,
+):
+    settings.W2_NATIVE_ONLY = True
+    url = reverse(
+        "registrations:parent-invoice-open",
+        args=[owned_issued_invoice_with_url.pk],
+    )
+    response = verified_client.get(url)
+
+    assert response.status_code == 404
+    assert "Location" not in response

@@ -107,6 +107,52 @@ class AuditEvent(models.Model):
             "medical_permit_downloaded",
             "Veselības apliecība lejupielādēta",
         )
+        NATIVE_INVOICE_ISSUED = (
+            "native_invoice_issued",
+            "Native invoice issued",
+        )
+        NATIVE_INVOICE_DOWNLOADED = (
+            "native_invoice_downloaded",
+            "Native invoice downloaded",
+        )
+        NATIVE_INVOICE_DELIVERY = (
+            "native_invoice_delivery",
+            "Native invoice test delivery",
+        )
+        NATIVE_INVOICE_ACCESS = (
+            "native_invoice_access",
+            "Native invoice accessed by parent",
+        )
+        NATIVE_INVOICE_CORRECTION = (
+            "native_invoice_correction",
+            "Native invoice correction (TEST only)",
+        )
+        NATIVE_PAYMENT_RECEIPT_RECORDED = (
+            "native_payment_receipt_recorded",
+            "Native payment receipt recorded (TEST only)",
+        )
+        NATIVE_PAYMENT_ALLOCATED = (
+            "native_payment_allocated",
+            "Native payment allocated (TEST only)",
+        )
+        NATIVE_PAYMENT_ALLOCATION_REVERSED = (
+            "native_payment_allocation_reversed",
+            "Native payment allocation reversed (TEST only)",
+        )
+        NATIVE_FINANCIAL_REGISTER_EXPORTED = (
+            "native_financial_register_exported",
+            "Native financial register exported (TEST only)",
+        )
+        NATIVE_QUARANTINE_DECISION = "native_quarantine_decision", "Statement quarantine review"
+        NATIVE_RECEIPT_CLASSIFIED = "native_receipt_classified", "TEST receipt classification"
+        NATIVE_PAYER_MEMORY = "native_payer_memory", "TEST payer association"
+        NATIVE_RECEIPT_REVIEW = "native_receipt_review", "TEST receipt review"
+        NATIVE_STATEMENT_DOWNLOAD = "native_statement_download", "Statement original download"
+        NATIVE_STATEMENT_DETAILS = "native_statement_details", "Statement payment details viewed"
+        NATIVE_STATEMENT_IMPORTED = (
+            "native_statement_imported",
+            "Native bank statement imported (TEST only)",
+        )
 
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,

@@ -5,6 +5,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models.functions import Lower
+from django.utils import timezone
 
 from apps.core.models import TimeStampedModel
 
@@ -198,3 +199,36 @@ class MemberExportTemplate(TimeStampedModel):
 
         validate_column_keys(self.column_keys)
         validate_agreement_status_filters(self.agreement_status_filters)
+
+
+class ExternalMembership(models.Model):
+    """Staff attestation of an existing agreement, retained after MMS signing."""
+
+    member = models.OneToOneField(Member, on_delete=models.PROTECT, related_name="external_membership")
+    guardian = models.ForeignKey(Guardian, on_delete=models.PROTECT)
+    confirmed_email = models.EmailField()
+    confirmed_account = models.ForeignKey("accounts.ParentAccount", on_delete=models.PROTECT)
+
+    confirmed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    confirmed_at = models.DateTimeField(default=timezone.now)
+    family_rank = models.PositiveIntegerField(default=0)
+    billing_record = models.OneToOneField("billing.BillingRecord", null=True, on_delete=models.PROTECT)
+    replaced_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        permissions = [
+            ("import_external_members", "Importēt esošos dalībniekus un apstiprināt rēķinu saņēmējus"),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self._state.adding and not self.confirmed_account_id:
+            self.confirmed_account_id = self.guardian.parent_account_id
+        super().save(*args, **kwargs)
+
+    def owns(self, member: Member) -> bool:
+        """Only the attested family may use this member's billing evidence."""
+        return bool(
+            self.member_id == member.pk
+            and self.guardian_id == member.guardian_id
+            and self.confirmed_account_id == member.guardian.parent_account_id
+        )

@@ -15,7 +15,7 @@ Covers:
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import Client, override_settings
+from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
@@ -101,15 +101,15 @@ def _make_document_with(filename, content_type):
 class TestPrivateStorageRoot:
     """Document files must save under PRIVATE_DOCUMENTS_ROOT."""
 
-    @override_settings(PRIVATE_DOCUMENTS_ROOT="/tmp/test-private-uploads")
-    def test_document_file_uses_private_storage_root(self):
+    def test_document_file_uses_private_storage_root(self, settings, tmp_path):
         """New document file path must contain the private storage root."""
+        settings.PRIVATE_DOCUMENTS_ROOT = tmp_path / "test-private-uploads"
         document = _make_document()
         assert "/test-private-uploads/" in document.file.path
 
-    @override_settings(PRIVATE_DOCUMENTS_ROOT="/tmp/test-private-uploads")
-    def test_document_keeps_relative_name_under_private_storage_root(self):
+    def test_document_keeps_relative_name_under_private_storage_root(self, settings, tmp_path):
         """Saved file name must keep relative path starting with private/documents/."""
+        settings.PRIVATE_DOCUMENTS_ROOT = tmp_path / "test-private-uploads"
         document = _make_document()
         assert document.file.name.startswith("private/documents/")
 
