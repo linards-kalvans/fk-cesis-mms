@@ -23,7 +23,7 @@ from apps.registrations.models import RegistrationApplication
 
 if TYPE_CHECKING:
     from apps.agreements.models import Agreement
-    from apps.billing.models import BillingInvoice
+    from apps.billing.models import BillingInvoice, NativeInvoiceDocument
     from apps.members.models import Guardian, Member
 
 # Lane derivation moved to apps/members/lanes.py (2026-09-07). Re-exported so
@@ -73,6 +73,8 @@ class _BillingGroup(TypedDict):
     invoices: list[_InvoiceRow]
     error_message: str
     deep_link: str
+    correction_documents: list[NativeInvoiceDocument]
+    termination_enabled: bool
 
 
 class _Child(TypedDict):
@@ -246,6 +248,7 @@ def build_family_queue_rows() -> list[_QueueRow]:
 def build_family_hub_context(
     guardian: "Guardian",
     billing_setup_errors: dict[int, str] | None = None,
+    correction_series: str = "",
 ) -> dict[str, object]:
     """Return the full per-family hub context."""
     from apps.billing.models import MembershipPlan
@@ -318,6 +321,18 @@ def build_family_hub_context(
         for invoice in record_invoices
     ]
     annotate_discontinuation_candidates(all_billing_invoices)
+    from apps.billing import native_corrections
+    from apps.billing.models import NativeInvoiceDocument
+
+    documents: dict[int, list[NativeInvoiceDocument]] = {}
+    if correction_series:
+        for document in NativeInvoiceDocument.objects.filter(
+            billing_record__member__guardian=guardian,
+            billing_record__status=BillingRecord.Status.CONFIRMED,
+            series=correction_series,
+        ).only("pk", "billing_record_id", "series", "number", "covered_month").order_by("-covered_month"):
+            documents.setdefault(document.billing_record_id, []).append(document)
+
     billing_groups: list[_BillingGroup] = []
     for record in billing_records:
         member = record.member
@@ -337,6 +352,8 @@ def build_family_hub_context(
                     else ""
                 ),
                 "deep_link": _billing_deep_link(record),
+                "correction_documents": documents.get(record.pk, []),
+                "termination_enabled": bool(correction_series) and native_corrections.is_correction_record(record),
             }
         )
 

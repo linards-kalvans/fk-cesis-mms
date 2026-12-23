@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from enum import Enum
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -562,6 +563,10 @@ def create_discontinuation_adjustments(member, event, invoice_ids, reason: str):
 
     if not invoice_ids:
         return [], []
+    if settings.LOCAL_BILLING_ENABLED:
+        # Local cancellations need the recorded discontinuation and a signed
+        # correction preview, even for an installment without an issued PDF.
+        raise DiscontinuationInvoiceError(staff_message("local_termination_required"))
 
     with transaction.atomic():
         initial = list(

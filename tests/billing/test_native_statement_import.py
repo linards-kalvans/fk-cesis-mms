@@ -824,7 +824,6 @@ def test_camt_binding_migration_preserves_and_checks_populated_history(configure
     from apps.billing import statement_retention
 
     old_target = ("billing", "0034_recovery_hold")
-    new_target = ("billing", "0036_receipt_source_history")
     executor = MigrationExecutor(connection)
     raw = statement(entry())
     digest = hashlib.sha256(raw).hexdigest()
@@ -847,7 +846,8 @@ def test_camt_binding_migration_preserves_and_checks_populated_history(configure
             expires_at=statement_retention.expiry(old_import.created_at),
         )
     finally:
-        MigrationExecutor(connection).migrate([new_target])
+        restore = MigrationExecutor(connection)
+        restore.migrate(restore.loader.graph.leaf_nodes())
 
     from apps.billing.models import NativeReceiptSource
 

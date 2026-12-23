@@ -419,7 +419,9 @@
                     </div>
                   </div>
 
-                  {% if discontinuation_invoices %}
+                  {% if local_billing_enabled %}
+                    <p class="hint" style="margin-top:10px">Pēc dalības pārtraukšanas veiciet rēķinu korekcijas sadaļā “Maksājumi”, izvēloties “Pārtraukšanas korekcija”.</p>
+                  {% elif discontinuation_invoices %}
                     <div class="tablewrap tablewrap--lifecycle" role="region" aria-label="Dalības pārtraukšanai atlasāmo rēķinu tabula" tabindex="0" style="margin-top:14px">
                       <table class="table lifecycle-table">
                         <thead>
@@ -478,7 +480,7 @@
                   {% endif %}
 
                   <div class="row" style="margin-top:12px">
-                    <button type="submit" name="action" value="discontinue_member" class="btn btn-danger-outline">Pārtraukt dalību un norēķinus</button>
+                    <button type="submit" name="action" value="discontinue_member" class="btn btn-danger-outline">Pārtraukt dalību{% if not local_billing_enabled %} un norēķinus{% endif %}</button>
                   </div>
                 </form>
               </div>

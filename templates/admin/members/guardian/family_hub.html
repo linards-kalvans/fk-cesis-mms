@@ -297,7 +297,9 @@
         <input type="date" name="effective_date" id="eff_date_{{ child.agreement.pk }}" required>
         <label for="discont_reason_{{ child.agreement.pk }}">Iemesls:</label>
         <textarea name="reason" id="discont_reason_{{ child.agreement.pk }}" rows="2" required></textarea>
-        {% if child.billing_groups %}
+        {% if local_billing_enabled %}
+          <p>Pēc dalības pārtraukšanas veiciet rēķinu korekcijas biedra sadaļā “Maksājumi”, izvēloties “Pārtraukšanas korekcija”.</p>
+        {% elif child.billing_groups %}
           <fieldset>
             <legend>Atlasīt atceļamos rēķinus (neobligāts):</legend>
             {% for group in child.billing_groups %}
@@ -390,6 +392,14 @@
             </tbody>
           </table>
         </details>
+      {% endif %}
+      {% for document in group.correction_documents %}
+        <p>{{ document.number_display }} · {{ document.covered_month }}
+          <a href="{% url 'admin_hub:family-correction' guardian.pk document.pk %}">Korekcija</a>
+        </p>
+      {% endfor %}
+      {% if group.termination_enabled %}
+        <p><a href="{% url 'admin_hub:family-termination-correction' guardian.pk group.record.pk %}">Pārtraukšanas korekcija</a></p>
       {% endif %}
       <p><a href="{{ group.deep_link }}">Atvērt detalizēti rēķinu ierakstu →</a></p>
     </div>

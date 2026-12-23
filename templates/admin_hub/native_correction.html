@@ -6,7 +6,7 @@
 {% block hub_content %}
   <div class="crumbs">
     <a href="{% url 'admin_hub:queue' %}">← Pieteikumu rinda</a><span>/</span>
-    <a href="{% url 'admin_hub:billing' application.pk %}">{{ member.full_name }}</a><span>/</span>
+    <a href="{{ billing_url }}">{{ member.full_name }}</a><span>/</span>
     <span>Rēķina korekcija</span>
   </div>
 
@@ -14,7 +14,7 @@
     <div>
       <h1 class="page-title">{{ member.full_name }} · Rēķina korekcija</h1>
       <p class="page-sub">
-        Vietējais TEST rēķins <strong>{{ document.number_display }}</strong>
+        Vietējais {% if not local_billing_enabled %}TEST {% endif %}rēķins <strong>{{ document.number_display }}</strong>
         · pārklātais mēnesis <strong>{{ document.covered_month }}</strong>
         · sākotnējā summa <strong>{{ document.amount }} {{ currency }}</strong>
       </p>
@@ -47,7 +47,6 @@
         </tbody>
       </table>
       <p class="hint">
-        {% url 'admin_hub:native-download' application.pk document.pk as pdf_url %}
         {% include "admin_hub/_invoice_pdf.html" with href=pdf_url number=document.number_display label="Lejupielādēt oriģinālo PDF" only %}
       </p>
     </div>
@@ -112,12 +111,23 @@
           </div>
           <div class="f">
             <label for="correction-amount">Summa</label>
-            <input type="text" name="amount" id="correction-amount" value="{{ amount }}">
+            <input type="text" name="amount" id="correction-amount" value="{{ amount }}"{% if local_billing_enabled %} aria-describedby="correction-amount-help"{% endif %}>
+            {% if local_billing_enabled %}
+              <p class="hint" id="correction-amount-help">Anulēšanai ievadiet pilnu rēķina summu.</p>
+            {% endif %}
           </div>
           <div class="f">
             <label for="correction-reason">Iemesls</label>
             <textarea name="reason" id="correction-reason">{{ reason }}</textarea>
           </div>
+          {% if local_billing_enabled %}
+            <div class="f">
+              <label>
+                <input type="checkbox" name="unpaid_confirmed" value="yes" required>
+                Pārbaudīju maksājumus un apstiprinu, ka par šo rēķinu nav saņemts maksājums.
+              </label>
+            </div>
+          {% endif %}
           <button type="submit" name="intent" value="preview" class="btn btn-secondary">Priekšskatīt</button>
         </form>
       </div>

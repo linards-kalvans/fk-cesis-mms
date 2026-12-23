@@ -136,7 +136,7 @@
 
       {% if native_panel %}
         {% comment %}
-        Local TEST-only native invoicing for this one record. Issuance and
+        Native invoicing for this one record. Issuance and
         delivery stay in apps.billing; every link here is application-scoped
         and capability-gated, and the persisted document/attempt rows are the
         only status shown.
@@ -192,6 +192,7 @@
                     <tr>
                       <th>Numurs</th><th>Mēnesis</th><th class="num">Summa</th>
                       <th>PDF</th>{% if not local_billing_enabled or native_delivery_enabled %}<th>Piegāde</th>{% endif %}
+                      {% if native_correction_panel %}<th>Korekcija</th>{% endif %}
                     </tr>
                   </thead>
                   <tbody>
@@ -213,10 +214,14 @@
                           {% else %}
                             <span class="hint">Nav piegādes tiesību</span>
                           {% endif %}
-                          {% if row.correction_url %}
-                            <a class="btn btn-secondary btn-sm" href="{{ row.correction_url }}">Korekcija</a>
-                          {% endif %}
                         </td>
+                        {% endif %}
+                        {% if native_correction_panel %}
+                          <td>
+                            {% if row.correction_url %}
+                              <a class="btn btn-secondary btn-sm" href="{{ row.correction_url }}">Korekcija</a>
+                            {% endif %}
+                          </td>
                         {% endif %}
                       </tr>
                     {% endfor %}
@@ -226,7 +231,7 @@
             {% else %}
               <p class="hint">Neviens {% if not local_billing_enabled %}testa {% endif %}rēķins vēl nav izrakstīts.</p>
             {% endif %}
-            {% if native_termination_url and not local_billing_enabled %}
+            {% if native_termination_url %}
               <p class="hint" style="margin-top:12px">
                 <a class="btn btn-secondary btn-sm" href="{{ native_termination_url }}">Pārtraukšanas korekcija</a>
               </p>
@@ -235,19 +240,17 @@
         </section>
       {% endif %}
 
-      {% if native_correction_panel and not native_panel and not local_billing_enabled %}
+      {% if native_correction_panel and not native_panel %}
         <section class="card">
           <div class="card__head">
             <span class="card__step">6</span>
-            <h2 class="anton">TEST rēķinu korekcijas</h2>
+            <h2 class="anton">{% if local_billing_enabled %}Rēķinu korekcijas{% else %}TEST rēķinu korekcijas{% endif %}</h2>
           </div>
           <div class="card__body">
             <div class="callout" style="margin-bottom:14px">
               <span class="callout__icon">i</span>
               <span>
-                Vietējie sintētiskie TEST rēķini un pārtraukšanas korekcijas.
-                Šīs tiesības ļauj sagatavot un apstiprināt korekcijas, bet ne
-                izrakstīt vai sūtīt rēķinus.
+                Sagatavojiet un apstipriniet {% if not local_billing_enabled %}TEST {% endif %}rēķinu un pārtraukšanas korekcijas.
               </span>
             </div>
             {% if native_correction_documents %}
@@ -268,7 +271,7 @@
                 </table>
               </div>
             {% else %}
-              <p class="hint">Nav TEST rēķinu, kuriem veikt korekciju.</p>
+              <p class="hint">Nav {% if not local_billing_enabled %}TEST {% endif %}rēķinu, kuriem veikt korekciju.</p>
             {% endif %}
             {% if native_termination_url %}
               <p class="hint" style="margin-top:12px">
@@ -278,6 +281,24 @@
           </div>
         </section>
       {% endif %}
+
+      {% for season in correction_seasons %}
+        <section class="card">
+          <div class="card__head">
+            <h2 class="anton">Rēķinu korekcijas · {{ season.record.season }}</h2>
+          </div>
+          <div class="card__body">
+            {% for document in season.documents %}
+              <p>{{ document.number_display }} · {{ document.covered_month }}
+                <a class="btn btn-secondary btn-sm" href="{% url 'admin_hub:native-correction' application.pk document.pk %}">Korekcija</a>
+              </p>
+            {% endfor %}
+            {% if season.can_terminate %}
+              <a class="btn btn-secondary btn-sm" href="{% url 'admin_hub:native-termination-correction' application.pk season.record.pk %}">Pārtraukšanas korekcija</a>
+            {% endif %}
+          </div>
+        </section>
+      {% endfor %}
 
       {% if native_recovery_panel and not native_panel %}
         {% comment %}

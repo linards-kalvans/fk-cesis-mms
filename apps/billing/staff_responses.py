@@ -21,6 +21,20 @@ _LABELS = {
     "preview_token": "Priekšskatījums nav derīgs. Sagatavojiet jaunu priekšskatījumu.",
     "month": "Pārbaudiet rēķina mēnesi.",
     "series_changed": "Rēķinu sērija ir mainīta. Sagatavojiet jaunu priekšskatījumu.",
+    "unverified_payment_evidence": "Pārbaudiet maksājumus un apstipriniet, ka rēķins nav apmaksāts.",
+    "not_test_series": "Rēķins nepieder pašreizējā norēķinu režīmā atļautajai sērijai.",
+    "conflicting_provider_state": "Rēķina un maksājumu dati nav savstarpēji saskaņoti. Pārbaudiet norēķinu vēsturi.",
+    "allocation_conflict": "Rēķinam ir piesaistīts maksājums. Korekcija nav pieejama.",
+    "delivery_pending": "Rēķina piegāde vēl nav pabeigta. Pirms korekcijas pārbaudiet piegādes statusu.",
+    "delivery_attempt_blocks_void": "Rēķinam ir reģistrēts piegādes mēģinājums. Anulēšana nav pieejama.",
+    "existing_correction_blocks_void": "Rēķinam jau ir reģistrēta korekcija. Anulēšana nav pieejama.",
+    "insufficient_outstanding": "Korekcijas summa pārsniedz rēķina neapmaksāto atlikumu.",
+    "void_amount_mismatch": "Anulēšanai ievadiet pilnu rēķina summu.",
+    "member_not_discontinued": "Vispirms reģistrējiet biedra dalības pārtraukšanu.",
+    "effective_date_not_reached": "Dalības pārtraukšanas datums vēl nav pienācis.",
+    "month_not_after_termination": "Atlasiet mēnešus pēc dalības pārtraukšanas mēneša.",
+    "evidence_integrity": "Neizdevās pārbaudīt rēķina oriģinālu.",
+    "invoice_credited": "Rēķinam ir reģistrēta korekcija. Piegāde nav pieejama.",
 }
 
 

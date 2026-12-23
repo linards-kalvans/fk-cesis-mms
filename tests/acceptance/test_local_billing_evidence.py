@@ -85,11 +85,15 @@ def test_local_invoice_xml_and_register_downloads(settings, tmp_path):
         for expected in (
             "RĒĶINS", "Futbola Klubs CĒSIS", billed.member.full_name,
             billed.member.guardian.display_name, "2026-05", "22.12.2026", "10.01.2027",
-            "80,00", f"IBAN: {ACCOUNT}", f"Maksājuma mērķis: {document.number_display}",
+            f"IBAN: {ACCOUNT}", f"Maksājuma mērķis: {document.number_display}",
         ):
             assert expected in extracted
-        for private in (PERSONAL_ID, owner.email, "Personas kods", "TEST-NEMAKSĀT", "PVN"):
-            assert private not in extracted
+        assert "ar PVN neapl. summa 80,00 € Kopā 80,00 €" in " ".join(extracted.split())
+        for forbidden in (
+            PERSONAL_ID, owner.email, "Personas kods", "TEST-NEMAKSĀT",
+            "PVN likme", "PVN summa", "PVN apstrāde nav apstiprināta",
+        ):
+            assert forbidden not in extracted
 
         entry = (
             transaction(BANK_REFERENCE, "40.00")

@@ -28,6 +28,7 @@ LABELS = {
     "recipient_unverified": "Adrese nav apstiprināta",
     "site_url_invalid": "Portāla adrese nav derīga",
     "invoice_voided": "Rēķins anulēts",
+    "invoice_credited": "Rēķinam piemērots kredīts",
     "evidence_integrity": "PDF pārbaude neizdevās",
     "delivery_changed": "Dati mainījušies. Pārbaudiet vēlreiz.",
     "delivery_audit_unavailable": "Piegādes reģistrēšana neizdevās",

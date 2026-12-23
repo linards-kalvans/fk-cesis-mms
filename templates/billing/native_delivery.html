@@ -29,12 +29,13 @@ server, never from this form.
   <div class="notice">
     {% if smtp_preview %}Uz norādīto adresi tiks nosūtīts īsts e-pasts ar rēķina PDF (SMTP).
               {% elif smtp_attempt %}Šis ir īsta e-pasta piegādes mēģinājums (SMTP).
+              {% elif corrected %}Rēķinam ir reģistrēta korekcija. Oriģinālo rēķinu vairs nevar nosūtīt.
               {% elif local_billing_enabled %}Rēķinu var nosūtīt uz verificētu vecāka e-pasta adresi.
               {% else %}Vietējā testa piegāde. Vēstule paliek MMS testa vidē.
               {% endif %}
   </div>
 
-  {% if not attempt and not recipient and not recipient_redacted %}
+  {% if not corrected and not attempt and not recipient and not recipient_redacted %}
   <div class="notice">
     Adresāts nav pieejams: aktīvā vecāka konts vai tā verificētā adrese
     neatbilst prasībām, tāpēc piegāde netiks veikta.

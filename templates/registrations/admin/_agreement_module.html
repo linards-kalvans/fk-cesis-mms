@@ -142,7 +142,9 @@ when `agreement` is non-null (i.e. post-approval).{% endcomment %}
         <label for="discontinue_reason">Iemesls:</label>
         <textarea name="reason" id="discontinue_reason" rows="3" required></textarea>
       </div>
-      {% if discontinuation_invoice_candidates %}
+      {% if local_billing_enabled %}
+      <p class="help">Pēc dalības pārtraukšanas veiciet rēķinu korekcijas biedra sadaļā “Maksājumi”, izvēloties “Pārtraukšanas korekcija”.</p>
+      {% elif discontinuation_invoice_candidates %}
       <fieldset>
         <legend>Ietekmējamie rēķini</legend>
         <table>
@@ -186,7 +188,7 @@ when `agreement` is non-null (i.e. post-approval).{% endcomment %}
         </table>
       </fieldset>
       {% endif %}
-      <button type="submit" name="action" value="discontinue_member">Pārtraukt dalību un norēķinus</button>
+      <button type="submit" name="action" value="discontinue_member">Pārtraukt dalību{% if not local_billing_enabled %} un norēķinus{% endif %}</button>
     </form>
   </details>
   {% endif %}

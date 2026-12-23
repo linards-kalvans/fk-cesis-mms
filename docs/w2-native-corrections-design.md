@@ -1,6 +1,12 @@
-# W2 D4 — local TEST native invoice corrections and termination design
+# W2 D4 — native invoice corrections and termination
 
-**Status:** Local synthetic / TEST-only implementation. DEC-2 and DEC-4 remain open for live policy. No legal, tax, refund, provider, live email, deployment or activation approval is implied.
+## Local billing
+
+The [local procedure](local-billing.md#invoice-corrections) uses a separate permission, a staff payment check bound to the signed preview, the local allocation ledger and the recorded agreement discontinuation event. TEST evidence cannot establish local eligibility. Billing 0038 stores the local series on each new local correction so a cancellation without an invoice still has a profile. Existing rows keep a blank series and cannot authorize local changes. No grants are assigned.
+
+Confirmation checks the same staff member, series, selection and financial evidence under the existing financial and lifecycle locks. A changed allocation or reversal invalidates the preview even if the net amount returns to zero. A recorded exact bank reference also invalidates a prior preview. Suggestions never allocate funds. The financial audit records the actor, linked event, series and payment confirmation without copying the reason. Local termination resolves a selected month to a unique stored installment when present. The legacy discontinuation form records the lifecycle change separately.
+
+The existing TEST rules below continue to apply in the synthetic profile. Live accounting policy, separate tax documents and refunds remain open under DEC-2 and DEC-4.
 
 ## Proposed local TEST correction policy
 

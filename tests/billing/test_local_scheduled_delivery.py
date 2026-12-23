@@ -1,7 +1,7 @@
 import pytest
 from django.core import mail
 
-from apps.billing.models import NativeInvoiceDeliveryAttempt
+from apps.billing.models import NativeInvoiceCorrection, NativeInvoiceDeliveryAttempt
 from tests.admin_hub.test_native_delivery_batch import (
     local_invoice as local_invoice,
     sender as sender,
@@ -56,6 +56,28 @@ def test_scheduled_rechecks_owner_and_permission(local_invoice, sender, settings
     guardian.save()
     assert jobs.send_one(*args) == "held"
     sender.user_permissions.clear()
+    assert jobs.dispatch() == 0
+    assert not NativeInvoiceDeliveryAttempt.objects.exists()
+
+
+def test_scheduled_holds_invoice_credited_after_queueing(local_invoice, sender, settings, monkeypatch):
+    from apps.billing import scheduled_delivery as jobs
+
+    settings.LOCAL_INVOICE_AUTO_ENABLED = True
+    settings.LOCAL_INVOICE_AUTO_USER_ID = sender.pk
+    queued = []
+    monkeypatch.setattr(jobs, "async_task", lambda func, *args: queued.append(args))
+    monkeypatch.setattr(mail.EmailMessage, "send", lambda self: pytest.fail("unexpected send"))
+    assert jobs.dispatch() == 1
+    args, = queued
+    NativeInvoiceCorrection.objects.create(
+        billing_record=local_invoice.billing_record,
+        document=local_invoice,
+        covered_month=local_invoice.covered_month,
+        kind=NativeInvoiceCorrection.Kind.CREDIT,
+        amount=local_invoice.amount,
+    )
+    assert jobs.send_one(*args) == "held"
     assert jobs.dispatch() == 0
     assert not NativeInvoiceDeliveryAttempt.objects.exists()
 

@@ -61,15 +61,30 @@ def _correction_panel(request, application, record: BillingRecord | None) -> dic
 
     from apps.billing.models import NativeInvoiceDocument
 
-    if record is None or not (
+    if not (
         native_corrections.corrections_enabled()
         and native_corrections.user_can_correct(request.user)
     ):
-        return {
-            "native_correction_panel": False,
-            "native_correction_documents": [],
-            "native_termination_url": "",
-        }
+        return {"native_correction_panel": False, "native_termination_url": ""}
+
+    # The agreement's plan can still point at an earlier season after renewal.
+    # Expose correction links for the same member without widening issuance.
+    other_seasons = []
+    if settings.LOCAL_BILLING_ENABLED and application.approved_member_id:
+        others = BillingRecord.objects.filter(
+            member_id=application.approved_member_id, status=BillingRecord.Status.CONFIRMED,
+        ).exclude(pk=record.pk if record else None).select_related("plan").order_by("-season")
+        for other in others:
+            documents = list(other.native_invoices.filter(
+                series=native_issuance.configured_series()
+            ).only("pk", "series", "number", "covered_month").order_by("-covered_month"))
+            can_terminate = native_corrections.is_correction_record(other)
+            if documents or can_terminate:
+                other_seasons.append({
+                    "record": other, "documents": documents, "can_terminate": can_terminate,
+                })
+    if record is None:
+        return {"native_correction_panel": False, "correction_seasons": other_seasons}
     documents = list(
         NativeInvoiceDocument.objects.filter(billing_record=record).order_by(
             "-covered_month"
@@ -83,14 +98,20 @@ def _correction_panel(request, application, record: BillingRecord | None) -> dic
             ),
         }
         for document in documents
-        if native_corrections.is_test_document(document)
+        if native_corrections.is_correction_document(document)
     ]
     return {
         "native_correction_panel": True,
+        "correction_seasons": other_seasons,
         "native_correction_documents": rows,
-        "native_termination_url": reverse(
-            "admin_hub:native-termination-correction",
-            args=[application.pk, record.pk],
+        "native_termination_url": (
+            reverse(
+                "admin_hub:native-termination-correction",
+                args=[application.pk, record.pk],
+            )
+            if not settings.LOCAL_BILLING_ENABLED
+            or native_corrections.is_correction_record(record)
+            else ""
         ),
     }
 
@@ -159,7 +180,7 @@ def native_panel(request, application, record: BillingRecord | None) -> dict:
                         args=[application.pk, document.pk],
                     )
                     if can_correct
-                    and native_corrections.is_test_document(document)
+                    and native_corrections.is_correction_document(document)
                     else ""
                 ),
             }
@@ -180,13 +201,5 @@ def native_panel(request, application, record: BillingRecord | None) -> dict:
         # recovery card is not rendered a second time.
         "native_recovery_panel": False,
         "native_recovery_documents": [],
-        "native_termination_url": (
-            reverse(
-                "admin_hub:native-termination-correction",
-                args=[application.pk, record.pk],
-            )
-            if can_correct
-            else ""
-        ),
         **_correction_panel(request, application, record),
     }

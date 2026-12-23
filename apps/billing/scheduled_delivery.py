@@ -7,6 +7,7 @@ from django_q.tasks import async_task
 
 from apps.billing import native_delivery as delivery
 from apps.billing.controls import blocked_reason
+from apps.billing.models import NativeInvoiceCorrection
 from apps.billing.native_delivery_batch import documents
 
 
@@ -25,7 +26,7 @@ def operator():
 def candidates():
     return documents("unsent").filter(
         created_at__lte=timezone.now(), voided=False,
-    )
+    ).exclude(corrections__kind=NativeInvoiceCorrection.Kind.CREDIT)
 
 
 def dispatch() -> int:

@@ -550,7 +550,9 @@ class InstallmentEligibility:
             evidence.append((month, amount, currency))
         self.issued = {month for month, _, _ in evidence}
         self.cancelled = _cancelled_covered_months(record)
-        if settings.LOCAL_BILLING_ENABLED and self.cancelled:
+        if settings.LOCAL_BILLING_ENABLED and self.cancelled and record.native_corrections.filter(
+            kind="cancel"
+        ).exclude(local_series=configured_series()).exists():
             raise IneligibleInstallment("test_cancellation")
         try:
             all_obligations = installment_obligations(

@@ -212,3 +212,18 @@ def test_member_admin_post_with_native_target_refuses_without_500(
     assert "korekcij" in response.content.decode()
     _assert_no_side_effects(native_target)
     assert AuditEvent.objects.count() == before_audit
+
+
+def test_local_termination_hides_legacy_choosers(native_target, staff_client, settings):
+    settings.LOCAL_BILLING_ENABLED = True
+    settings.NATIVE_INVOICE_SERIES = "FKC"
+    app_pk = native_target["application"].pk
+    for page in (
+        reverse("admin:registrations_registrationapplication_change", args=[app_pk]),
+        reverse("admin_hub:agreement", args=[app_pk]),
+        reverse("admin:members_guardian_family_hub", args=[native_target["guardian"].pk]),
+    ):
+        response = staff_client.get(page)
+        assert response.status_code == 200
+        assert '“Pārtraukšanas korekcija”' in response.content.decode()
+        assert b'name="selected_invoices"' not in response.content

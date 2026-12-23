@@ -601,6 +601,42 @@ def test_local_smtp_refuses_stale_confirmation(
     assert not NativeInvoiceDeliveryAttempt.objects.exists()
 
 
+@pytest.mark.parametrize("route", ["individual", "batch"])
+def test_local_smtp_rejects_invoice_credited_after_preview(
+    local_invoice, staff_client, monkeypatch, route
+):
+    monkeypatch.setattr(mail.EmailMessage, "send", lambda self: pytest.fail("unexpected SMTP"))
+    if route == "individual":
+        url = reverse("billing:native-delivery", args=[local_invoice.pk])
+        data = page(staff_client.get(url)).inputs
+        assert data["smtp_preview"]
+    else:
+        _, data = confirmation(staff_client, local_invoice)
+        url = confirm_url()
+
+    NativeInvoiceCorrection.objects.create(
+        billing_record=local_invoice.billing_record,
+        document=local_invoice,
+        covered_month=local_invoice.covered_month,
+        kind=NativeInvoiceCorrection.Kind.CREDIT,
+        amount="1.00",
+    )
+    result = staff_client.post(url, data)
+    if route == "individual":
+        assert result.status_code == 409
+        held = staff_client.get(url)
+        assert not page(held).inputs.get("smtp_preview")
+        assert "Rēķinam ir reģistrēta korekcija" in held.content.decode()
+        assert "Adresāts nav pieejams" not in held.content.decode()
+    else:
+        assert result.status_code == 200
+        assert statuses(result) == {local_invoice.pk: "blocked"}
+        fresh = preview(staff_client, local_invoice)
+        assert statuses(fresh) == {local_invoice.pk: "blocked"}
+        assert not page(fresh).inputs.get("preview_token")
+    assert not NativeInvoiceDeliveryAttempt.objects.exists()
+
+
 def test_dev_smtp_requires_preview(dev_invoice, staff_client, sender, monkeypatch):
     sent = []
     monkeypatch.setattr(mail.EmailMessage, "send", lambda self: sent.append(self) or 1)

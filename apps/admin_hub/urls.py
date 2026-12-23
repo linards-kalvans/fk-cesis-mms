@@ -49,7 +49,17 @@ urlpatterns = [
         native_views.native_delivery,
         name="native-delivery",
     ),
-    # W2 D4 — local TEST-only document corrections and termination workflow.
+    # W2 D4 — application and family entry points share correction services.
+    path(
+        "rekini/gimene/<int:guardian_pk>/dokuments/<int:document_pk>/korekcija/",
+        native_views.family_correction,
+        name="family-correction",
+    ),
+    path(
+        "rekini/gimene/<int:guardian_pk>/sezona/<int:record_pk>/partrauksana/",
+        native_views.family_termination_correction,
+        name="family-termination-correction",
+    ),
     path(
         "pieteikumi/<int:application_pk>/native/dokuments/<int:document_pk>/korekcija/",
         native_views.native_correction,

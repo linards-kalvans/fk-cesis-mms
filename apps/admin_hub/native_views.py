@@ -5,11 +5,10 @@ preview token, the single writer, the immutable evidence row, the delivery servi
 and the redacted audit all stay in :mod:`apps.billing`. This module adds only
 what is Hub-specific:
 
-* **Application scope.** A record or document is addressable here only when it
-  is the application's own current billing record, derived by the same
-  :func:`apps.admin_hub.pipeline.load_pipeline_objects` call the billing page
-  uses. A borrowed id from another application — or another season's record —
-  is a 404, so Hub URLs cannot widen access.
+* **Application scope.** Issuance and delivery use the application's current
+  billing record. Local corrections and their original downloads also support
+  confirmed renewals for the same approved member within the configured series.
+  Other members' records always return a 404.
 * **Hub presentation and return routes.** The shared ``*_response`` helpers in
   :mod:`apps.billing.native_views` render the same persisted state into the Hub
   layout, with every link and redirect pointing back into ``/hub/``.
@@ -26,6 +25,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import cast
 
+from django.conf import settings
 from django.contrib.admin.views.decorators import staff_member_required
 from django.core import signing
 from django.db.models import Min
@@ -87,8 +87,16 @@ def _scoped_record(
 
 
 def _scoped_document(
-    application: RegistrationApplication, objects: PipelineObjects, document_pk: int
+    application: RegistrationApplication, objects: PipelineObjects, document_pk: int,
+    *, correction: bool = False,
 ) -> NativeInvoiceDocument:
+    if correction and settings.LOCAL_BILLING_ENABLED and application.approved_member_id:
+        original = get_object_or_404(
+            NativeInvoiceDocument, pk=document_pk, series=native_issuance.configured_series(),
+            billing_record__member_id=application.approved_member_id,
+            billing_record__status=BillingRecord.Status.CONFIRMED,
+        )
+        return cast(NativeInvoiceDocument, original)
     record = objects.billing_record
     if record is None:
         raise Http404("native invoice")
@@ -112,7 +120,7 @@ def _require_issue(request) -> None:
 
 
 def _require_original_read(request, document=None) -> None:
-    """Issuer access is independent; correction-only needs gate + TEST doc."""
+    """Keep issuer access and scope correction-only access to eligible originals."""
     if native_issuance.user_can_issue(request.user):
         return
     if not native_corrections.user_can_correct(request.user):
@@ -121,7 +129,7 @@ def _require_original_read(request, document=None) -> None:
         raise Http404("native invoice original")
     if not (
         native_corrections.corrections_enabled()
-        and native_corrections.is_test_document(document)
+        and native_corrections.is_correction_document(document)
     ):
         raise Http404("native invoice original")
 
@@ -188,7 +196,11 @@ def native_download(request, application_pk: int, document_pk: int) -> HttpRespo
     ):
         raise Http404("native invoice original")
     application, objects = _scope(application_pk)
-    document = _scoped_document(application, objects, document_pk)
+    document = _scoped_document(
+        application, objects, document_pk,
+        correction=native_corrections.user_can_correct(request.user)
+        and native_corrections.corrections_enabled(),
+    )
     _require_original_read(request, document)
     return native_views.download_response(request, document)
 
@@ -494,7 +506,7 @@ def native_batch_confirm(request) -> HttpResponse:
 
 
 # ---------------------------------------------------------------------------
-# W2 D4 — local TEST-only corrections and termination workflow
+# W2 D4 — invoice corrections and termination workflow
 # ---------------------------------------------------------------------------
 
 
@@ -505,19 +517,47 @@ def native_correction(
     """Document correction entry/preview/confirm, scoped to its application."""
     _require_correction(request)
     application, objects = _scope(application_pk)
-    document = _scoped_document(application, objects, document_pk)
-    if not native_corrections.is_test_document(document):
-        raise Http404("native invoice corrections require a TEST document")
-    record = document.billing_record
-    correction_url = reverse(
-        "admin_hub:native-correction", args=[application.pk, document.pk]
-    )
+    document = _scoped_document(application, objects, document_pk, correction=True)
+    if not native_corrections.is_correction_document(document):
+        raise Http404("native invoice correction")
     context = _hub_context(application, objects)
+    context["pdf_url"] = reverse("admin_hub:native-download", args=[application.pk, document.pk])
+    return _correction_response(request, document, context)
+
+
+def _require_family_correction(request) -> None:
+    _require_correction(request)
+    if not settings.LOCAL_BILLING_ENABLED or not request.user.has_perm("members.change_guardian"):
+        raise Http404("family correction")
+
+
+def _family_context(record: BillingRecord) -> dict:
+    return {
+        "member": record.member,
+        "billing_url": reverse("admin:members_guardian_family_hub", args=[record.member.guardian_id]),
+    }
+
+
+@require_http_methods(["GET", "POST"])
+def family_correction(request, guardian_pk: int, document_pk: int) -> HttpResponse:
+    _require_family_correction(request)
+    document = get_object_or_404(
+        NativeInvoiceDocument, pk=document_pk, series=native_issuance.configured_series(),
+        billing_record__status=BillingRecord.Status.CONFIRMED,
+        billing_record__member__guardian_id=guardian_pk,
+    )
+    context = _family_context(document.billing_record)
+    context["pdf_url"] = reverse("billing:native-download", args=[document.pk])
+    return _correction_response(request, document, context)
+
+
+def _correction_response(request, document: NativeInvoiceDocument, context: dict) -> HttpResponse:
+    record = document.billing_record
     context.update(
         {
             "document": document,
             "record": record,
-            "correction_url": correction_url,
+            "correction_url": request.path,
             "kind": "credit",
             "amount": "",
             "reason": "",
@@ -545,6 +585,7 @@ def native_correction(
                 kind=request.POST.get("kind", ""),
                 amount=request.POST.get("amount", ""),
                 reason=request.POST.get("reason", ""),
+                unpaid_confirmed=request.POST.get("unpaid_confirmed") == "yes",
                 request=request,
             )
             context.update(
@@ -585,24 +626,79 @@ def native_correction(
     return staff_error(request, "intent", 400)
 
 
+def _local_termination_months(record, obligations, installments, currency):
+    effective = record.member.discontinued_effective_date
+    if not effective:
+        return []
+
+    series = native_issuance.configured_series()
+    amounts = dict(obligations)
+    excluded_months = set(
+        record.native_corrections.filter(
+            kind=NativeInvoiceCorrection.Kind.CANCEL, local_series=series,
+        ).values_list("covered_month", flat=True)
+    )
+    materialized_months = set()
+    for invoice in installments:
+        month = native_corrections.invoice_month(invoice)
+        if invoice.cancelled_at or month in materialized_months:
+            excluded_months.add(month)
+        materialized_months.add(month)
+
+    document_numbers = {}
+    documents = record.native_invoices.filter(series=series).only(
+        "covered_month", "amount", "series", "number",
+    )
+    for document in documents:
+        amounts[document.covered_month] = document.amount
+        document_numbers[document.covered_month] = document.number_display
+    effective_month = effective.strftime("%Y-%m")
+    return [
+        {
+            "month": month,
+            "amount_display": native_issuance.format_money(amount, currency),
+            "document_number": document_numbers.get(month),
+        }
+        for month, amount in sorted(amounts.items())
+        if month > effective_month and month not in excluded_months
+    ]
+
+
 @require_http_methods(["GET", "POST"])
 def native_termination_correction(
     request, application_pk: int, record_pk: int
 ) -> HttpResponse:
-    """Termination preview/confirm for selected unissued or issued TEST items."""
+    """Termination preview/confirm for selected installments or issued invoices."""
     _require_correction(request)
     application, objects = _scope(application_pk)
-    record = _scoped_record(application, objects, record_pk)
-    termination_url = reverse(
-        "admin_hub:native-termination-correction", args=[application.pk, record.pk]
-    )
-    context = _hub_context(application, objects)
+    if settings.LOCAL_BILLING_ENABLED:
+        record = get_object_or_404(
+            BillingRecord, pk=record_pk, member_id=application.approved_member_id,
+        )
+        if not native_corrections.is_correction_record(record):
+            raise Http404("native termination correction")
+    else:
+        record = _scoped_record(application, objects, record_pk)
+    return _termination_response(request, record, _hub_context(application, objects))
+
+
+@require_http_methods(["GET", "POST"])
+def family_termination_correction(request, guardian_pk: int, record_pk: int) -> HttpResponse:
+    _require_family_correction(request)
+    record = get_object_or_404(BillingRecord, pk=record_pk, member__guardian_id=guardian_pk)
+    if not native_corrections.is_correction_record(record):
+        raise Http404("family termination correction")
+    return _termination_response(request, record, _family_context(record))
+
+
+def _termination_response(request, record: BillingRecord, context: dict) -> HttpResponse:
     currency = record.plan.currency or "EUR"
     derived_months = []
     try:
         obligations = native_issuance.installment_obligations(record)
     except ValueError:
         obligations = {}
+    installments = list(BillingInvoice.objects.filter(billing_record=record).order_by("pk"))
     for month, amount in obligations.items():
         derived_months.append(
             {
@@ -614,12 +710,14 @@ def native_termination_correction(
     context.update(
         {
             "record": record,
-            "termination_url": termination_url,
+            "termination_url": request.path,
             "currency": currency,
-            "installments": list(
-                BillingInvoice.objects.filter(billing_record=record).order_by("pk")
-            ),
+            "installments": installments,
             "derived_months": derived_months,
+            "local_months": (
+                _local_termination_months(record, obligations, installments, currency)
+                if settings.LOCAL_BILLING_ENABLED else []
+            ),
             "preview": None,
             "result": None,
             "committed_items": [],
@@ -639,6 +737,7 @@ def native_termination_correction(
                 installment_ids=request.POST.getlist("installment"),
                 covered_months=request.POST.getlist("covered_month"),
                 reason=request.POST.get("reason", ""),
+                unpaid_confirmed=request.POST.get("unpaid_confirmed") == "yes",
                 request=request,
             )
             context["preview"] = preview

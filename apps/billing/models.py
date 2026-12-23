@@ -411,6 +411,7 @@ class NativeInvoiceDocument(TimeStampedModel):
         ]
         permissions = [
             ("issue_native_invoice", "Can issue native invoices"),
+            ("correct_local_invoice", "Can preview and confirm local invoice corrections"),
             ("deliver_native_invoice", "Can deliver native invoices (test sink)"),
             ("email_local_invoice", "Can email local invoices to verified guardians"),
             ("recover_local_invoice_delivery", "Can review and close local invoice delivery attempts"),
@@ -567,7 +568,7 @@ class NativeInvoiceDeliveryEvent(TimeStampedModel):
 
 
 class NativeInvoiceCorrection(TimeStampedModel):
-    """Durable, append-only correction event for a local TEST invoice or
+    """Durable, append-only correction event for a native invoice or
     scheduled obligation.
 
     ``credit`` and ``void`` correct an already issued document; ``cancel``
@@ -582,6 +583,9 @@ class NativeInvoiceCorrection(TimeStampedModel):
         VOID = "void", "Anulēts"
         CANCEL = "cancel", "Atcelts"
 
+    # Cancellations have no document to identify their profile. Historical
+    # corrections and synthetic TEST events always retain the blank marker.
+    local_series = models.CharField(max_length=32, blank=True, default="")
     billing_record = models.ForeignKey(
         BillingRecord,
         on_delete=models.PROTECT,

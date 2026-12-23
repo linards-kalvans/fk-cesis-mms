@@ -37,13 +37,14 @@
             <span>
               {% if smtp_preview %}Uz norādīto adresi tiks nosūtīts īsts e-pasts ar rēķina PDF (SMTP).
               {% elif smtp_attempt %}Šis ir īsta e-pasta piegādes mēģinājums (SMTP).
+              {% elif corrected %}Rēķinam ir reģistrēta korekcija. Oriģinālo rēķinu vairs nevar nosūtīt.
               {% elif local_billing_enabled %}Rēķinu var nosūtīt uz verificētu vecāka e-pasta adresi.
               {% else %}Vietējā testa piegāde. Vēstule paliek MMS testa vidē.
               {% endif %}
             </span>
           </div>
 
-          {% if not attempt and not recipient and not recipient_redacted %}
+          {% if not corrected and not attempt and not recipient and not recipient_redacted %}
             <div class="callout callout--warn" style="margin-bottom:14px">
               <span class="callout__icon">i</span>
               <span>

@@ -581,6 +581,14 @@ def prepare(document, *, recipient=None, link=None, pdf=None, allow_smtp=False) 
     if settings.LOCAL_BILLING_ENABLED:
         if not allow_smtp:
             raise DeliveryRejected("delivery_changed", 409)
+        # This also runs again under the billing-record and document locks
+        # before reserving a send. The original PDF still carries the old sum.
+        correction = NativeInvoiceCorrection.objects.filter(
+            document_id=document.pk,
+        ).values_list("kind", flat=True).first()
+        if correction:
+            code = "invoice_voided" if correction == NativeInvoiceCorrection.Kind.VOID else "invoice_credited"
+            raise DeliveryRejected(code, 409)
         recipient = _smtp_recipient(document)
         smtp = True
     elif recipient is None:

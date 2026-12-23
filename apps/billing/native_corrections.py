@@ -1,7 +1,7 @@
-"""Local TEST-only native invoice corrections (W2 D4).
+"""Local and synthetic TEST native invoice corrections (W2 D4).
 
 One shared lock order and one outstanding calculation are used by D4 and the
-future D5 ledger boundary:
+D5 ledger boundary:
 
 1. affected billing records in ascending primary key;
 2. issued native documents in ascending primary key;
@@ -43,6 +43,7 @@ from apps.billing.models import (
     NativeInvoicePaymentEvidence,
     NativeInvoiceTerminationEvidence,
     NativePaymentAllocation,
+    NativeReceiptClassification,
 )
 from apps.billing.native_balances import riga_today
 from apps.billing.test_contract import EVIDENCE_UNKNOWN, EVIDENCE_VERIFIED_ZERO
@@ -155,7 +156,9 @@ class CorrectionResult:
 
 
 def corrections_enabled() -> bool:
-    return bool(getattr(settings, "NATIVE_INVOICE_TEST_CORRECTIONS_ENABLED", False))
+    if settings.LOCAL_BILLING_ENABLED:
+        return bool(native_issuance.configured_series())
+    return bool(settings.NATIVE_INVOICE_TEST_CORRECTIONS_ENABLED)
 
 
 def _staff_capability(user: Any, permission: str) -> bool:
@@ -168,7 +171,8 @@ def _staff_capability(user: Any, permission: str) -> bool:
 
 
 def user_can_correct(user: Any) -> bool:
-    return _staff_capability(user, CORRECTION_PERMISSION)
+    permission = "billing.correct_local_invoice" if settings.LOCAL_BILLING_ENABLED else CORRECTION_PERMISSION
+    return _staff_capability(user, permission)
 
 
 def is_test_document(document: Any) -> bool:
@@ -176,7 +180,35 @@ def is_test_document(document: Any) -> bool:
     return bool(native_issuance.SERIES_PATTERN.match(series)) and series.startswith("TEST-")
 
 
-_is_test_document = is_test_document
+def is_correction_document(document: NativeInvoiceDocument) -> bool:
+    return native_issuance.series_allowed(document.series)
+
+
+def _local_series() -> str:
+    return native_issuance.configured_series() if settings.LOCAL_BILLING_ENABLED else ""
+
+
+def is_correction_record(record: BillingRecord) -> bool:
+    """Never use synthetic evidence, foreign invoices or provider mirrors locally."""
+    if not settings.LOCAL_BILLING_ENABLED:
+        return True
+    series = _local_series()
+    return bool(
+        series
+        and record.status == BillingRecord.Status.CONFIRMED
+        and record.payment_mode == BillingRecord.PaymentMode.INSTALLMENTS
+        and record.plan.currency == "EUR"
+        and not native_issuance.has_record_history(record)
+        and not record.native_invoices.exclude(series=series).exists()
+        and not record.native_corrections.exclude(local_series=series).exists()
+        and not record.termination_evidence.exists()
+        and not any(native_issuance.has_invoice_history(row) for row in record.invoices.all())
+    )
+
+
+def _require_local_unpaid_check(confirmed: object) -> None:
+    if settings.LOCAL_BILLING_ENABLED and confirmed is not True:
+        raise CorrectionRejected("unverified_payment_evidence", 409)
 
 
 def _require_operations_open() -> None:
@@ -248,7 +280,7 @@ def _lock_record_and_document(document_pk: int) -> tuple[BillingRecord, NativeIn
 
 
 def _require_evidence_boundary(actor: Any) -> None:
-    if not corrections_enabled():
+    if settings.LOCAL_BILLING_ENABLED or not corrections_enabled():
         raise PermissionError("corrections_disabled")
     if not user_can_correct(actor):
         raise PermissionError("correction_forbidden")
@@ -261,7 +293,7 @@ def record_synthetic_zero_evidence(*, document, actor, source_id):
     process-owned allowlist and the TEST gate must be open.
     """
     _require_evidence_boundary(actor)
-    if not _is_test_document(document):
+    if not is_test_document(document):
         raise ValueError("test_document_required")
     _require_allowlisted(document, source_id, EVIDENCE_VERIFIED_ZERO)
     with transaction.atomic():
@@ -285,7 +317,7 @@ def record_synthetic_payment_evidence(
     It is never a positive zero assertion and can only block corrections.
     """
     _require_evidence_boundary(actor)
-    if not _is_test_document(document):
+    if not is_test_document(document):
         raise ValueError("test_document_required")
     if state != EVIDENCE_UNKNOWN:
         raise ValueError("invalid_evidence_state")
@@ -371,6 +403,21 @@ def _termination_evidence_state(record: Any) -> tuple[str, str, list[NativeInvoi
             record_id=record.pk
         ).order_by("pk")
     )
+    if settings.LOCAL_BILLING_ENABLED:
+        from apps.agreements.models import AgreementLifecycleEvent
+
+        events = list(AgreementLifecycleEvent.objects.filter(
+            agreement_id=record.agreement_id,
+            event_type=AgreementLifecycleEvent.EventType.DISCONTINUED,
+        ).values_list("pk", "effective_date")[:2])
+        if rows or len(events) > 1:
+            return ("conflicting", "", rows)
+        if not events or not record.member.discontinued_at:
+            return ("missing", "", rows)
+        event_id, effective_date = events[0]
+        if not effective_date or effective_date != record.member.discontinued_effective_date:
+            return ("conflicting", "", rows)
+        return ("verified", f"agreement-event:{event_id}", rows)
     source = _termination_fixture_source(record)
     if source is None:
         return ("revoked" if rows else "missing", "", rows)
@@ -387,7 +434,7 @@ def _require_termination_evidence(record: Any) -> str:
     if str(getattr(record, "status", "")) != str(BillingRecord.Status.CONFIRMED):
         raise CorrectionRejected("record_not_confirmed", 409)
     conflict = _record_provider_conflict(record)
-    if conflict:
+    if conflict or not is_correction_record(record):
         raise CorrectionRejected("conflicting_provider_state", 409)
     state, source, _rows = _termination_evidence_state(record)
     if state != "verified":
@@ -408,7 +455,18 @@ def _evidence_rows(document: Any) -> list[NativeInvoicePaymentEvidence]:
 
 def evidence_state(document: Any) -> str:
     """Classify payment evidence conservatively: missing/conflicting/stale/verified."""
-    rows = _evidence_rows(document)
+    if settings.LOCAL_BILLING_ENABLED and not is_correction_record(document.billing_record):
+        return "conflicting"
+    return _classify_evidence(document, _evidence_rows(document))
+
+
+def _classify_evidence(document, rows: list[NativeInvoicePaymentEvidence]) -> str:
+    if settings.LOCAL_BILLING_ENABLED:
+        # Only the local ledger may establish the balance. Explicit staff
+        # attestation is also mandatory before signing any issued correction.
+        if rows or not is_correction_document(document):
+            return "conflicting"
+        return "verified"
     if not rows:
         return "missing"
     entries = _fixture_entries(document)
@@ -569,6 +627,10 @@ def append_correction_audit(
             "billing_record_id": correction.billing_record_id,
             "document_id": correction.document_id,
             "installment_id": correction.installment_id,
+            **({
+                "local_series": correction.local_series,
+                "unpaid_confirmed": correction.document_id is not None,
+            } if correction.local_series else {}),
         },
     )
     if event is None:
@@ -818,16 +880,17 @@ def document_balance_context(document: Any) -> dict[str, Any]:
 
 def _document_financial_state(record: BillingRecord, document: NativeInvoiceDocument) -> dict[str, Any]:
     evidence_rows = _evidence_rows(document)
-    entries = _fixture_entries(document)
-    state = evidence_state(document)
-    # evidence_state returns verified only when every row is verified_zero and
-    # still allowlisted; a rejected allowlist entry makes it stale/conflicting.
-    ev_status = state
-    if ev_status == "verified":
-        for row in evidence_rows:
-            if entries.get(row.source_id) != EVIDENCE_VERIFIED_ZERO:
-                ev_status = "stale"
-                break
+    if settings.LOCAL_BILLING_ENABLED:
+        from apps.billing.native_delivery import DeliveryRejected, canonical_pdf
+
+        _require_operations_open()
+        if document.currency != "EUR" or not is_correction_record(record):
+            raise CorrectionRejected("conflicting_provider_state", 409)
+        try:
+            canonical_pdf(document)
+        except DeliveryRejected:
+            raise CorrectionRejected("evidence_integrity", 409) from None
+    ev_status = _classify_evidence(document, evidence_rows)
     breakdown = _outstanding_breakdown(document)
     corrections = list(
         NativeInvoiceCorrection.objects.filter(document_id=document.pk).order_by("pk")
@@ -838,6 +901,12 @@ def _document_financial_state(record: BillingRecord, document: NativeInvoiceDocu
         .values_list("pk", "status")
         .first()
     )
+    if (
+        settings.LOCAL_BILLING_ENABLED
+        and attempt
+        and attempt[1] == NativeInvoiceDeliveryAttempt.Status.PENDING
+    ):
+        raise CorrectionRejected("delivery_pending", 409)
     linked = _document_linked_installments(document)
     return {
         "version": 1,
@@ -857,6 +926,16 @@ def _document_financial_state(record: BillingRecord, document: NativeInvoiceDocu
             [row.pk, row.source_id, row.state] for row in evidence_rows
         ],
         "allocations": _money_text(breakdown["allocations"]),
+        "allocation_history": list(
+            NativePaymentAllocation.objects.filter(document=document).order_by("pk")
+            .values_list("pk", "receipt_id", "amount", "reversal__pk")
+        ) if settings.LOCAL_BILLING_ENABLED else [],
+        # A newly imported exact reference should prompt a fresh staff check.
+        # Classification alone never counts as a payment.
+        "receipt_reviews": list(
+            NativeReceiptClassification.objects.filter(document=document)
+            .order_by("pk").values_list("pk", flat=True)
+        ) if settings.LOCAL_BILLING_ENABLED else [],
         "opening": _money_text(breakdown["opening"]),
         "credits": _money_text(breakdown["credits"]),
         "voided": breakdown["voided"],
@@ -958,11 +1037,13 @@ def preview_document_correction(
     kind: str,
     amount: Any,
     reason: Any,
+    unpaid_confirmed: bool = False,
     request=None,
 ) -> DocumentCorrectionPreview:
     _require_correction_actor(actor)
-    if not _is_test_document(document):
+    if not is_correction_document(document):
         raise CorrectionRejected("not_test_series", 409)
+    _require_local_unpaid_check(unpaid_confirmed)
     kind_text = str(kind or "").strip().lower()
     if kind_text not in (
         NativeInvoiceCorrection.Kind.CREDIT,
@@ -996,6 +1077,8 @@ def preview_document_correction(
             "kind": kind_text,
             "amount": amount_text,
             "reason": reason_text,
+            "local_series": _local_series(),
+            "unpaid_confirmed": unpaid_confirmed,
             "state_hash": _fingerprint(state),
         },
         salt=DOCUMENT_PREVIEW_SALT,
@@ -1057,8 +1140,11 @@ def confirm_document_correction(
         raise CorrectionRejected("preview_token", 400)
     if payload.get("document") != document_id:
         raise CorrectionRejected("preview_scope_mismatch", 409)
+    if payload.get("local_series", "") != _local_series():
+        raise CorrectionRejected("preview_scope_mismatch", 409)
     if payload.get("actor") != actor.pk:
         raise CorrectionRejected("preview_actor_mismatch", 409)
+    _require_local_unpaid_check(payload.get("unpaid_confirmed"))
     kind = str(payload.get("kind") or "")
     if kind not in (
         NativeInvoiceCorrection.Kind.CREDIT,
@@ -1084,7 +1170,7 @@ def confirm_document_correction(
             .filter(document_id=document.pk)
             .order_by("pk")
         )
-        if not _is_test_document(document):
+        if not is_correction_document(document):
             raise CorrectionRejected("not_test_series", 409)
         state = _document_state(
             record,
@@ -1101,6 +1187,7 @@ def confirm_document_correction(
         )
         _require_operations_open()
         correction = NativeInvoiceCorrection.objects.create(
+            local_series=_local_series(),
             billing_record=record,
             covered_month=document.covered_month,
             document=document,
@@ -1149,7 +1236,7 @@ def _parse_month_list(values: Any) -> list[str]:
         text = str(value).strip()
         if not text:
             continue
-        if len(text) > 7 or not MONTH_PATTERN.match(text):
+        if len(text) > 7 or not MONTH_PATTERN.match(text) or text.startswith("0000-"):
             raise CorrectionRejected("month_invalid", 400)
         if text not in months:
             months.append(text)
@@ -1178,6 +1265,8 @@ def _month_start(month: str) -> date:
 
 
 def _termination_prerequisites(record: BillingRecord, *, require_reached: bool) -> date:
+    if settings.LOCAL_BILLING_ENABLED:
+        _require_operations_open()
     _require_termination_evidence(record)
     member = record.member
     if str(member.status) != "discontinued":
@@ -1185,7 +1274,7 @@ def _termination_prerequisites(record: BillingRecord, *, require_reached: bool) 
     effective_date = member.discontinued_effective_date
     if effective_date is None:
         raise CorrectionRejected("effective_date_missing", 409)
-    if require_reached and timezone.localdate() < effective_date:
+    if require_reached and riga_today() < effective_date:
         raise CorrectionRejected("effective_date_not_reached", 409)
     agreement = record.agreement
     if agreement is None:
@@ -1234,6 +1323,20 @@ def _resolve_termination_items(
     if not month_to_installment:
         raise CorrectionRejected("selection_required", 400)
 
+    if settings.LOCAL_BILLING_ENABLED:
+        # A submitted month and a submitted row ID must resolve to the same
+        # stored obligation. Never silently cancel all rows for an ambiguous month.
+        seen: set[str] = set()
+        for row in record.invoices.all():
+            covered = invoice_month(row)
+            if covered not in month_to_installment:
+                continue
+            if covered in seen:
+                raise CorrectionRejected("selection_invalid", 409)
+            seen.add(covered)
+            rows[row.pk] = row
+            month_to_installment[covered] = row.pk
+
     effective_month_start = date(effective_date.year, effective_date.month, 1)
     currency = record.plan.currency or "EUR"
     items: list[TerminationItem] = []
@@ -1247,7 +1350,7 @@ def _resolve_termination_items(
             billing_record=record, covered_month=month
         ).first()
         if document is not None:
-            if not _is_test_document(document):
+            if not is_correction_document(document):
                 raise CorrectionRejected("not_test_series", 409)
             doc_state = _document_financial_state(record, document)
             if doc_state["evidence_state"] != "verified":
@@ -1289,6 +1392,18 @@ def _resolve_termination_items(
                 )
             )
             continue
+
+        if settings.LOCAL_BILLING_ENABLED:
+            count = record.scheduled_installment_count
+            if (record.plan.installment_count if count is None else count) < 1:
+                raise CorrectionRejected("record_schedule_unavailable", 409)
+            if obligations is None:
+                try:
+                    obligations = native_issuance.installment_obligations(record)
+                except (ValueError, ArithmeticError):
+                    raise CorrectionRejected("record_schedule_unavailable", 409) from None
+            if month not in obligations or obligations[month] < 0:
+                raise CorrectionRejected("month_not_billable", 409)
 
         if invoice is not None:
             if invoice.cancelled_at is not None:
@@ -1343,7 +1458,7 @@ def _resolve_termination_items(
                 amount=_money(obligations[month]),
                 currency=currency,
                 installment_id=None,
-                description=f"Izriesto grafika mēnesi {month} — atcelšana",
+                description=f"Grafikā paredzētais maksājums par {month} — atcelšana",
             )
         )
     return items
@@ -1475,6 +1590,7 @@ def preview_termination_correction(
     installment_ids: Any = None,
     covered_months: Any = None,
     reason: Any,
+    unpaid_confirmed: bool = False,
     request=None,
 ) -> TerminationCorrectionPreview:
     _require_correction_actor(actor)
@@ -1489,6 +1605,8 @@ def preview_termination_correction(
         effective_date=effective_date,
         require_reached=False,
     )
+    if any(item.document_id for item in items):
+        _require_local_unpaid_check(unpaid_confirmed)
     state = _termination_state(
         record, items, actor=actor, reason=reason_text, effective_date=effective_date
     )
@@ -1501,6 +1619,8 @@ def preview_termination_correction(
             "installments": ids,
             "covered_months": months,
             "reason": reason_text,
+            "local_series": _local_series(),
+            "unpaid_confirmed": unpaid_confirmed,
             "state_hash": _fingerprint(state),
         },
         salt=TERMINATION_PREVIEW_SALT,
@@ -1538,6 +1658,8 @@ def confirm_termination_correction(
     ):
         raise CorrectionRejected("preview_token", 400)
     if payload.get("record") != record_id:
+        raise CorrectionRejected("preview_scope_mismatch", 409)
+    if payload.get("local_series", "") != _local_series():
         raise CorrectionRejected("preview_scope_mismatch", 409)
     if payload.get("actor") != actor.pk:
         raise CorrectionRejected("preview_actor_mismatch", 409)
@@ -1624,6 +1746,8 @@ def confirm_termination_correction(
         ):
             raise CorrectionRejected("stale_lifecycle_lock", 409)
         record.member = locked_member
+        if settings.LOCAL_BILLING_ENABLED:
+            list(record.invoices.select_for_update(of=("self",)).order_by("pk"))
         # Dependent correction rows lock after their parent locks.
         list(
             NativeInvoiceCorrection.objects.select_for_update(of=("self",))
@@ -1643,6 +1767,8 @@ def confirm_termination_correction(
             effective_date=effective_date,
             require_reached=True,
         )
+        if any(item.document_id for item in items):
+            _require_local_unpaid_check(payload.get("unpaid_confirmed"))
         state = _termination_state(
             record, items, actor=actor, reason=reason, effective_date=effective_date
         )
@@ -1655,7 +1781,7 @@ def confirm_termination_correction(
             if item.kind == NativeInvoiceCorrection.Kind.CREDIT:
                 # Document row was already locked before the lifecycle locks.
                 document = NativeInvoiceDocument.objects.get(pk=item.document_id)
-                if not _is_test_document(document):
+                if not is_correction_document(document):
                     raise CorrectionRejected("not_test_series", 409)
                 _require_verified_zero_evidence(document)
                 if _document_provider_conflict(record, document):
@@ -1676,6 +1802,7 @@ def confirm_termination_correction(
                 if current <= Decimal("0.00") or _money(item.amount) != current:
                     raise CorrectionRejected("insufficient_outstanding", 409)
                 correction = NativeInvoiceCorrection.objects.create(
+                    local_series=_local_series(),
                     billing_record=record,
                     covered_month=item.month,
                     document=document,
@@ -1704,6 +1831,7 @@ def confirm_termination_correction(
                         ]
                     )
                 correction = NativeInvoiceCorrection.objects.create(
+                    local_series=_local_series(),
                     billing_record=record,
                     covered_month=item.month,
                     document=None,
@@ -1732,6 +1860,8 @@ __all__ = [
     "effective_signed_opening_adjustments",
     "evidence_state",
     "invoice_month",
+    "is_correction_document",
+    "is_correction_record",
     "net_valid_allocations",
     "outstanding",
     "preview_document_correction",

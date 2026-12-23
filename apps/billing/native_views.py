@@ -287,7 +287,7 @@ def _can_read_original_document(user, document) -> bool:
     return bool(
         native_corrections.user_can_correct(user)
         and native_corrections.corrections_enabled()
-        and native_corrections.is_test_document(document)
+        and native_corrections.is_correction_document(document)
     )
 
 
@@ -296,7 +296,7 @@ def native_invoice_download(request, document_id: int) -> HttpResponse:
     """Staff download of one issued document, resolved by its own id.
 
     The dedicated correction capability grants narrow read-only access to a
-    validated TEST original only while the D4 gate is enabled; issuer-authorized
+    validated in-scope original while corrections are enabled. Issuer-authorized
     original PDF access is preserved independently.
     """
     if not request.user.is_authenticated:
@@ -412,6 +412,7 @@ def delivery_response(
     # (deliver). A recovery-only viewer (close/audit) sees it redacted.
     recipient = ""
     smtp_preview = ""
+    corrected = False
     if can_deliver:
         try:
             if not attempt and native_delivery.delivery_allowed_for(document):
@@ -423,7 +424,8 @@ def delivery_response(
                     )
             else:
                 recipient = native_delivery.recipient_for(document)
-        except native_delivery.DeliveryRejected:
+        except native_delivery.DeliveryRejected as exc:
+            corrected = exc.code in {"invoice_credited", "invoice_voided"}
             recipient = ""
     events = list(attempt.events.all()) if attempt else []
     context = {
@@ -431,6 +433,7 @@ def delivery_response(
         "attempt": attempt,
         "attempt_events": events,
         "smtp_preview": smtp_preview,
+        "corrected": corrected,
         "smtp_attempt": any(event.outcome_code.startswith("smtp_") for event in events),
         "recipient": recipient,
         "recipient_redacted": not can_deliver,

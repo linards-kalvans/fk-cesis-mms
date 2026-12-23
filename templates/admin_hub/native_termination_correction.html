@@ -1,11 +1,12 @@
 {% extends "admin_hub/base_hub.html" %}
+{% block hub_page_class %}invoice-page{% endblock %}
 
 {% block hub_title %}FK Cēsis Admin — {{ member.full_name }} · Pārtraukšanas korekcija{% endblock %}
 
 {% block hub_content %}
   <div class="crumbs">
     <a href="{% url 'admin_hub:queue' %}">← Pieteikumu rinda</a><span>/</span>
-    <a href="{% url 'admin_hub:billing' application.pk %}">{{ member.full_name }}</a><span>/</span>
+    <a href="{{ billing_url }}">{{ member.full_name }}</a><span>/</span>
     <span>Pārtraukšanas korekcija</span>
   </div>
 
@@ -76,6 +77,19 @@
       <div class="card__body">
         <form method="post" action="{{ termination_url }}" data-d4-preview>
           {% csrf_token %}
+          {% if local_billing_enabled %}
+          <fieldset class="f">
+            <legend>Mēneši pēc dalības pārtraukšanas mēneša</legend>
+            {% for item in local_months %}
+              <label>
+                <input type="checkbox" name="covered_month" value="{{ item.month }}">
+                {{ item.month }} — {{ item.amount_display }}{% if item.document_number %} — izrakstīts rēķins {{ item.document_number }}{% endif %}
+              </label>
+            {% empty %}
+              <p class="hint">Nav atlasāmu mēnešu.</p>
+            {% endfor %}
+          </fieldset>
+          {% else %}
           <div class="f">
             <label>Derivētā grafika mēneši</label>
             {% for item in derived_months %}
@@ -98,10 +112,20 @@
               <span class="hint">Nav materializētu iemaksu.</span>
             {% endfor %}
           </div>
+          {% endif %}
           <div class="f">
             <label for="termination-reason">Iemesls</label>
             <textarea name="reason" id="termination-reason"></textarea>
           </div>
+          {% if local_billing_enabled %}
+            <div class="f">
+              <label>
+                <input type="checkbox" name="unpaid_confirmed" value="yes" aria-describedby="termination-payment-help">
+                Pārbaudīju maksājumus un apstiprinu, ka par atlasītajiem izrakstītajiem rēķiniem nav saņemts maksājums.
+              </label>
+              <p class="hint" id="termination-payment-help">Atzīmējiet, ja atlasē ir izrakstīti rēķini.</p>
+            </div>
+          {% endif %}
           <button type="submit" name="intent" value="preview" class="btn btn-secondary">Priekšskatīt</button>
         </form>
       </div>

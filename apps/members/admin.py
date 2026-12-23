@@ -318,6 +318,12 @@ class GuardianAdmin(admin.ModelAdmin):
         guardian = get_object_or_404(
             Guardian.objects.select_related("parent_account"), pk=guardian_id
         )
+        from apps.billing import native_corrections
+
+        family_corrections = (
+            settings.LOCAL_BILLING_ENABLED and native_corrections.corrections_enabled()
+            and native_corrections.user_can_correct(request.user)
+        )
         # Pop the one-shot inline billing-setup error flash so a subsequent
         # GET (or a successful POST) does not re-render the same error.
         raw_errors = request.session.pop("hub_billing_setup_errors", {}) or {}
@@ -333,7 +339,8 @@ class GuardianAdmin(admin.ModelAdmin):
                 "admin:members_guardian_family_hub_action", args=[guardian.pk]
             ),
             "hub": build_family_hub_context(
-                guardian, billing_setup_errors=billing_setup_errors
+                guardian, billing_setup_errors=billing_setup_errors,
+                correction_series=settings.NATIVE_INVOICE_SERIES if family_corrections else "",
             ),
             "opts": self.model._meta,
         }

@@ -5,6 +5,10 @@ from pathlib import Path
 from django.conf import settings
 
 SAFETY_LABELS = {
+    "local_termination_required": (
+        "Pārtrauciet dalību bez rēķinu atlases. Pēc tam izmantojiet darbību "
+        "“Pārtraukšanas korekcija” norēķinu sadaļā."
+    ),
     "allocation_scope_conflict": (
         "Maksājuma avots neatbilst rēķina sērijai. Pārbaudiet finanšu datus."
     ),
