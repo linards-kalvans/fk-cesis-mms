@@ -21,10 +21,11 @@ from tests.admin_hub.test_hub_native_batch import (
 @pytest.mark.parametrize("width", (390, 1440))
 @pytest.mark.parametrize(("end_month", "count"), [("", 3), ("2027-02", 6)])
 def test_batch_controls(live_server, staff_client, records, width, end_month, count, monkeypatch):
-    # Exercise the continuation controls on a phone with a small synthetic cohort.
-    split = width == 390 and bool(end_month)
+    # Exercise monthly continuation on both screens and catch-up on the phone.
+    first_count = 2 if not end_month else 3 if width == 390 else count
+    split = first_count < count
     if split:
-        monkeypatch.setattr("apps.billing.native_batch.CATCH_UP_PDF_LIMIT", 3)
+        monkeypatch.setattr("apps.billing.native_batch.BATCH_PDF_LIMIT", first_count)
     playwright = pytest.importorskip(
         "playwright.sync_api", reason="Optional Python Playwright browser checks"
     )
@@ -81,12 +82,12 @@ def test_batch_controls(live_server, staff_client, records, width, end_month, co
         page.add_style_tag(path="static/admin_hub/hub.css")
         assert page.evaluate("document.documentElement.scrollWidth") <= width
         page.get_by_role(
-            "button", name=f"Apstiprināt un izsniegt {3 if split else count} TEST rēķinus"
+            "button", name=f"Apstiprināt un izsniegt {first_count} TEST rēķinus"
         ).click()
         if split:
             page.add_style_tag(path="static/admin_hub/hub.css")
             assert page.evaluate("document.documentElement.scrollWidth") <= width
-            assert page.locator("a.invoice-pdf.btn-primary").count() == 3
+            assert page.locator("a.invoice-pdf.btn-primary").count() == first_count
             page.get_by_role("button", name="Apstiprināt nākamo daļu (2 no 2)").click()
         for attempt in range(2):
             if attempt:
@@ -100,7 +101,7 @@ def test_batch_controls(live_server, staff_client, records, width, end_month, co
             assert page.evaluate("document.documentElement.scrollWidth") <= width
             links = page.locator("a.invoice-pdf.btn-primary")
             partial = split and not attempt
-            assert links.count() == (3 if partial else count)
+            assert links.count() == (count - first_count if partial else count)
             if end_month:
                 months = [end_month] * 3 if partial else [MONTH] * 3 + [end_month] * 3
                 assert page.locator('td[data-label="Mēnesis"]').all_text_contents() == months

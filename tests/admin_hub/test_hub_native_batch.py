@@ -819,6 +819,36 @@ def test_batch_touches_no_delivery_provider_or_queue_boundary(
     assert not NativeInvoiceDeliveryAttempt.objects.exists()
 
 
+def test_monthly_batch_replay_and_resume_after_interruption(configured, staff_client, records, monkeypatch):
+    configured.LOCAL_BILLING_ENABLED = True
+    configured.NATIVE_INVOICE_SERIES = "MMS-2027"
+    configured.LOCAL_BILLING_IBAN = "LV80BANK0000000000000"
+    monkeypatch.setattr("apps.billing.native_batch.BATCH_PDF_LIMIT", 2)
+    with frozen():
+        # A skipped draft between eligible rows must not consume a PDF slot.
+        selected = [records[0], records[3], records[1], records[2]]
+        response, data = preview(staff_client, selected)
+        assert response.context["preview"].issuable_count == 3
+        assert "Apstiprināt un izsniegt 2 rēķinus" in response.content.decode()
+        first = confirm(staff_client, data)
+        assert first.context["issued_count"] == 2
+        assert first.context["skipped_count"] == 1
+        assert page(first).inputs["part"] == "2"
+        assert confirm(staff_client, data).context["already_count"] == 2
+        assert list(documents().values_list("billing_record_id", flat=True)) == [
+            records[0].pk, records[1].pk,
+        ]
+
+        # A fresh preview after losing the response should offer only the remainder.
+        resumed, remaining = preview(staff_client, selected)
+        assert resumed.context["preview"].issuable_count == 1
+        result = confirm(staff_client, remaining)
+        assert result.context["issued_count"] == 1
+        assert result.context["already_count"] == 2
+        assert "preview_token" not in page(result).inputs
+        assert list(documents().values_list("number", flat=True)) == [1, 2, 3]
+
+
 def test_catch_up_large_selection_continues_without_reissuing(staff_client, records):
     for record in records[:3]:
         record.first_billing_month = "2026-03"

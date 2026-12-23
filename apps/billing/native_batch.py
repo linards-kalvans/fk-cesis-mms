@@ -58,7 +58,7 @@ logger = logging.getLogger(__name__)
 
 BATCH_PREVIEW_SALT = "billing.native-invoice.batch-preview"
 STATE_VERSION = 1
-CATCH_UP_PDF_LIMIT = 20
+BATCH_PDF_LIMIT = 20
 
 _CENTS = Decimal("0.01")
 _HASH_PATTERN = re.compile(r"^[0-9a-f]{64}$")
@@ -190,9 +190,7 @@ class BatchPreview:
 
     @property
     def first_issue_count(self) -> int:
-        if self.through_month != self.month:
-            return min(self.issuable_count, CATCH_UP_PDF_LIMIT)
-        return self.issuable_count
+        return min(self.issuable_count, BATCH_PDF_LIMIT)
 
     @property
     def selected_count(self) -> int:
@@ -226,14 +224,12 @@ class PreviewSelection:
         Splitting on live eligibility would shift the boundary on replay.
         Excluded rows and existing documents have no hash and cannot issue.
         """
-        if self.rows[-1].month == self.month:
-            return [self]
         parts = []
         start = count = 0
         for index, row in enumerate(self.rows):
             if not row.state_hash:
                 continue
-            if count == CATCH_UP_PDF_LIMIT:
+            if count == BATCH_PDF_LIMIT:
                 parts.append(replace(self, rows=self.rows[start:index]))
                 start, count = index, 0
             count += 1
