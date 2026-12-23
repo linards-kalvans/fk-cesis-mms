@@ -125,10 +125,10 @@ footer .lead {font-weight: bold; color: #ce1c20;}
 <p>{{ invoice.service }} — {{ invoice.member_name }} — {{ invoice.season }}. Mēneša maksājums.</p>
 {% if invoice.member_personal_id %}<p>Personas kods: {{ invoice.member_personal_id }}</p>{% endif %}
 <p class="locked">Periods: {{ invoice.periods }}</p>
-{% if not invoice.payment_iban %}<p class="locked">PVN likme: —; PVN summa: {{ invoice.zero }} <span class="status">(PVN apstrāde nav apstiprināta; likme un summa ir tikai uzrādījums).</span></p>{% endif %}
 </div>
 
 <table class="totals">
+<tr><th>ar PVN neapl. summa</th><td>{{ invoice.amount }}</td></tr>
 <tr><th>Kopā</th><td>{{ invoice.amount }}</td></tr>
 <tr><th>Apmaksāts līdz rēķina izrakstīšanas datumam</th><td>{{ invoice.zero }}</td></tr>
 <tr class="due"><th>Summa apmaksai</th><td>{{ invoice.amount }}</td></tr>

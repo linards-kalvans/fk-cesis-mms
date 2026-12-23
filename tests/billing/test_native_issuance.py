@@ -375,6 +375,7 @@ def test_render_pdf_contains_native_facts_and_non_issued_marking():
     assert pdf.startswith(b"%PDF-")
     with pymupdf.open(stream=pdf, filetype="pdf") as document:
         text = " ".join(page.get_text() for page in document)
+    assert "ar PVN neapl. summa 50,00 € Kopā 50,00 €" in " ".join(text.split())
     for marker in (
         "TEST-W2-0007",
         "2026-05",

@@ -1,5 +1,7 @@
 # W2 Native Financial Administration — Phase A Delivery Plan
 
+**23 December 2026 invoice totals.** Newly rendered local and TEST invoice PDFs show the full invoice amount as “ar PVN neapl. summa” immediately above “Kopā”. Issued PDFs remain unchanged.
+
 **22 December 2026 local invoice email candidate.** [Local SMTP](local-billing.md#invoice-email) supports staff delivery and an optional 09:00 Riga schedule for already issued invoices, including the unsent backlog. The owner selected scheduled first delivery with no issue-date cutoff. Existing attempts remain excluded. Billing 0037 separates local email and recovery permissions from TEST grants. This does not schedule issuance or activate D10. No live authorization, deployment or mail is recorded here.
 
 **22 December 2026 local billing acceptance.** The owner-supplied DEV report records a conditional pass on an unverified revision of the [local profile](local-billing.md). Four invoices, one receipt and one allocation reconciled to €240 issued, €40 paid and €200 outstanding. LB07 separately verified a €300 first child and a €150 second child without manual overrides. The earlier SMTP walkthrough still has its own delivery replay gap. No invoice emails were sent in this local-profile run.
