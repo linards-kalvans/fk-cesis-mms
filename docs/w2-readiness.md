@@ -1,5 +1,21 @@
 # Native billing readiness and review record
 
+## Owner production review on 23 December 2026
+
+These are scope and risk decisions. They grant no deployment or live sending authority.
+
+| Review items | Decision |
+| --- | --- |
+| C1, C2, H6 | [Ansible handoff](w2-fk-cesis-ansible-prompt.md) covers runtime and tracking the agreed permanent series. Confirm the exact opening number before first use. The owner intends local billing to enable operations and issuance by default. Keep that behaviour. |
+| H1, M3, M5 | Owner accepts current guardian access, staff permissions and migration risks. Ordinary members can be reassigned in Django admin. Historical access follows the current guardian. The guardian field is read-only for members with external membership evidence. |
+| H2, H8, M2 | Owner will cover key custody through backups and assigns disaster recovery to `vps-monitoring`. No new purge scheduling requested. Existing expiry and purge behaviour remains unchanged. Backup and restore evidence was outside this review. |
+| H3, H4 | Owner reports no existing issued invoices and approves current invoice contents and sending imported invoices to the exact staff-attested address without prior verification. Portal verification remains required. Check bounces in Zoho. Future scheduled runs can still pick up a backlog. |
+| H5, M6 | [Compare Zoho logs](local-billing.md#compare-zoho-delivery-logs) with durable delivery attempts. Verify provider ID preservation and status labels before relying on the report. |
+| H7 | Owner will closely monitor the first bank reconciliations. Compare overlapping exports and check returned payments separately. Debits are skipped. For large files that exceed the confirmation request limit, export smaller date ranges. |
+| M1, M4 | Single-month and catch-up batches now generate up to 20 PDFs sequentially per [staff confirmation](local-billing.md#operation). [Portal access before voiding](local-billing.md#invoice-corrections) requires a staff check. |
+
+Financial cutover, historical billing, correction procedures, bank reconciliation and automation were acknowledged. Accountant acceptance and the first live cycle remain separate.
+
 ## Invoice delivery acceptance
 
 **23 December 2026 · Owner approved local invoice delivery in acceptance testing.** The [delivery workflow](local-billing.md#invoice-email) supports individual and batch email to verified guardians and an optional daily 09:00 Riga run for already issued invoices with no previous delivery attempt, including the backlog.

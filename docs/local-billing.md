@@ -23,6 +23,10 @@ Local billing defaults to off. It selects native monthly invoices, the guardian 
 
 ## Operation
 
+For a single month or a catch-up period, review the full preview and total. Each confirmation generates up to 20 new PDFs sequentially. Existing invoices and excluded rows do not use those slots. The result shows the current part only. Review it before choosing **Apstiprināt nākamo daļu**. Each invoice commits independently.
+
+If interrupted, repeat the same confirmation to see already-issued documents and finish that part, or preview the original selection again. A new preview counts only the remaining eligible invoices. Check changed and failed rows before continuing. Issuance sends no email.
+
 Issue a confirmed monthly charge individually or in a batch. Verify the PDF and number before proceeding with further charges. The authorized guardian can see an issued invoice immediately, without a delivery attempt. Existing TEST evidence never satisfies a local confirmation. A record with foreign invoice evidence or a TEST cancellation requires review. Do not delete evidence to unblock issuance.
 
 Preview and confirm a Swedbank FiDAViSta file. Review any suspected duplicates before confirmation. Use short non-sensitive references for manual entries. A matching bank amount and date require staff to confirm that the manual payment is distinct. Suggestions never allocate money on their own. Verify the receipt, allocation and remaining balance in the register and portal. A link between local and foreign evidence holds operations and balance reporting for investigation, including historical links with reversals.
@@ -30,6 +34,8 @@ Preview and confirm a Swedbank FiDAViSta file. Review any suspected duplicates b
 After activation approval, set `W2_OPERATIONS_READY=true` for operations and `W2_ISSUANCE_ENABLED=true` only when issuance is approved. Restart web and workers together. For an emergency stop use W2_FINANCIAL_PAUSED=true and restart all processes. Recovery holds still apply. Switching profiles is not a rollback and does not undo issued invoices, receipts or allocations.
 
 ## Invoice corrections
+
+**Before voiding, check for portal access.** An issued invoice is available immediately. A guardian can download it before any email attempt, even between correction preview and confirmation. A download creates a parent invoice access audit event but does not prevent voiding or invalidate the preview. The original payable PDF remains downloadable after a void. Check the audit history and any transfer already in progress. If the guardian may have the original, contact them directly about the correction and reconcile any payment that arrives. MMS sends no correction notice.
 
 Apply migration `billing.0038_local_invoice_corrections` with `uv run python manage.py migrate` before updating web and worker processes. Local billing uses the configured local series and the separate `billing.correct_local_invoice` staff permission. The migration grants no access. The TEST correction permission cannot authorize local corrections. The financial pause and recovery hold still apply.
 
@@ -65,6 +71,22 @@ Local invoice email is off by default. Activation requires separate approval. Ap
 3. For automatic delivery, set `LOCAL_INVOICE_AUTO_ENABLED=true` and `LOCAL_INVOICE_AUTO_USER_ID` to the numeric ID of an authorized staff account with that local email grant. Keep production workers asynchronous. With `TIME_ZONE=Europe/Riga`, run `uv run python manage.py schedule_local_invoice_delivery` once and keep `qcluster` running. The command schedules the next 09:00 Riga run without sending. The scheduler may catch up after downtime.
 4. **The first run includes the entire unsent backlog** in the configured local series, including zero-value and paid invoices. There is no issue-date cutoff. No invoices are issued by this job. Credited invoices, voided invoices and all prior attempts are excluded. The schedule uses the same recipient rules as manual delivery. It can send an imported invoice before verification if its linked external agreement remains active and the original guardian account still has the exact staff-attested address. Other unverified recipients, ownership mismatches and missing or damaged PDFs leave the invoice unsent for later checks. Review them in **Bez piegādes mēģinājuma**. SMTP acceptance does not prove inbox arrival.
 5. Check **Jāpārbauda** for ambiguous or failed attempts. Staff with `billing.recover_local_invoice_delivery` can review and close eligible attempts without resending. No automatic retry follows an existing reservation. To pause automation, disable `LOCAL_INVOICE_AUTO_ENABLED` and restart workers. To stop manual delivery too, disable `W2_DELIVERY_ENABLED` and restart all processes. A registered schedule remains in the database. Review queued work before re-enabling or restoring a backup.
+
+## Compare Zoho delivery logs
+
+Apply billing migration `0040_delivery_message_id` before restarting web and qcluster. New local manual, batch and scheduled SMTP sends reserve a random Message-ID in the database before submission. The operator report reads these attempts even when sending is paused. It does not contact Zoho, store the CSV, alter attempts, release pending corrections or resend email.
+
+1. In [Zoho Mail Admin Reports](https://www.zoho.com/mail/help/adminconsole/log-reports.html), choose Logs → Mail logs → Delivery logs. Filter for outgoing invoice mail from the intended environment and date range. Include **MessageID** and **Status** in Manage Columns. Export a private UTF-8 comma-separated CSV. Keep it outside Git, public storage and logs.
+2. Select the corresponding inclusive Europe/Riga reservation dates. Export enough time to cover relay delays and check adjacent dates near midnight. The command compares every supplied CSV record against the selected local attempts. Run in the authorised local billing environment with the correct series. For example, with the private file path in `ZOHO_CSV`, run
+
+   ```bash
+   uv run python manage.py reconcile_zoho_delivery --from-date 2026-12-01 --to-date 2026-12-31 < "$ZOHO_CSV"
+   ```
+
+3. Use the JSON attempt and document IDs to investigate. CSV record numbers include the header as record 1. Only a single matching `Delivered` status and an accepted MMS attempt produce `matched`. This does not establish that the guardian read the email. Check `review` for bounces, unknown statuses and conflicting outcomes. Check `duplicate` for repeated log records. `missing` means no match in this export. `untracked` covers older attempts without an ID. None of these proves a resend is safe.
+4. Inspect `provider_only_records` for MMS IDs outside the selected attempts, including possible gaps after restore. `provider_only` counts distinct such IDs. `ignored_records` counts rows without a recognised MMS identifier. Confirm that Zoho preserves the original Message-ID and the expected status labels with an authorised controlled send before relying on the report. Investigate rewritten IDs, missing exports and later bounces in Zoho. Never match by subject or address alone.
+
+This report covers reservations. Check the unsent worklist separately for scheduler failures before reservation. Existing closure and 30-day pending rules still apply. Keep the report private and dispose of the export under the operating policy.
 
 ## Browser acceptance
 

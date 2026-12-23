@@ -6,6 +6,8 @@ An implementation, a scoped acceptance result, a deployed revision and live auth
 
 ## Decisions in effect
 
+On 23 December 2026 the owner approved the current local invoice contents, intentional activation defaults and imported-address delivery exception. Retain the current guardian access policy and use Zoho logs to investigate delivery discrepancies. See the [production review decisions and remaining checks](w2-readiness.md#owner-production-review-on-23-december-2026).
+
 | Area | Decision and reason | Source |
 | --- | --- | --- |
 | Product experience | Keep the parent workflow Latvian and usable on phones. Staff approve applications and manage members through the Admin Hub and Django admin. The server-rendered Django monolith keeps the product and its operating model small. | [Architecture](architecture.md) · [Historical milestones](archive/milestones-2026-12-23.md) |
