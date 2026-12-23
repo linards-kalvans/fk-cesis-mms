@@ -60,6 +60,7 @@ from pathlib import Path
 from stat import S_IMODE
 from typing import cast
 from urllib.parse import urlparse
+from uuid import uuid4
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -373,6 +374,13 @@ def site_origin() -> str:
         raise DeliveryRejected("site_url_invalid", 409)
     origin_host = f"[{host}]" if ":" in host else host
     return f"https://{origin_host}" + (f":{port}" if port is not None else "")
+
+
+def _smtp_message_id() -> str:
+    host = urlparse(site_origin()).hostname
+    assert host
+    domain = f"[IPv6:{host}]" if ":" in host else host.encode("idna").decode("ascii").rstrip(".")
+    return f"mms-{uuid4().hex}@{domain}"
 
 
 def portal_link(document) -> str:
@@ -693,6 +701,7 @@ def reserve_intent(
                 requested_by=actor if getattr(actor, "pk", None) else None,
                 reserved_at=timezone.now(),
                 outcome_code="smtp_reserved" if prepared.smtp else "",
+                smtp_message_id=_smtp_message_id() if settings.LOCAL_BILLING_ENABLED else "",
             )
             _record_event(
                 attempt, str(NativeInvoiceDeliveryEvent.Kind.RESERVED),
@@ -836,6 +845,8 @@ def _send_and_record(attempt, prepared: PreparedDelivery, *, actor, request) -> 
             from django.core.mail.backends.smtp import EmailBackend
 
             message.connection = EmailBackend(timeout=5)
+            if attempt.smtp_message_id:
+                message.extra_headers["Message-ID"] = f"<{attempt.smtp_message_id}>"
             outcome = message.send()
         else:
             outcome = send_test_message(message)

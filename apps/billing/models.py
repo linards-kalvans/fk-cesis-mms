@@ -481,6 +481,10 @@ class NativeInvoiceDeliveryAttempt(TimeStampedModel):
     )
     # Redacted classification only ("sink_exception", "sink_uncertain", ...).
     outcome_code = models.CharField(max_length=64, blank=True, default="")
+    # Bare RFC Message-ID for local SMTP. Legacy and synthetic attempts stay blank.
+    smtp_message_id = models.CharField(
+        max_length=320, blank=True, default="", db_default="", editable=False
+    )
     requested_by = models.ForeignKey(
         "auth.User",
         on_delete=models.SET_NULL,
