@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pymupdf
 from django.conf import settings
@@ -68,6 +68,9 @@ from apps.billing.test_contract import LOCAL_SERIES_PATTERN
 from apps.billing.test_contract import TEST_SERIES_PATTERN as SERIES_PATTERN
 from apps.core.audit import record_audit_event
 from apps.core.models import AuditEvent
+
+if TYPE_CHECKING:
+    from apps.billing.models import BillingRecord
 
 _BASE_DIR = Path(__file__).resolve().parents[2]
 
@@ -349,10 +352,37 @@ def _materialized_obligations(rows: list[Any]) -> dict[str, Decimal] | None:
     return dict(sorted(obligations.items()))
 
 
+def discounted_obligations(
+    record: Any, obligations: dict[str, Decimal], *, cancelled: set[str] | None = None,
+) -> dict[str, Decimal]:
+    """Apply the saved local discount to the corresponding confirmed charge."""
+    discounts = list(record.local_discounts.all()) if getattr(record, "pk", None) else []
+    if not discounts:
+        return obligations
+    series = configured_series()
+    if not settings.LOCAL_BILLING_ENABLED or not series:
+        raise ValueError("discount_series_requires_review")
+    result = obligations.copy()
+    for discount in discounts:
+        if discount.series != series:
+            raise ValueError("discount_series_requires_review")
+        original = obligations.get(discount.month)
+        if original is None and cancelled and discount.month in cancelled:
+            continue
+        if (
+            original is None or not original.is_finite()
+            or original != discount.original_amount or not discount.amount.is_finite()
+            or not Decimal("0.00") <= discount.amount < original
+        ):
+            raise ValueError("discount_schedule_requires_review")
+        result[discount.month] = discount.amount
+    return result
+
+
 def installment_obligations(
     record: Any, *, rows: list[Any] | None = None, cancelled: set[str] | None = None,
 ) -> dict[str, Decimal]:
-    """Map each pending covered month to its confirmed snapshot amount.
+    """Map each pending covered month to the amount due after local discounts.
 
     Materialized rows win (stored amounts/months). Without them the existing
     billing schedule logic derives the calendar from the record's confirmed
@@ -370,9 +400,14 @@ def installment_obligations(
         rows = list(record.invoices.all().order_by("sequence"))
     materialized = _materialized_obligations(rows)
     if materialized is not None:
+        materialized_cancelled = {
+            _covered_month(row) for row in rows if row.cancelled_at is not None
+        }
         return {
             month: amount
-            for month, amount in materialized.items()
+            for month, amount in discounted_obligations(
+                record, materialized, cancelled=cancelled | materialized_cancelled,
+            ).items()
             if month not in cancelled
         }
 
@@ -385,13 +420,12 @@ def installment_obligations(
         first_billing_month=record.first_billing_month,
         installment_count=record.scheduled_installment_count,
     )
-    derived: dict[str, Decimal] = {}
-    for due, amount in schedule:
-        month = f"{due.year:04d}-{due.month:02d}"
-        if month in cancelled:
-            continue
-        derived[month] = amount
-    return dict(sorted(derived.items()))
+    derived = {f"{due.year:04d}-{due.month:02d}": amount for due, amount in schedule}
+    return {
+        month: amount
+        for month, amount in sorted(discounted_obligations(record, derived).items())
+        if month not in cancelled
+    }
 
 
 EXCLUDED_MONTHS = frozenset({7, 12})
@@ -611,11 +645,16 @@ class InstallmentEligibility:
                     len(matching) != 1
                     or not amount.is_finite()
                     or amount < 0
-                    or matching[0].amount != amount
+                    or all_obligations.get(month, matching[0].amount) != amount
                     or currency != record.plan.currency
                 ):
                     raise IneligibleInstallment("issued_schedule_requires_review")
-            issued_amount = sum((amount for _, amount, _ in evidence), Decimal("0.00"))
+            # Compare the underlying schedule against its confirmed total.
+            # Discounts must not conceal excess charges in the stored rows.
+            issued_amount = sum(
+                (materialized[month][0].amount for month, _, _ in evidence),
+                Decimal("0.00"),
+            )
             unsettled_amount = sum(
                 row.amount
                 for month, rows in materialized.items()
@@ -644,14 +683,14 @@ class InstallmentEligibility:
             for other in _competing_records(record).select_related("plan")
         ]
 
-    def select(self, month: object) -> InstallmentSelection:
-        month_text = parse_month(month)
+    def eligible_amount(self, month_text: str, *, issuing: bool = False) -> Decimal:
+        """Validate one covered month for issuance or a future discount."""
         month_start = _month_start(month_text)
         if month_text in self.issued:
             raise IneligibleInstallment("already_issued")
         if month_start.month in self.excluded_months:
             raise IneligibleInstallment("excluded_calendar_month")
-        if month_start > _next_month_start(self.issue_date):
+        if issuing and month_start > _next_month_start(self.issue_date):
             raise IneligibleInstallment("month_in_future")
         rows = [row for row in self.rows if _covered_month(row) == month_text]
         if any(has_invoice_history(row) for row in rows):
@@ -669,12 +708,34 @@ class InstallmentEligibility:
             raise IneligibleInstallment("invalid_installment_amount")
         if any(months is None or month_text in months for months in self.competing_months):
             raise IneligibleInstallment("member_month_requires_review")
+        return amount
+
+    def select(self, month: object) -> InstallmentSelection:
+        month_text = parse_month(month)
+        amount = self.eligible_amount(month_text, issuing=True)
         return InstallmentSelection(
             month=month_text,
             amount=amount,
             issue_date=self.issue_date,
             due_date=due_date_for(self.issue_date, month_text),
         )
+
+
+def eligible_discount_months(record: Any) -> dict[str, Decimal]:
+    """Return undiscounted pending charges eligible for a local discount."""
+    if not settings.LOCAL_BILLING_ENABLED or not configured_series():
+        raise IneligibleInstallment("issuance_disabled")
+    eligibility = InstallmentEligibility(record, timezone.localdate())
+    discounted_months = set(record.local_discounts.values_list("month", flat=True))
+    eligible = {}
+    for month in sorted(eligibility.obligations.keys() - discounted_months):
+        try:
+            amount = eligibility.eligible_amount(parse_month(month))
+        except (IneligibleInstallment, InvalidMonth):
+            continue
+        if amount > 0:
+            eligible[month] = amount
+    return eligible
 
 
 def select_installment(
@@ -929,46 +990,65 @@ def _require_issuance_open() -> None:
         raise IssuanceDisabled(reason)
 
 
-def _lock_issuance_record(record_id: int):
-    """Lock the financial parent cohort before agreement and member rows."""
+def lock_issuance_records(record_ids: list[int]) -> dict[int, BillingRecord]:
+    """Lock the schedule inputs for all selected records in issuance order."""
     from apps.agreements.models import Agreement
     from apps.billing.models import BillingInvoice, BillingRecord, MembershipPlan
     from apps.members.models import Guardian, Member
 
-    member_id = BillingRecord.objects.values_list("member_id", flat=True).get(pk=record_id)
+    selected = dict(
+        BillingRecord.objects.filter(pk__in=record_ids).values_list("pk", "member_id")
+    )
+    if selected.keys() != set(record_ids):
+        raise StalePreview("preview_state_changed")
+    member_ids = set(selected.values())
     # Corrections and reconciliation lock by ascending financial parent.
     records = {
         row.pk: row
         for row in BillingRecord.objects.select_for_update(of=("self",))
-        .filter(member_id=member_id)
+        .filter(member_id__in=member_ids)
         .order_by("pk")
     }
-    if record_id not in records:
+    if any(pk not in records or records[pk].member_id != mid for pk, mid in selected.items()):
         raise StalePreview("preview_state_changed")
-    record = records[record_id]
 
     # Lifecycle writers acquire Agreement before Member. FOR NO KEY UPDATE
     # permits renewal's agreement foreign-key checks.
     agreements = {
         row.id: row
         for row in Agreement.objects.select_for_update(of=("self",), no_key=True)
-        .filter(member_id=member_id)
+        .filter(member_id__in=member_ids)
         .order_by("pk")
     }
-    imported = record.external_membership_id is not None
-    record.member = Member.objects.select_for_update(of=("self",), no_key=imported).get(pk=member_id)
-    if imported:
-        # Renewal locks the guardian before adding a billing record. The
-        # member's no-key lock permits its foreign-key check while we wait.
-        record.member.guardian = Guardian.objects.select_for_update(no_key=True).get(
-            pk=record.member.guardian_id
-        )
+    lock_guardians = len(member_ids) > 1 or any(
+        records[pk].external_membership_id is not None for pk in selected
+    )
+    members = {
+        member.pk: member
+        for member in Member.objects.select_for_update(of=("self",), no_key=lock_guardians)
+        .filter(pk__in=member_ids)
+        .order_by("pk")
+    }
+    if members.keys() != member_ids:
+        raise StalePreview("preview_state_changed")
+    # Renewal locks the guardian before adding a billing record. The
+    # member's no-key lock permits its foreign-key check while we wait,
+    # including renewal of a sibling in the same multi-member selection.
+    if lock_guardians:
+        guardians = {
+            guardian.pk: guardian
+            for guardian in Guardian.objects.select_for_update(no_key=True)
+            .filter(pk__in={member.guardian_id for member in members.values()})
+            .order_by("pk")
+        }
+        for member in members.values():
+            member.guardian = guardians[member.guardian_id]
     # Agreement creation and record inserts use the Member foreign key.
     # Detect a newly committed row without acquiring an out-of-order lock.
     if (
-        set(Agreement.objects.filter(member_id=member_id).values_list("pk", flat=True))
+        set(Agreement.objects.filter(member_id__in=member_ids).values_list("pk", flat=True))
         != agreements.keys()
-        or set(BillingRecord.objects.filter(member_id=member_id).values_list("pk", flat=True))
+        or set(BillingRecord.objects.filter(member_id__in=member_ids).values_list("pk", flat=True))
         != records.keys()
     ):
         raise StalePreview("preview_state_changed")
@@ -984,7 +1064,6 @@ def _lock_issuance_record(record_id: int):
         .filter(pk__in=plan_ids)
         .order_by("pk")
     }
-    record.plan = plans[record.plan_id]
     # Legacy provider bookkeeping can update a materialized installment
     # directly. Re-read it after row locks, while the parent lock serializes
     # new installment evidence.
@@ -994,7 +1073,15 @@ def _lock_issuance_record(record_id: int):
         .order_by("pk")
         .values_list("pk", flat=True)
     )
-    return record
+    for pk in selected:
+        record = records[pk]
+        record.member = members[record.member_id]
+        record.plan = plans[record.plan_id]
+    return {pk: records[pk] for pk in selected}
+
+
+def _lock_issuance_record(record_id: int) -> BillingRecord:
+    return lock_issuance_records([record_id])[record_id]
 
 
 def issue_native_invoice(

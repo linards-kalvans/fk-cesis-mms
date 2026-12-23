@@ -17,6 +17,7 @@ from apps.billing.models import (
     BillingAdjustment,
     BillingInvoice,
     BillingRecord,
+    LocalDiscount,
     MembershipPlan,
 )
 from apps.billing.controls import safety_blocked_reason, staff_message
@@ -51,8 +52,36 @@ class GuardedDeletionAdmin(admin.ModelAdmin):
         super().delete_queryset(request, queryset)
 
 
+class MembershipPlanAdminForm(forms.ModelForm):
+    class Meta:
+        model = MembershipPlan
+        exclude = ("external_product_id",)
+
+    def clean(self):
+        cleaned = super().clean()
+        if not self.instance.pk:
+            return cleaned
+        # The admin change transaction holds these locks through save. Match
+        # default handover order and serialize with discount confirmation.
+        plans = MembershipPlan.objects.select_for_update(no_key=True).order_by("pk")
+        if cleaned.get("is_default"):
+            list(plans.values_list("pk", flat=True))
+        current = plans.get(pk=self.instance.pk)
+        if LocalDiscount.objects.filter(billing_record__plan=current).exists():
+            for field in ("currency", "season", "skip_months", "first_installment_month",
+                          "installment_count"):
+                if field in cleaned and cleaned[field] != getattr(current, field):
+                    self.add_error(
+                        field,
+                        "Šim plānam ir individuālās atlaides. Izmaiņām izveidojiet jaunu plānu.",
+                    )
+        return cleaned
+
+
 @admin.register(MembershipPlan)
 class MembershipPlanAdmin(GuardedDeletionAdmin):
+    form = MembershipPlanAdminForm
+
     def has_add_permission(self, request):
         return super().has_add_permission(request) and not safety_blocked_reason()
 

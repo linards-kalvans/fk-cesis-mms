@@ -755,6 +755,17 @@ details.tray .tray__body { border: 1px solid var(--line); border-top: 0; border-
 .f textarea { min-height: 90px; padding: 11px 13px; resize: vertical; }
 .f select { appearance: none; cursor: pointer; padding-right: 34px; background-image: linear-gradient(transparent, transparent); }
 .f .f-hint { font-size: 0.82rem; color: var(--muted); }
+.discount-picker { border: 0; margin: 0; padding: 0; }
+.discount-picker legend { font-weight: 700; padding: 0 0 6px; }
+.discount-picker [hidden] { display: none; }
+.discount-choices { max-height: 16rem; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.discount-choice label { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; cursor: pointer; }
+.discount-choice + .discount-choice { border-top: 1px solid var(--line); }
+.discount-choice input { flex: 0 0 auto; margin: 4px 0 0; }
+.discount-reason { overflow-wrap: anywhere; }
+.discount-history-pages { margin-top: 12px; }
+.local-discounts { grid-template-columns: minmax(0, 1fr); }
+.local-discounts :is(input, select, textarea, .tablewrap):focus-visible { outline: 2px solid var(--draft); outline-offset: 1px; }
 .f--full { grid-column: 1 / -1; }
 
 .seg { display: inline-flex; background: #f1f3f9; border-radius: 12px; padding: 4px; gap: 4px; }

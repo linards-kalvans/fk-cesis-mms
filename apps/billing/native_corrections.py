@@ -1424,7 +1424,7 @@ def _resolve_termination_items(
             ).exists()
             if existing:
                 raise CorrectionRejected("already_cancelled", 409)
-            amount = _money(invoice.amount)
+            amount = _money(obligations[month] if obligations is not None else invoice.amount)
             items.append(
                 TerminationItem(
                     month=month,
