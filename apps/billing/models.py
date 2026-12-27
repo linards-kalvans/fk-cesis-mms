@@ -374,6 +374,16 @@ class NativeInvoiceDocument(TimeStampedModel):
     series = models.CharField(max_length=32)
     number = models.PositiveIntegerField()
     covered_month = models.CharField(max_length=7)
+    # Empty for monthly documents. Annual charges use the first month as
+    # their issuance key and preserve every covered month independently.
+    upfront_months = models.JSONField(default=list, blank=True, editable=False)
+
+    @property
+    def period_label(self) -> str:
+        if self.upfront_months:
+            return f"Vienā maksājumā · {self.upfront_months[0]}–{self.upfront_months[-1]}"
+        return str(self.covered_month)
+
     issue_date = models.DateField()
     due_date = models.DateField()
     amount = models.DecimalField(max_digits=8, decimal_places=2)
@@ -1082,7 +1092,7 @@ class RecoveryHold(models.Model):
 
 
 class LocalDiscount(models.Model):
-    """Confirmed monthly reduction. Keep the agreed schedule and issued evidence intact."""
+    """Confirmed reduction of an individual billing charge. Keep the agreed schedule and issued evidence intact."""
 
     class Kind(models.TextChoices):
         PERCENT = "percent", "Procenti"
@@ -1092,6 +1102,11 @@ class LocalDiscount(models.Model):
         BillingRecord, on_delete=models.PROTECT, related_name="local_discounts"
     )
     month = models.CharField(max_length=7)
+    payment_mode = models.CharField(
+        max_length=16,
+        choices=BillingRecord.PaymentMode.choices,
+        default=BillingRecord.PaymentMode.INSTALLMENTS,
+    )
     series = models.CharField(max_length=32)
     original_amount = models.DecimalField(max_digits=8, decimal_places=2)
     amount = models.DecimalField(max_digits=8, decimal_places=2)
@@ -1101,11 +1116,30 @@ class LocalDiscount(models.Model):
     actor = models.ForeignKey("auth.User", on_delete=models.PROTECT)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    revoked_by = models.ForeignKey(
+        "auth.User", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="revoked_local_discounts",
+    )
+    revocation_reason = models.CharField(max_length=240, blank=True, default="")
+    replaces = models.OneToOneField(
+        "self", on_delete=models.PROTECT, null=True, blank=True, related_name="replacement",
+    )
+
     class Meta:
         default_permissions = ()
         constraints = [
             models.UniqueConstraint(
-                fields=["billing_record", "month"], name="unique_local_discount_month"
+                fields=["billing_record", "month"],
+                condition=Q(revoked_at__isnull=True),
+                name="unique_active_local_discount_month",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(revoked_at__isnull=True, revoked_by__isnull=True, revocation_reason="")
+                    | (Q(revoked_at__isnull=False, revoked_by__isnull=False) & ~Q(revocation_reason=""))
+                ),
+                name="consistent_local_discount_revocation",
             ),
             models.CheckConstraint(
                 condition=(

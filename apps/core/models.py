@@ -50,6 +50,8 @@ class AuditEvent(models.Model):
         DATA_EXPORTED = "data_exported", "Data exported"
         BILLING_RECORD_CONFIRMED = "billing_record_confirmed", "Billing record confirmed"
         LOCAL_DISCOUNT_APPLIED = "local_discount_applied", "Local discount applied"
+        LOCAL_DISCOUNT_CHANGED = "local_discount_changed", "Local discount changed"
+        LOCAL_DISCOUNT_REVOKED = "local_discount_revoked", "Local discount revoked"
         TRAINING_GROUPS_MERGED = "training_groups_merged", "Training groups merged"
         AGREEMENT_MINOR_AMENDED = "agreement_minor_amended", "Agreement minor amended"
         AGREEMENT_MATERIAL_AMENDMENT_STARTED = (

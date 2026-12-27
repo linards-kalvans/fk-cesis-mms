@@ -97,7 +97,7 @@ def _row(doc, status, label, **kwargs):
     return DeliveryRow(
         pk=doc.pk,
         number=doc.number_display,
-        month=doc.covered_month,
+        month=doc.period_label,
         amount=format_money(doc.amount, doc.currency),
         status=status,
         label=label,

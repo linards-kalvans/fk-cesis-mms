@@ -165,7 +165,7 @@
             {% if native_months %}
               <form method="get" action="{{ native_preview_url }}" class="toolbar" style="margin-bottom:16px">
                 <div class="field-inline">
-                  <label for="native-month">Pārklātais mēnesis</label>
+                  <label for="native-month">{% if record.payment_mode == "upfront" %}Vienā maksājumā · pirmais mēnesis{% else %}Pārklātais mēnesis{% endif %}</label>
                   <select name="month" id="native-month">
                     {% for month, amount in native_months %}
                       <option value="{{ month }}">{{ month }} — {{ amount }}</option>
@@ -202,7 +202,7 @@
                     {% for row in native_documents %}
                       <tr>
                         <td class="strong">{{ row.document.number_display }}</td>
-                        <td>{{ row.document.covered_month }}</td>
+                        <td>{{ row.document.period_label }}</td>
                         <td class="num">{{ row.document.amount }} €</td>
                         <td>{% include "admin_hub/_invoice_pdf.html" with href=row.download_url number=row.document.number_display label="Lejupielādēt PDF" only %}</td>
                         {% if not local_billing_enabled or native_delivery_enabled %}
@@ -266,7 +266,7 @@
                     {% for row in native_correction_documents %}
                       <tr>
                         <td class="strong">{{ row.document.number_display }}</td>
-                        <td>{{ row.document.covered_month }}</td>
+                        <td>{{ row.document.period_label }}</td>
                         <td><a class="btn btn-secondary btn-sm" href="{{ row.correction_url }}">Korekcija</a></td>
                       </tr>
                     {% endfor %}
@@ -292,7 +292,7 @@
           </div>
           <div class="card__body">
             {% for document in season.documents %}
-              <p>{{ document.number_display }} · {{ document.covered_month }}
+              <p>{{ document.number_display }} · {{ document.period_label }}
                 <a class="btn btn-secondary btn-sm" href="{% url 'admin_hub:native-correction' application.pk document.pk %}">Korekcija</a>
               </p>
             {% endfor %}
@@ -333,7 +333,7 @@
                   {% for row in native_recovery_documents %}
                     <tr>
                       <td class="strong">{{ row.document.number_display }}</td>
-                      <td>{{ row.document.covered_month }}</td>
+                      <td>{{ row.document.period_label }}</td>
                       <td class="num">{{ row.document.amount }} €</td>
                       <td>
                         {% if row.attempt %}

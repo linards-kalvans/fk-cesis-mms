@@ -126,6 +126,7 @@ def preview_response(
             state = native_issuance.build_state(record, month=month, series=series)
         except native_issuance.IneligibleInstallment as exc:
             return staff_error(request, native_batch.reason_label(str(exc)), 409)
+        upfront_months = state.get("upfront_months", [])
         state_hash = native_issuance.state_fingerprint(state)
         member = record.member
         guardian = record.member.guardian
@@ -135,6 +136,7 @@ def preview_response(
         issue_date = date.fromisoformat(state["issue_date"])
         due_date = date.fromisoformat(state["due_date"])
     else:
+        upfront_months = existing.upfront_months
         state_hash = ""
         member = {"full_name": existing.member_name}
         guardian = {"display_name": existing.guardian_name}
@@ -157,7 +159,11 @@ def preview_response(
         "guardian": guardian,
         "plan": plan,
         "month": month,
-        "period": native_issuance.format_period(month),
+        "upfront": bool(upfront_months),
+        "period": (
+            "Vienā maksājumā · " + ", ".join(upfront_months)
+            if upfront_months else native_issuance.format_period(month)
+        ),
         "series": series,
         "amount": native_issuance.format_money(amount, currency),
         "issue_date": native_issuance.format_date(issue_date),

@@ -1,8 +1,8 @@
-"""Native invoice issuance — one confirmed installment → one immutable PDF.
+"""Native invoice issuance — one confirmed charge → one immutable PDF.
 
 This is the local issuance slice (W2). It reuses the existing confirmed
 :class:`apps.billing.models.BillingRecord` snapshot (amounts, discount and the
-derived installment calendar) and turns exactly one selected covered month into
+derived installment calendar) and turns a monthly charge or upfront season into
 one numbered, immutable PDF. It never calls a provider, mail, the queue or the
 payment state: the issued evidence is local-only and provider code stays
 outside this workflow.
@@ -163,6 +163,7 @@ class NativeInvoiceData:
     season: str
     member_personal_id: str = ""
     payment_iban: str = ""
+    upfront_months: tuple[str, ...] = ()
 
 
 # ---------------------------------------------------------------------------
@@ -356,7 +357,7 @@ def discounted_obligations(
     record: Any, obligations: dict[str, Decimal], *, cancelled: set[str] | None = None,
 ) -> dict[str, Decimal]:
     """Apply the saved local discount to the corresponding confirmed charge."""
-    discounts = list(record.local_discounts.all()) if getattr(record, "pk", None) else []
+    discounts = list(record.local_discounts.filter(revoked_at__isnull=True)) if getattr(record, "pk", None) else []
     if not discounts:
         return obligations
     series = configured_series()
@@ -364,7 +365,7 @@ def discounted_obligations(
         raise ValueError("discount_series_requires_review")
     result = obligations.copy()
     for discount in discounts:
-        if discount.series != series:
+        if discount.series != series or discount.payment_mode != record.payment_mode:
             raise ValueError("discount_series_requires_review")
         original = obligations.get(discount.month)
         if original is None and cancelled and discount.month in cancelled:
@@ -377,6 +378,18 @@ def discounted_obligations(
             raise ValueError("discount_schedule_requires_review")
         result[discount.month] = discount.amount
     return result
+
+
+def upfront_coverage(record: Any) -> list[str]:
+    """Use the same calendar as planning, without splitting the agreed charge."""
+    from apps.billing.services import derive_installment_schedule
+
+    schedule = derive_installment_schedule(
+        record.plan, record.final_amount,
+        first_billing_month=record.first_billing_month,
+        installment_count=record.scheduled_installment_count,
+    )
+    return [due.isoformat()[:7] for due, _ in schedule]
 
 
 def installment_obligations(
@@ -398,6 +411,14 @@ def installment_obligations(
         cancelled = _cancelled_covered_months(record)
     if rows is None:
         rows = list(record.invoices.all().order_by("sequence"))
+    if settings.LOCAL_BILLING_ENABLED and record.payment_mode == "upfront":
+        first = upfront_coverage(record)[0]
+        if cancelled or (rows and (
+            len(rows) != 1 or rows[0].cancelled_at or has_invoice_history(rows[0])
+            or _covered_month(rows[0]) != first or rows[0].amount != record.final_amount
+        )):
+            raise ValueError("upfront_schedule_requires_review")
+        return discounted_obligations(record, {first: record.final_amount})
     materialized = _materialized_obligations(rows)
     if materialized is not None:
         materialized_cancelled = {
@@ -538,10 +559,14 @@ def _potential_months(other: Any) -> set[str] | None:
     from apps.billing.models import BillingRecord, NativeInvoiceDocument
     from apps.billing.services import derive_installment_schedule
 
-    months = set(
-        NativeInvoiceDocument.objects.filter(billing_record=other)
-        .values_list("covered_month", flat=True)
-    )
+    months: set[str] = set()
+    for anchor, coverage in NativeInvoiceDocument.objects.filter(
+        billing_record=other
+    ).values_list("covered_month", "upfront_months"):
+        months.update(coverage or [anchor])
+        if coverage:
+            # One issued annual snapshot covers the entire record.
+            return months
     rows = list(other.invoices.all())
     months.update(
         _covered_month(row)
@@ -580,7 +605,10 @@ class InstallmentEligibility:
         from apps.billing.models import BillingRecord, NativeInvoiceDocument
 
         self.agreement = validate_record(record)
-        if record.payment_mode != BillingRecord.PaymentMode.INSTALLMENTS:
+        self.upfront = (
+            settings.LOCAL_BILLING_ENABLED and record.payment_mode == BillingRecord.PaymentMode.UPFRONT
+        )
+        if not self.upfront and record.payment_mode != BillingRecord.PaymentMode.INSTALLMENTS:
             raise IneligibleInstallment("record_not_installments")
         if record.scheduled_installment_count == 0 or (
             record.scheduled_installment_count is None and record.plan.installment_count < 1
@@ -617,11 +645,13 @@ class InstallmentEligibility:
                 )
             self.excluded_months = EXCLUDED_MONTHS
         evidence = []
-        for series, month, amount, currency in NativeInvoiceDocument.objects.filter(
+        for series, month, amount, currency, coverage in NativeInvoiceDocument.objects.filter(
             billing_record=record
-        ).values_list("series", "covered_month", "amount", "currency"):
+        ).values_list("series", "covered_month", "amount", "currency", "upfront_months"):
             if not series_allowed(series):
                 raise IneligibleInstallment("foreign_invoice_series")
+            if self.upfront or coverage:
+                raise IneligibleInstallment("already_issued")
             evidence.append((month, amount, currency))
         self.issued = {month for month, _, _ in evidence}
         self.cancelled = _cancelled_covered_months(record)
@@ -630,6 +660,11 @@ class InstallmentEligibility:
         ).exclude(local_series=configured_series()).exists():
             raise IneligibleInstallment("test_cancellation")
         try:
+            self.coverage = upfront_coverage(record) if self.upfront else []
+            if self.upfront and (
+                self.cancelled or any(int(m[-2:]) in self.excluded_months for m in self.coverage)
+            ):
+                raise ValueError("upfront_schedule_requires_review")
             all_obligations = installment_obligations(
                 record, rows=self.rows, cancelled=set(),
             )
@@ -706,7 +741,10 @@ class InstallmentEligibility:
         amount = self.obligations[month_text]
         if not amount.is_finite() or amount < 0:
             raise IneligibleInstallment("invalid_installment_amount")
-        if any(months is None or month_text in months for months in self.competing_months):
+        if any(
+            months is None or not months.isdisjoint(self.coverage or [month_text])
+            for months in self.competing_months
+        ):
             raise IneligibleInstallment("member_month_requires_review")
         return amount
 
@@ -717,7 +755,9 @@ class InstallmentEligibility:
             month=month_text,
             amount=amount,
             issue_date=self.issue_date,
-            due_date=due_date_for(self.issue_date, month_text),
+            due_date=due_date_for(
+                self.issue_date, self.issue_date.isoformat()[:7] if self.upfront else month_text
+            ),
         )
 
 
@@ -726,7 +766,7 @@ def eligible_discount_months(record: Any) -> dict[str, Decimal]:
     if not settings.LOCAL_BILLING_ENABLED or not configured_series():
         raise IneligibleInstallment("issuance_disabled")
     eligibility = InstallmentEligibility(record, timezone.localdate())
-    discounted_months = set(record.local_discounts.values_list("month", flat=True))
+    discounted_months = set(record.local_discounts.filter(revoked_at__isnull=True).values_list("month", flat=True))
     eligible = {}
     for month in sorted(eligibility.obligations.keys() - discounted_months):
         try:
@@ -830,6 +870,15 @@ def build_state(record: Any, *, month: object, series: str) -> dict[str, Any]:
         "due_date": selection.due_date.isoformat(),
     }
     if local_billing:
+        # A grant followed by revocation can restore the same price while
+        # invalidating the approval staff reviewed. Bind the latest revision.
+        revision = record.local_discounts.filter(month=selection.month).order_by(
+            "-pk"
+        ).values_list("pk", "revoked_at").first()
+        if revision:
+            state["discount_revision"] = (revision[0], revision[1] is not None)
+        if eligibility.upfront:
+            state["upfront_months"] = eligibility.coverage
         if agreement is None and record.external_membership_id is not None:
             evidence = record.external_membership
             state["external_agreement"] = {
@@ -872,7 +921,8 @@ def _display(invoice: NativeInvoiceData) -> dict[str, str]:
     return {
         "number": f"{invoice.series}-{invoice.number:04d}",
         "covered_month": invoice.covered_month,
-        "periods": format_period(invoice.covered_month),
+        "periods": ", ".join(invoice.upfront_months) or format_period(invoice.covered_month),
+        "upfront": "yes" if invoice.upfront_months else "",
         "issue_date": format_date(invoice.issue_date),
         "due_date": format_date(invoice.due_date),
         "amount": format_money(invoice.amount, invoice.currency),
@@ -1146,6 +1196,7 @@ def issue_native_invoice(
             season=record.plan.season,
             member_personal_id=state["member_personal_id"],
             payment_iban=state.get("payment_iban", ""),
+            upfront_months=tuple(state.get("upfront_months", ())),
         )
         pdf_bytes = render_pdf(invoice)
         _require_issuance_open()
@@ -1155,6 +1206,7 @@ def issue_native_invoice(
             series=series,
             number=number,
             covered_month=month_text,
+            upfront_months=list(invoice.upfront_months),
             issue_date=invoice.issue_date,
             due_date=invoice.due_date,
             amount=invoice.amount,

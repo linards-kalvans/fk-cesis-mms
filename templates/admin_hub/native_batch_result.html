@@ -63,7 +63,7 @@
               <td data-label="Biedrs"><strong>{{ row.member_name }}</strong></td>
               <td data-label="Vecāks">{{ row.guardian_name|default:"—" }}</td>
               <td data-label="Sezona">{{ row.season|default:"—" }}</td>
-              <td data-label="Mēnesis">{{ row.month }}</td>
+              <td data-label="Mēnesis">{{ row.month }}{% if row.upfront %} · Vienā maksājumā{% endif %}</td>
               <td data-label="Statuss">
                 {% if row.status == "issued" %}
                   <span class="badge badge--sm badge--submitted">{{ row.status_label }}</span>

@@ -208,7 +208,7 @@
       <h3 class="fk-invoice-name">{{ row.member_name }}</h3>
       <div class="fk-invoice-meta">
         <span>Rēķins: {{ row.number_display }}</span>
-        <span>Mēnesis: {{ row.covered_month }}</span>
+        <span>{% if row.document.upfront_months %}{{ row.document.period_label }}{% else %}Mēnesis: {{ row.covered_month }}{% endif %}</span>
       </div>
     </header>
     <div class="fk-invoice-meta">

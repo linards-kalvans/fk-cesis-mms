@@ -430,7 +430,7 @@ def build_message(document, *, recipient=None, link=None, pdf=None, imported_rec
         subject=f"{subject} {document.number_display}",
         body=body.format(
             number=document.number_display,
-            covered_month=document.covered_month,
+            covered_month=document.period_label,
             link=link,
         ),
         from_email=settings.INVOICE_FROM_EMAIL or settings.DEFAULT_FROM_EMAIL,

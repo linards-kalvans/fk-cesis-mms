@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
+from django.conf import settings
+
 from apps.billing import native_issuance as issuance
 from apps.billing.models import (
     BillingRecord,
@@ -99,6 +101,18 @@ def preflight(
     for record in records.values():
         currency = record.plan.currency
         if record.payment_mode == BillingRecord.PaymentMode.UPFRONT:
+            if settings.LOCAL_BILLING_ENABLED:
+                upfront_due = issuance.due_date_for(issued, issued.isoformat()[:7])
+                try:
+                    eligibility = issuance.InstallmentEligibility(record, issued)
+                    anchor = eligibility.coverage[0]
+                    if anchor not in months:
+                        exclusions["outside_window"] += 1
+                        continue
+                    upfront[currency].add(eligibility.select(anchor).amount)
+                except issuance.IneligibleInstallment as exc:
+                    exclusions[str(exc)] += 1
+                continue
             try:
                 issuance.validate_record(record)
             except issuance.IneligibleInstallment as exc:

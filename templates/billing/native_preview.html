@@ -35,7 +35,7 @@ inputs (record, covered month, amount, dates) to the single confirmation.
     <tr><th>Biedrs</th><td>{{ member.full_name }}</td></tr>
     <tr><th>Vecāks</th><td>{{ guardian.display_name }}</td></tr>
     <tr><th>Norēķinu plāns</th><td>{{ plan.name }} ({{ plan.season }})</td></tr>
-    <tr><th>Pārklātais mēnesis</th><td>{{ month }}</td></tr>
+    <tr><th>{% if upfront %}Pirmais maksājuma mēnesis{% else %}Pārklātais mēnesis{% endif %}</th><td>{{ month }}</td></tr>
     <tr><th>Periods</th><td>{{ period }}</td></tr>
     <tr><th>Summa</th><td>{{ amount }}</td></tr>
     <tr><th>Izrakstīšanas datums</th><td>{{ issue_date }}</td></tr>

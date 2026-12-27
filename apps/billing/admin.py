@@ -67,7 +67,7 @@ class MembershipPlanAdminForm(forms.ModelForm):
         if cleaned.get("is_default"):
             list(plans.values_list("pk", flat=True))
         current = plans.get(pk=self.instance.pk)
-        if LocalDiscount.objects.filter(billing_record__plan=current).exists():
+        if LocalDiscount.objects.filter(billing_record__plan=current, revoked_at__isnull=True).exists():
             for field in ("currency", "season", "skip_months", "first_installment_month",
                           "installment_count"):
                 if field in cleaned and cleaned[field] != getattr(current, field):

@@ -12,7 +12,7 @@ LOCAL_INVOICE_AUTO_ENABLED=false
 
 **Member imports and billing planning stay open by design.** During this initial hold, authorised staff can confirm imports and create confirmed billing records before issuance or delivery begins. A financial pause (`W2_FINANCIAL_PAUSED=true`) or recovery hold also blocks planning. See the [owner decision](decisions.md#decisions-in-effect).
 
-Local billing defaults to off. It selects native monthly invoices, the guardian portal, reconciliation, the register and private CSV export. Staff retain their existing permissions. By itself it grants no permissions and sends no email. The switch does not issue invoices automatically. Legacy Invoice Ninja credentials, live provider mode, Invoice Ninja autosend, TEST configuration files, TEST mail directories and DEV SMTP opt-in conflict with local billing. Use a separate database for DEV. The older TEST profile remains available with local billing off.
+Local billing defaults to off. It selects staff-issued monthly and upfront invoices, the guardian portal, reconciliation, the register and private CSV export. Staff retain their existing permissions. By itself it grants no permissions and sends no email. The switch does not issue invoices automatically. Legacy Invoice Ninja credentials, live provider mode, Invoice Ninja autosend, TEST configuration files, TEST mail directories and DEV SMTP opt-in conflict with local billing. Use a separate database for DEV. The older TEST profile remains available with local billing off.
 
 ## Before the first real invoice
 
@@ -22,6 +22,16 @@ Local billing defaults to off. It selects native monthly invoices, the guardian 
 - Verify restricted staff roles, overlapping exports and [original retention operations](w2-dec-6-operations.md) before live use. The existing six-month expiry still applies. Review [invoice corrections](#invoice-corrections) and agree on any separate accounting documents, refund procedures and guardian communication before live use.
 
 ## Operation
+
+### Annual payments
+
+For **Vienā maksājumā**, confirm the member's billing record as usual. On the member's billing page or in the Hub batch preview, select the **first billable month**. For a catch-up period include that month. Check the payment mode and total before confirming. The first month identifies the single invoice. Other months in the range cannot generate installments for this record. The same advance limit as for monthly billing applies through next month.
+
+A €500 full season generates one €500 charge before any discounts. A partial season uses the confirmed prorated total. Sibling tiers and approved individual reductions apply before issuance. Payment falls due on the first calendar 10th strictly after issue. The PDF lists the covered months. Check conflicts across the whole schedule, including any earlier provider activity, before retrying a refused charge. For an issued annual invoice use the document credit or void workflow. Monthly termination adjustments do not prorate an issued annual invoice.
+
+Apply billing migrations 0042 and 0043 and core 0026 together before serving requests. Stop older web and worker processes during the upgrade. Existing issued documents remain monthly. Existing discounts remain active. After replacing or reapplying a discount, the older unique constraint can no longer represent its history. Use a forward repair or the approved backup recovery procedure if needed.
+
+### Issuance and reconciliation
 
 For a single month or a catch-up period, review the full preview and total. Each confirmation generates up to 20 new PDFs sequentially. Existing invoices and excluded rows do not use those slots. The result shows the current part only. Review it before choosing **Apstiprināt nākamo daļu**. Each invoice commits independently.
 
@@ -37,17 +47,17 @@ After activation approval, set `W2_OPERATIONS_READY=true` for operations and `W2
 
 In local mode, active staff with `billing.change_billingrecord` can open **Hub → Atlaides** at `/hub/rekini/atlaides/`. A valid local invoice series is required. Discounts are planning actions. A financial pause or recovery hold blocks confirmation even if the preview was open before the hold.
 
-1. Search by name, group or plan. Select one or more confirmed monthly plans, including imported ones. Filtering keeps previous selections. Check each member and season in the preview.
-2. Choose the first and last month, inclusive, starting this month or later. Enter a monthly percentage from 0.01% to 100% under **Atlaide mēnesī (%)**. The preview shows the rate and both euro amounts. Enter a short approval reference under **Pamatojums**. Keep personal codes, medical information and other sensitive details out of the reason. Staff with the same permission can see it in history.
-3. Choose **Priekšskatīt atlaides**. Check the original and new amount for every listed month. Only eligible, positive, unissued installments are included. Skipped months and cancellations receive no discount. Each selected plan needs at least one eligible month. An existing individual discount within the period blocks the selection.
+1. Search by name, group or plan. Select one or more confirmed billing records, including imported monthly plans. Filtering keeps previous selections. Check each member and season in the preview.
+2. Choose the first and last month, inclusive, starting this month or later for installments. For an upfront charge include its first billable month, even if it has passed. Select overdue upfront charges separately from monthly ones. Enter a percentage from 0.01% to 100% under **Atlaide (%)**. The preview shows the rate and both euro amounts. Enter a short approval reference under **Pamatojums**. Keep personal codes, medical information and other sensitive details out of the reason. Staff with the same permission can see it in history.
+3. Choose **Priekšskatīt atlaides**. Check the original and new amount for every listed month. Only eligible, positive, unissued charges are included. Skipped months and cancellations receive no discount. Each selected plan needs at least one eligible month. An existing individual discount within the period blocks the selection.
 4. Choose **Apstiprināt atlaides** only after checking the whole selection. All displayed changes and their audit events save together. If a preview expires or the amounts or eligibility change, review a fresh preview. Check **Atlaižu vēsture** before retrying an interrupted submission.
 5. Refresh any open issuance previews. The next single or batch issuance uses the reduced amount. Confirmation itself issues and sends nothing. Issued invoices retain their original PDFs and balances. Use [invoice corrections](#invoice-corrections) for an issued invoice.
 
-The calculation starts from the scheduled amount after any sibling discount or earlier draft override. For example, a €50 installment already reduced to €25 by a sibling discount becomes €20 with a further 20% discount. Percentage reductions round to cents, half up. Earlier fixed reductions retain their recorded amounts. Any unconfirmed fixed discount needs a new percentage preview. A fully discounted billable month remains eligible for a zero-value invoice.
+An upfront discount applies once to the whole confirmed charge. The calculation starts from the scheduled amount after any sibling discount or earlier draft override. For example, a €50 installment already reduced to €25 by a sibling discount becomes €20 with a further 20% discount. Percentage reductions round to cents, half up. Earlier fixed reductions retain their recorded amounts. Any unconfirmed fixed discount needs a new percentage preview. A fully discounted billable month remains eligible for a zero-value invoice.
 
-The agreed season total and original schedule stay visible as recorded. History shows the individual reductions separately. There is no edit or undo action for confirmed discounts. Stop issuance and request review if a future discount is wrong. Discounts do not carry into another season automatically.
+The agreed season total and original schedule stay visible as recorded. History shows the individual reductions separately. In **Atlaižu vēsture**, use **Mainīt vai atsaukt** on an eligible unissued charge. Enter a reason and either preview a replacement percentage or preview revocation. Check the payable amount and confirm. A replacement recalculates from the original charge. Revocation restores that charge, including any sibling tier. Each action affects one history row and preserves earlier approvals. Refresh open invoice previews. Discounts do not carry into another season automatically.
 
-The local series and schedule must remain consistent with discount history. Once a plan has discounts, Django admin protects its currency, season, first installment month, installment count and skipped months. Create a new plan for changed terms. Keep the approving account for attribution and deactivate it when access ends.
+The local series and schedule must remain consistent with discount history. While a plan has active discounts, Django admin protects its currency, season, first installment month, installment count and skipped months. Create a new plan for changed terms. Keep the approving account for attribution and deactivate it when access ends.
 
 ## Invoice corrections
 

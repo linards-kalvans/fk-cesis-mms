@@ -261,7 +261,7 @@ def _selection_rows() -> list[dict]:
     issued, month outside the schedule, month still in the future) belongs to
     the preview, where it is explained row by row. Selectability here is only
     the month-independent capability the single writer requires: a confirmed
-    installments record. A draft row stays visible but cannot be selected, and a
+    record eligible for the current profile. A draft row stays visible but cannot be selected, and a
     fully issued record simply previews as "already issued" and writes nothing.
 
     This is only called when the selection form itself is rendered: an explicit
@@ -276,7 +276,10 @@ def _selection_rows() -> list[dict]:
             "record": record,
             "selectable": (
                 record.status == BillingRecord.Status.CONFIRMED
-                and record.payment_mode == BillingRecord.PaymentMode.INSTALLMENTS
+                and (
+                    record.payment_mode == BillingRecord.PaymentMode.INSTALLMENTS
+                    or (settings.LOCAL_BILLING_ENABLED and record.payment_mode == BillingRecord.PaymentMode.UPFRONT)
+                )
             ),
         }
         for record in records

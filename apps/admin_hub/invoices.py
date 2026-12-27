@@ -187,7 +187,7 @@ def native_list(raw_tab, page_number):
     else:
         docs = docs.filter(series__regex=SERIES_PATTERN.pattern)
     docs = docs.only(
-        "series", "number", "member_name", "covered_month", "amount", "due_date",
+        "series", "number", "member_name", "covered_month", "upfront_months", "amount", "due_date",
     )
     docs = with_balances(docs).annotate(
         is_overdue=Case(

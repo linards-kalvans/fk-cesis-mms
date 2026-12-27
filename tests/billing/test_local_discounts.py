@@ -412,3 +412,104 @@ def test_confirmed_legacy_fixed_reduction_retains_its_euro_amount(
         original_amount=Decimal("50"), amount=Decimal("40"),
     )
     assert native_issuance.installment_obligations(scenario)[MAY] == Decimal("40")
+
+
+def test_hub_changes_and_revokes_discount_with_history_and_replay_protection(
+    scenario, discount_staff, local_profile
+):
+    url = reverse("admin_hub:local-discounts")
+    client = Client()
+    client.force_login(discount_staff)
+    with frozen(NOW):
+        original_preview = preview(discount_staff, scenario)
+        discounts.confirm(actor=discount_staff, token=original_preview.token)
+        initial = LocalDiscount.objects.get()
+        assert client.get(url, {"revise": initial.pk}).status_code == 200
+        proposal = client.post(url, {
+            "intent": "preview_change", "discount_id": initial.pk,
+            "value": "50", "reason": "Corrected approval",
+        })
+        assert proposal.status_code == 200
+        token = proposal.context["revision_preview"].token
+        data = {"intent": "confirm_revision", "token": token}
+        assert client.post(url, data).status_code == 302
+        assert client.post(url, data).status_code == 409
+        initial.refresh_from_db()
+        assert initial.revoked_by_id == discount_staff.pk
+        assert initial.amount == Decimal("37.50")
+        replacement = LocalDiscount.objects.get(replaces=initial)
+        assert replacement.original_amount == Decimal("50.00")
+        assert replacement.amount == Decimal("25.00")
+        assert replacement.revoked_at is None
+        assert AuditEvent.objects.filter(action="local_discount_changed").count() == 1
+        assert native_issuance.installment_obligations(scenario)[MAY] == Decimal("25.00")
+
+        proposal = client.post(url, {
+            "intent": "preview_revoke", "discount_id": replacement.pk,
+            "reason": "Approval withdrawn",
+        })
+        assert proposal.status_code == 200
+        token = proposal.context["revision_preview"].token
+        assert client.post(url, {"intent": "confirm_revision", "token": token}).status_code == 302
+        replacement.refresh_from_db()
+        assert replacement.revocation_reason == "Approval withdrawn"
+        assert replacement.revoked_by_id == discount_staff.pk
+        assert AuditEvent.objects.filter(action="local_discount_revoked").count() == 1
+        assert native_issuance.installment_obligations(scenario)[MAY] == Decimal("50.00")
+        with pytest.raises(discounts.DiscountError):
+            discounts.confirm(actor=discount_staff, token=original_preview.token)
+
+
+def test_failed_revision_audit_rolls_back_replacement(scenario, admin_user, local_profile):
+    with frozen(NOW):
+        discounts.confirm(actor=admin_user, token=preview(admin_user, scenario).token)
+        discount = LocalDiscount.objects.get()
+        proposal = discounts.preview_revision(
+            actor=admin_user, discount_id=discount.pk, value=Decimal("50"), reason="Corrected approval",
+        )
+        with (
+            patch("apps.billing.discounts.record_audit_event", return_value=None),
+            pytest.raises(discounts.DiscountError),
+        ):
+            discounts.confirm_revision(actor=admin_user, token=proposal.token)
+    discount.refresh_from_db()
+    assert discount.revoked_at is None
+    assert LocalDiscount.objects.count() == 1
+
+
+def test_discount_revision_refuses_if_invoice_is_issued_after_preview(
+    scenario, admin_user, local_profile
+):
+    with frozen(NOW):
+        discounts.confirm(actor=admin_user, token=preview(admin_user, scenario).token)
+        discount = LocalDiscount.objects.get()
+        proposal = discounts.preview_revision(
+            actor=admin_user, discount_id=discount.pk, value=None, reason="Withdraw approval",
+        )
+        invoice, created = issue(scenario, actor=admin_user, series=SERIES)
+        assert created
+        pdf = bytes(invoice.pdf_bytes)
+        with pytest.raises(discounts.DiscountError):
+            discounts.confirm_revision(actor=admin_user, token=proposal.token)
+        discount.refresh_from_db()
+        assert discount.revoked_at is None
+        invoice.refresh_from_db()
+        assert invoice.amount == Decimal("37.50")
+        assert bytes(invoice.pdf_bytes) == pdf
+
+
+def test_upfront_discount_applies_once_to_full_unissued_amount(
+    scenario, admin_user, local_profile
+):
+    scenario.payment_mode = scenario.PaymentMode.UPFRONT
+    scenario.save(update_fields=["payment_mode"])
+    first_month = "2026-01"
+    with frozen(NOW):
+        proposal = preview(admin_user, scenario, start=first_month, end=MAY)
+        assert [(row.month, row.original_amount, row.amount) for row in proposal.rows] == [
+            (first_month, Decimal("500.00"), Decimal("375.00")),
+        ]
+        discounts.confirm(actor=admin_user, token=proposal.token)
+        invoice, created = issue(scenario, month=first_month, actor=admin_user, series=SERIES)
+        assert created and invoice.amount == Decimal("375.00")
+        assert LocalDiscount.objects.get().payment_mode == scenario.PaymentMode.UPFRONT

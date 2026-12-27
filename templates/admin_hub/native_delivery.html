@@ -16,7 +16,7 @@
       <h1 class="page-title">{{ member.full_name }} · {% if local_billing_enabled %}Rēķina piegāde{% else %}Testa rēķina piegāde{% endif %}</h1>
       <p class="page-sub">
         {{ document.series }} · <strong>{{ document.number_display }}</strong>
-        · pārklātais mēnesis <strong>{{ document.covered_month }}</strong>
+        · pārklātais mēnesis <strong>{{ document.period_label }}</strong>
       </p>
     </div>
     {% if not local_billing_enabled %}<div class="row">
@@ -60,7 +60,7 @@
               <tr><th>Vecāks</th><td>{{ document.guardian_name }}</td></tr>
               <tr><th>Norēķinu plāns</th><td>{{ document.plan_name }} ({{ document.season }})</td></tr>
               <tr><th>Rēķina numurs</th><td>{{ document.number_display }}</td></tr>
-              <tr><th>Pārklātais mēnesis</th><td>{{ document.covered_month }}</td></tr>
+              <tr><th>Pārklātais mēnesis</th><td>{{ document.period_label }}</td></tr>
               <tr><th>Summa</th><td class="num">{{ amount }}</td></tr>
               <tr><th>Adresāts</th><td>{% if recipient_redacted %}—{% else %}{{ recipient|default:"—" }}{% endif %}</td></tr>
               {% if attempt %}
@@ -224,7 +224,7 @@
         <h3 class="anton">Dokuments</h3>
         <dl class="kv">
           <dt>Numurs</dt><dd>{{ document.number_display }}</dd>
-          <dt>Mēnesis</dt><dd>{{ document.covered_month }}</dd>
+          <dt>Mēnesis</dt><dd>{{ document.period_label }}</dd>
           <dt>Summa</dt><dd>{{ amount }}</dd>
           <dt>Statuss</dt><dd>{{ attempt.delivery_label|default:"Nav piegādāts" }}</dd>
         </dl>

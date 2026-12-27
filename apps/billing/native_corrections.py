@@ -188,7 +188,7 @@ def _local_series() -> str:
     return native_issuance.configured_series() if settings.LOCAL_BILLING_ENABLED else ""
 
 
-def is_correction_record(record: BillingRecord) -> bool:
+def is_correction_record(record: BillingRecord, *, upfront: bool = False) -> bool:
     """Never use synthetic evidence, foreign invoices or provider mirrors locally."""
     if not settings.LOCAL_BILLING_ENABLED:
         return True
@@ -196,7 +196,7 @@ def is_correction_record(record: BillingRecord) -> bool:
     return bool(
         series
         and record.status == BillingRecord.Status.CONFIRMED
-        and record.payment_mode == BillingRecord.PaymentMode.INSTALLMENTS
+        and record.payment_mode == (BillingRecord.PaymentMode.UPFRONT if upfront else BillingRecord.PaymentMode.INSTALLMENTS)
         and record.plan.currency == "EUR"
         and not native_issuance.has_record_history(record)
         and not record.native_invoices.exclude(series=series).exists()
@@ -455,7 +455,7 @@ def _evidence_rows(document: Any) -> list[NativeInvoicePaymentEvidence]:
 
 def evidence_state(document: Any) -> str:
     """Classify payment evidence conservatively: missing/conflicting/stale/verified."""
-    if settings.LOCAL_BILLING_ENABLED and not is_correction_record(document.billing_record):
+    if settings.LOCAL_BILLING_ENABLED and not is_correction_record(document.billing_record, upfront=bool(document.upfront_months)):
         return "conflicting"
     return _classify_evidence(document, _evidence_rows(document))
 
@@ -884,7 +884,7 @@ def _document_financial_state(record: BillingRecord, document: NativeInvoiceDocu
         from apps.billing.native_delivery import DeliveryRejected, canonical_pdf
 
         _require_operations_open()
-        if document.currency != "EUR" or not is_correction_record(record):
+        if document.currency != "EUR" or not is_correction_record(record, upfront=bool(document.upfront_months)):
             raise CorrectionRejected("conflicting_provider_state", 409)
         try:
             canonical_pdf(document)
