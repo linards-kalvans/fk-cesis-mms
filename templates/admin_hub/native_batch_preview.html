@@ -104,7 +104,7 @@
                 {% if preview.first_issue_count < preview.issuable_count %}
                   <p>Rēķinus izsniegs pa daļām. Pēc katras daļas pārbaudiet rezultātu un apstipriniet nākamo daļu.</p>
                 {% endif %}
-                <button type="submit" class="btn btn-red">Apstiprināt un izsniegt {{ preview.first_issue_count }} {% if not local_billing_enabled %}TEST {% endif %}rēķinus</button>
+                <button type="submit" class="btn btn-red">Apstiprināt un izsniegt {{ preview.first_issue_count }} {% if not local_billing_enabled %}TEST {% endif %}{% if preview.first_issue_count == 1 %}rēķinu{% else %}rēķinus{% endif %}</button>
               {% else %}
                 <span class="muted">Nav jaunu izsniedzamu rēķinu.</span>
               {% endif %}

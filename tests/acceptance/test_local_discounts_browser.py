@@ -108,6 +108,7 @@ def test_annual_discount_revision_and_batch_pdf(
             page.locator('[name="reason"]').fill("Review")
             page.locator(f'button[value="{intent}"]').click()
             confirm.click()
+            page.get_by_text("Atlaides izmaiņas saglabātas.", exact=True).wait_for()
         assert page.reload().status == 200
         assert page.locator('a[href*="revise="]').count() == 0
         assert page.goto(live_server.url + reverse("admin_hub:native-batch-preview")).status == 200
@@ -116,7 +117,7 @@ def test_annual_discount_revision_and_batch_pdf(
         page.get_by_role("button", name="Priekšskatīt izvēli").click()
         assert "Vienā maksājumā" in page.locator("tbody").inner_text()
         assert ", ".join(expected) in page.locator("tbody").inner_text()
-        page.locator('form:has([name="preview_token"]) button[type="submit"]').click()
+        page.get_by_role("button", name="Apstiprināt un izsniegt 1 rēķinu", exact=True).click()
         with page.expect_download() as download:
             page.locator("a.invoice-pdf").click()
         with pymupdf.open(download.value.path()) as pdf:
