@@ -1,5 +1,17 @@
 # Native billing readiness and review record
 
+## Release evidence rechecked on 27 December 2026
+
+The [infrastructure cutover record](https://github.com/linards-kalvans/fk-cesis/blob/3bc2f4f3858fca230daba6eca7b2ec9a39fbc8aa/docs/native-billing-cutover.md#L1-L31) reports DEV and production deployment on 23 December. Production 0.788 was **staged**, with operations, issuance, manual delivery and scheduled delivery off. The owner selected `FKC` starting at `FKC-0001` and a 1 January 2027 cutover. The first number was unallocated at that check. DEV uses `DEV-INV`. This updates the earlier opening-number question and handoff below. Verify the current historical register, external activity, counter and collision risk before first use. Never seed or reset the counter. Escalate a conflict.
+
+See [revisions, CI and operational gaps](acceptance/m0-architecture-review.md#release-evidence-and-correction-to-finding-5). The [27 December local annual billing candidate](w2-native-billing-delivery-plan.md) is separate from the staged release. Confirm current controls, the actual relay and delivery logs, and tested consistent recovery. The operator report and date do not close F0–F2 or authorise live activity. Retain the [first live cycle gates](#first-live-cycle-gates).
+
+### Terms to reconcile before first issuance
+
+The [versioned local agreement](../templates/agreements/pdf/v1_2026_11.html#L66-L67) describes an invoice for the season in clause 4.5 and payment for the previous month by the tenth in clause 4.6. Compare monthly issuance and the [W2 rule](w2-native-billing-delivery-plan.md) in [`due_date_for`](../apps/billing/native_issuance.py). For January 2027 coverage, issuance on 5 January gives 10 January, while issuance on 10 or 15 January gives 10 February. A previous-month interpretation would put January payment on 10 February in all three examples.
+
+On 27 December the owner chose [same-month payment with one recurring due day per membership plan](decisions.md#d02-monthly-payment-deadlines) for ordinary monthly invoices. Use the last calendar day if the configured day is missing. If the resulting deadline falls on or before issuance, use the next adjusted plan deadline strictly after the actual issue date. Keep the 10th for existing FK Cēsis plans during migration unless another day is explicitly approved. The current template and fixed-day implementation still need reconciliation. Owner and accountant should confirm the applicable agreement versions, cadence, coverage, effective dates, late and advance cases and handling of existing or external agreements before live issuance. Record the decision with the [accounting questions](w2-accounting-alignment.md) and test each example. Preserve signed bytes and previously issued evidence. This comparison does not determine the terms of any particular signed agreement.
+
 ## Owner production review on 23 December 2026
 
 These are scope and risk decisions. They grant no deployment or live sending authority.
@@ -46,8 +58,8 @@ A read-only recheck matched the running application to the working tree and conf
 | Stage | Implemented and checked locally | Remaining work or decision |
 | --- | --- | --- |
 | D0 | Baseline inspected, W2 scope and earlier worktrees preserved. The plan records owner approval to proceed with v0.4. | Retrieve the full v0.4 contract. The tracked F0 file is an earlier proposal. Confirm deviations and accountant decisions. |
-| D1 | Separate immutable invoice rows, sequence locks, transactional audit, native-only controls and database hold. | Production process configuration, external closure and reopening control require operator design and implementation. |
-| D2 | Single and batch TEST writer, stale selection and duplicate protections, provider-history exclusion, stored PDF and independent delayed due dates. Local staff-confirmed catch-up covers up to 12 consecutive months with separate invoices. | Decide legal issue point, series and collision handling. Validate live templates and the catch-up cutoff. Validate [local upfront issuance](local-billing.md#annual-payments) separately before activation. Preflight estimates remain advisory. |
+| D1 | Separate immutable invoice rows, sequence locks, transactional audit, native-only controls and database hold. | Recheck the [reported staging controls](#release-evidence-rechecked-on-27-december-2026), current external closure and durable reopening procedure with the operator. |
+| D2 | Single and batch TEST writer, stale selection and duplicate protections, provider-history exclusion, stored PDF and independent delayed due dates. Local staff-confirmed catch-up covers up to 12 consecutive months with separate invoices. | Confirm the legal issue point, approved series and collision handling. Validate live templates and the catch-up cutoff. Validate [local upfront issuance](local-billing.md#annual-payments) separately before activation. Preflight estimates remain advisory. |
 | D3 | [Owner accepted local invoice delivery](#invoice-delivery-acceptance) on 23 December. Private staff and parent retrieval, original PDF plus portal link, verified recipients and delivery history are available. | Approve live delivery and privacy policy, relay configuration, acknowledgment records and any resend workflow. Closing an unknown attempt cannot resend. |
 | D4 | Local linked credits, voids and termination selection use allocation history, staff confirmation and recorded discontinuation. TEST retains synthetic evidence. | Review the [local procedure](local-billing.md#invoice-corrections) on DEV. Confirm tax documents, numbering, refund exceptions and who may authorize them. |
 | D5 | Manual and imported receipts, allocation, reversal, consent, duplicate protection and discrepancy review. | Verify opening state, live source identities and roles. No automatic financial allocation. |
@@ -65,14 +77,14 @@ Record answer, evidence, approver, date and scope for each row. Owner preference
 
 | Decision | Owner or operator action | Accountant or privacy action |
 | --- | --- | --- |
-| DEC-1 | Choose first issue date, first covered month, catch-up start, cutoff, reviewer and staff-run batch. Late December for January remains an option. | Confirm cutoff against obligations, collections and any invoices outside MMS. |
+| DEC-1 | Confirm the first issue date, first covered month, catch-up start, cutoff, reviewer and staff-run batch against the [1 January cutover](#release-evidence-rechecked-on-27-december-2026). | Confirm cutoff against obligations, collections and any invoices outside MMS. |
 | DEC-2 | Preserve sibling tiers 0/50/75/100%, custom discounts, partial-year rules, explicit selection and no ordinary July or December. | Validate zero invoices and sending, rounding residuals, partial-year and future cancellation treatment. Resolve the old no-zero example. |
-| DEC-3 | Owner prefers configurable MMS record/sequence format. TEST-W2 uses a locked counter. | Choose legal series, opening counter, unique scope, gaps, cancellation and credit treatment, issue point, due dates, EUR precision, seller/recipient and tax wording. |
+| DEC-3 | Owner prefers configurable MMS record/sequence format. TEST-W2 uses a locked counter. | For the recorded series and opening number see the [cutover update](#release-evidence-rechecked-on-27-december-2026). Confirm unique scope, gaps, cancellation and credit treatment, issue point, due dates, EUR precision, seller/recipient and tax wording with the accountant. |
 | DEC-4 | Block credits and voids on active allocations. Require verified zero-payment evidence and retain originals. Require explicit payment action and reversal reason. | Approve partial/full credits, voids, refunds, returned transfers and overpayment liability. Define evidence and responsible roles. |
 | DEC-5 | Operator completes bounded inventory below. Owner confirms manual records outside MMS. No Invoice Ninja financial migration planned. | Sign opening balances and all cutoff exceptions. FIN-14 needs separate scope if an exception exists. |
 | DEC-6 | Swedbank, direct transfer, manual staff consent and allocation. Verify BankRef stability and assign source and register roles. | Approve live format, overlap identity, reconciliation frequency, register and quarantine reporting. Confirm six-month original retention and operational deletion across recovery copies. |
 | DEC-7 | Name issue, send, close, bank detail, original and export roles. Review verified email, attachment and authenticated link. | Validate child ID and transfer-purpose exposure, restricted access, retention, attachments, wrong-address handling and unknown-send review. |
-| DEC-8 | Name operator, independent reviewer and incident lead. Review [recovery target, evidence and contingency](w2-recovery.md#dec-8-proposal-for-approval). | Confirm recovery evidence, completeness rule, zero-loss objective, reconciliation responsibility and exception authority. |
+| DEC-8 | Owner selected a [four-hour financial recovery point](decisions.md#d02-financial-recovery-point). Name operator, independent reviewer and incident lead. Demonstrate [recovery and contingency](w2-recovery.md#dec-8-proposal-for-approval). | Review the target with the operator. Confirm completeness checks, evidence for missing activity, reconciliation responsibility and exception authority. Keep unresolved gaps on hold. |
 
 ## Accountant sample pack
 
@@ -83,7 +95,7 @@ Run `scripts/w2_rehearse.sh` and open only the private `samples/` directory prin
 | TEST-W2-0001 | April €100 issued 9 May, due 10 May. A linked €20 credit on 20 May leaves €80. Verify the PDF stays unchanged and the CSV has a negative credit. A linked event is the current evidence, with no separate legal credit PDF. |
 | TEST-W2-0002–0004 | May €100, €80 and €0. Confirm presentation, zero treatment and discount basis. €30 allocated to each positive May invoice leaves €70 and €50. A €10 mistake and its reversal net to zero. A selected unissued June €100 installment is cancelled without issuing. |
 | Register | €280 issued less €20 credit and €60 net allocations gives €200 outstanding. €160 received less €60 gives €100 unallocated. Keep unapplied money separate from discounts and income. |
-| Due dates | Under the owner proposal a 10 January issue for January is due 10 February. A delayed 11 June issue is due 10 July. Excluded coverage months can still be due months. |
+| Due dates | Under the current fixed-tenth rule a 10 January issue for January is due 10 February. A delayed 11 June issue is due 10 July. Excluded coverage months can still be due months. |
 | Rounding and tax | Compare €100 split into three cent-precision amounts and verify the residual cent and total. Confirm exact Latvian wording for membership fees described by the owner as outside VAT and treatment of other services. |
 | Excess or refund | In FIN-07 €255 received against €250 leaves €5 unapplied. Require staff evidence before any advance, credit or separately executed refund. Reversing an allocation does not return cash. |
 
