@@ -872,3 +872,25 @@ def test_camt_binding_migration_preserves_and_checks_populated_history(configure
     NativeStatementOriginal.objects.filter(pk=old_original.pk).delete()
     replay = importer.preview_statement(actor=staff, source=SOURCE, raw=overlap)
     assert {row.action for row in replay.receipts} == {"existing"}
+
+
+@pytest.mark.parametrize(
+    ("purpose", "matches"),
+    [
+        ("TEST-W2-0001 Treniņu maksa", True),
+        ("Treniņu maksa", True),
+        ("TEST-W2-0002 Treniņu maksa", False),
+        ("Treniņu maksa (TEST-W2-0002)", False),
+        ("TEST-W2-0001 Treniņu maksa TEST-W2-0002", False),
+    ],
+)
+def test_structured_reference_checked_against_payment_purpose(configured, staff, purpose, matches):
+    document = make_document()
+    incoming = entry(reference=document.number_display).replace(
+        "<RmtInf>", f"<RmtInf><Ustrd>{purpose}</Ustrd>"
+    )
+    row = importer.preview_statement(actor=staff, source=SOURCE, raw=statement(incoming)).receipts[0]
+    assert (row.suggested_document == document) is matches
+    if not matches:
+        assert row.match["kind"] == "unknown"
+        assert row.referenced_document is None

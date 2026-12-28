@@ -25,7 +25,8 @@ import pytest
 from django.db import close_old_connections, connection, transaction
 from django.utils import timezone
 
-TEMPLATE_VERSION = "v1-2026-11"
+TEMPLATE_VERSION = "v2-2027-01"
+HISTORICAL_TEMPLATE_VERSION = "v1-2026-11"
 
 # Exact minimum frozen input.  Adding a field here is a document-contract
 # change, not an ordinary test update.
@@ -43,7 +44,7 @@ FIELD_NAMES = (
 )
 
 PRODUCTION_ASSET_NAMES = (
-    "v1_2026_11.html",
+    "v2_2027_01.html",
     "v1_2026_11.css",
     "DejaVuSans.ttf",
     "DejaVuSans-Bold.ttf",
@@ -629,6 +630,52 @@ def test_worker_publishes_once_clears_snapshot_and_keeps_provenance(local_agreem
     assert document.provenance == original_provenance
     files = list(Path(document.file.storage.location).rglob("*.pdf"))
     assert len(files) == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("failed", [False, True])
+def test_historical_job_publishes_its_frozen_version_after_template_transition(
+    local_agreement, failed
+):
+    import pymupdf
+
+    with patch(
+        "apps.agreements.document_generation.PRODUCTION_TEMPLATE_VERSION",
+        HISTORICAL_TEMPLATE_VERSION,
+    ):
+        document, _queue = _request_document(local_agreement)
+
+    historical_provenance = deepcopy(document.provenance)
+    historical_snapshot = deepcopy(document.snapshot)
+    if failed:
+        with patch(
+            "apps.agreements.document_tasks.render_agreement_pdf", side_effect=RuntimeError
+        ):
+            _generate(document.pk)
+        document.refresh_from_db()
+        assert document.status == "failed"
+        assert document.snapshot == historical_snapshot
+        retried, _queue = _retry_document(document)
+        assert retried.template_version == HISTORICAL_TEMPLATE_VERSION
+        assert retried.provenance == historical_provenance
+
+    _generate(document.pk)
+    document.refresh_from_db()
+    assert document.status == "ready"
+    assert document.template_version == HISTORICAL_TEMPLATE_VERSION
+    assert document.provenance == historical_provenance
+    assert document.snapshot == {}
+    with document.file.open("rb") as file:
+        original = file.read()
+    with pymupdf.open(stream=original, filetype="pdf") as pdf:
+        text = " ".join(" ".join(page.get_text() for page in pdf).split())
+        assert "par iepriekšējo mēnesi" in text
+        assert "par tekošo mēnesi" not in text
+
+    _generate(document.pk)
+    document.refresh_from_db()
+    with document.file.open("rb") as file:
+        assert file.read() == original
 
 
 @pytest.mark.django_db

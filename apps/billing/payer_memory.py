@@ -43,19 +43,24 @@ class Rejected(Exception):
 
 
 def supported_members(receipt):
+    return supported_members_for_source(
+        receipt.source, getattr(receipt, "payer_digest", None)
+    )
+
+
+def supported_members_for_source(source: str, digest: str | None) -> dict[int, int]:
     from collections import defaultdict
     from . import native_reconciliation as ledger
     from .models import NativePayerLink
 
-    digest = getattr(receipt, "payer_digest", None)
     if (
         not digest
         or not ledger.reconciliation_boundary_open()
-        or receipt.source not in ledger.configured_sources()
+        or source not in ledger.configured_sources()
     ):
         return {}
     links = NativePayerLink.objects.filter(
-        source=receipt.source,
+        source=source,
         digest=digest,
         revoked_at__isnull=True,
     ).select_related("receipt")

@@ -588,7 +588,7 @@ def _smtp_recipient(document) -> tuple[str, int | None]:
         raise DeliveryRejected("recipient_unavailable", 422) from None
     if not (
         smtp_configured()
-        and document.series == configured_series()
+        and (series_allowed(document.series) if settings.LOCAL_BILLING_ENABLED else document.series == configured_series())
         and account and account.is_active
         and document.guardian_name == document.billing_record.member.guardian.display_name
         and document.member_name == document.billing_record.member.full_name
@@ -655,7 +655,8 @@ def prepare(document, *, recipient=None, link=None, pdf=None, allow_smtp=False) 
 
 
 def reserve_intent(
-    document_pk: int, *, actor=None, request=None, expected_fingerprint: str | None = None
+    document_pk: int, *, actor=None, request=None, expected_fingerprint: str | None = None,
+    scheduled: bool = False,
 ) -> tuple[NativeInvoiceDeliveryAttempt, bool, PreparedDelivery | None]:
     """Commit the intent (+its audit) durably, returning the reservation.
 
@@ -695,6 +696,8 @@ def reserve_intent(
             ):
                 raise DeliveryRejected("delivery_changed", 409)
             _require_delivery_operation()
+            if scheduled and document.series != configured_series():
+                raise DeliveryRejected("delivery_changed", 409)
             attempt = NativeInvoiceDeliveryAttempt.objects.create(
                 document=document,
                 status=NativeInvoiceDeliveryAttempt.Status.PENDING,
@@ -707,7 +710,7 @@ def reserve_intent(
                 attempt, str(NativeInvoiceDeliveryEvent.Kind.RESERVED),
                 outcome_code=attempt.outcome_code, actor=actor
             )
-            outcome = "scheduled_reserved" if settings.LOCAL_BILLING_ENABLED and request is None else "reserved"
+            outcome = "scheduled_reserved" if scheduled else "reserved"
             if not _audit_delivery(
                 document, actor, request, outcome,
                 import_confirmation_id=prepared.import_confirmation_id,
@@ -811,7 +814,7 @@ def _settle(attempt, outcome: str, outcome_code: str, actor=None) -> None:
             )
 
 
-def _send_and_record(attempt, prepared: PreparedDelivery, *, actor, request) -> None:
+def _send_and_record(attempt, prepared: PreparedDelivery, *, actor, request, scheduled=False) -> None:
     """Submit one message once, then persist the redacted outcome.
 
     Callers must have committed the reservation (and its audit) first and must
@@ -841,6 +844,14 @@ def _send_and_record(attempt, prepared: PreparedDelivery, *, actor, request) -> 
                     f"Rēķins vecāku portālā: {prepared.link}\n"
                 )
             _require_delivery_operation()
+            if scheduled and fresh.document.series != configured_series():
+                # Reservation is durable, but SMTP has definitely not started.
+                _settle(
+                    attempt, str(NativeInvoiceDeliveryAttempt.Status.REJECTED),
+                    "year_changed_before_send", actor,
+                )
+                _audit_delivery(prepared.document, actor, request, "rejected")
+                raise DeliveryRejected("delivery_changed", 409)
             # Bound socket waits independently of the login mail timeout.
             from django.core.mail.backends.smtp import EmailBackend
 
@@ -902,7 +913,10 @@ def _send_and_record(attempt, prepared: PreparedDelivery, *, actor, request) -> 
         _audit_delivery(prepared.document, actor, request, status)
 
 
-def deliver(document, *, actor=None, request=None, expected_fingerprint: str | None = None):
+def deliver(
+    document, *, actor=None, request=None, expected_fingerprint: str | None = None,
+    scheduled: bool = False,
+):
     """Perform the single invoice delivery, returning ``(attempt, created)``.
 
     Capability, gate and active series boundaries are re-checked here, not trusted
@@ -921,12 +935,13 @@ def deliver(document, *, actor=None, request=None, expected_fingerprint: str | N
     _require_delivery_operation()
 
     attempt, created, prepared = reserve_intent(
-        document.pk, actor=actor, request=request, expected_fingerprint=expected_fingerprint
+        document.pk, actor=actor, request=request, expected_fingerprint=expected_fingerprint,
+        scheduled=scheduled,
     )
     if not created or prepared is None:
         return attempt, False
 
-    _send_and_record(attempt, prepared, actor=actor, request=request)
+    _send_and_record(attempt, prepared, actor=actor, request=request, scheduled=scheduled)
     attempt.refresh_from_db()
     return attempt, True
 
@@ -1007,7 +1022,10 @@ def recovery_actions(attempt, user) -> dict:
     """The capability- and state-gated manual actions the viewer may take."""
     recover = user_can_recover(user)
     return {
-        "can_retry": recover and user_can_deliver(user) and retry_allowed(attempt),
+        "can_retry": (
+            not settings.LOCAL_BILLING_ENABLED and recover
+            and user_can_deliver(user) and retry_allowed(attempt)
+        ),
         "can_close": recover and close_blocked_reason(attempt) == "",
     }
 

@@ -237,6 +237,8 @@ def confirm_response(
         raise Http404("native invoice issuance is disabled")
     except native_issuance.StalePreview:
         return staff_error(request, "stale", 409)
+    except native_issuance.InvoiceRenderFailed:
+        return staff_error(request, native_batch.reason_label("issuance_failed"), 503)
     except native_issuance.IneligibleInstallment as exc:
         return staff_error(request, native_batch.reason_label(str(exc)), 409)
 
@@ -440,6 +442,7 @@ def delivery_response(
         "attempt_events": events,
         "smtp_preview": smtp_preview,
         "corrected": corrected,
+        "year_changed": any(event.outcome_code == "year_changed_before_send" for event in events),
         "smtp_attempt": any(event.outcome_code.startswith("smtp_") for event in events),
         "recipient": recipient,
         "recipient_redacted": not can_deliver,

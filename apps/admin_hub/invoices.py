@@ -179,11 +179,11 @@ def native_list(raw_tab, page_number):
     """EUR documents in the active profile, with D4 corrections and unreversed D5 allocations."""
     from apps.billing.native_balances import with_balances
     from apps.billing.models import NativeInvoiceDocument
-    from apps.billing.native_issuance import SERIES_PATTERN, configured_series
+    from apps.billing.native_issuance import SERIES_PATTERN, local_series_scope
 
     docs = NativeInvoiceDocument.objects.filter(currency__iexact="EUR")
     if settings.LOCAL_BILLING_ENABLED:
-        docs = docs.filter(series=configured_series())
+        docs = docs.filter(series__in=local_series_scope())
     else:
         docs = docs.filter(series__regex=SERIES_PATTERN.pattern)
     docs = docs.only(

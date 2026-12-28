@@ -44,8 +44,19 @@ def test_one_document_for_whole_season(upfront, admin_user, stored):
         assert created and doc.amount == Decimal("500")
         assert doc.due_date == date(2026, 2, 10)
         with pymupdf.open(stream=bytes(doc.pdf_bytes), filetype="pdf") as pdf:
-            content = " ".join(page.get_text() for page in pdf)
+            assert len(pdf) == 1
+            content = pdf[0].get_text()
         assert "Vienā maksājumā" in content and "500,00" in content
+        text = " ".join(content.split())
+        service = "Futbola treniņu un spēļu nodrošināšana — Rūdis Paraugs"
+        season = "(2026/2027. gada sezona)"
+        assert text.count(f"{service} {season}") == 2
+        assert f"Maksājuma mērķī norādi rēķina numuru: {doc.number_display}" in text
+        personal_id = upfront.member.personal_id
+        assert f"pievienot aprakstu: {service} p.k: {personal_id} {season}" in text
+        assert f"Personas kods: {personal_id}" in text
+        assert text.count(personal_id) == 2
+        assert doc.plan_name not in text
         assert "mēneša maksājums" not in content
         assert issue(upfront, month=JAN, digest=digest, series=SERIES, actor=admin_user) == (doc, False)
         with pytest.raises(native_issuance.IneligibleInstallment):
@@ -157,6 +168,8 @@ def test_registration_choice_through_signed_agreement_and_staff_confirmation(
 
     with frozen("2026-01-03T12:00:00"):
         member = _member_with_app(guardian, "Sintētisks Paraugs", payment_mode="upfront")
+        member.personal_id = "010100-00000"
+        member.save(update_fields=["personal_id"])
         agreement = Agreement.objects.create(
             member=member, generated_at=timezone.now(), billing_plan=active_plan, first_billing_month=JAN
         )

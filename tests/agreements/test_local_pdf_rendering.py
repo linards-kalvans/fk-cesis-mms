@@ -16,6 +16,19 @@ import pytest
 
 TEMPLATE_VERSION = "v1-2026-11"
 SHADOW_TEMPLATE_VERSION = "shadow-v1-2026-11"
+CURRENT_TEMPLATE_VERSION = "v2-2027-01"
+CLAUSE_45 = (
+    "4.5. Futbola klubs atbilstoši Vecāka reģistrācijas laikā izvēlētajai maksāšanas kārtībai "
+    "izraksta Vecākam rēķinu par visu sezonu vienā maksājumā vai atsevišķus rēķinus par katru "
+    "mēnesi, par kuru veicama līdzfinansējuma maksa. Rēķina summa tiek aprēķināta, ņemot vērā "
+    "Līguma 4.1. punktā noteikto līdzfinansējuma maksu un Vecākam piešķirtās atlaides. Apmaksa "
+    "tiek veikta bezskaidras naudas norēķinu veidā, pārskaitot rēķinā norādīto summu uz Futbola "
+    "kluba norādīto bankas kontu."
+)
+CLAUSE_46 = (
+    "4.6. Vecāks veic samaksu līdz kārtējā mēneša 10. datumam par tekošo mēnesi, "
+    "iemaksājot maksu norādītajā Futbola kluba norēķinu kontā."
+)
 
 FIELD_NAMES = (
     "agreement_number",
@@ -84,6 +97,42 @@ def test_renders_all_frozen_fields_and_base_fee(path):
     for value in snapshot["fields"].values():
         assert value in text
     assert re.search(r"50(?:[.,]00)?\s*EUR", text, re.IGNORECASE)
+
+
+@pytest.mark.parametrize("path", ["paper", "electronic"])
+def test_render_current_terms_and_signing_pages(path):
+    import pymupdf
+
+    snapshot = _snapshot(path, agreement_number="FKC-2027-123")
+    pdf = _render(snapshot, CURRENT_TEMPLATE_VERSION)
+    with pymupdf.open(stream=pdf, filetype="pdf") as document:
+        pages = [" ".join(page.get_text().split()) for page in document]
+        assert len(document) == 3
+        for index, page in enumerate(document, start=1):
+            assert f"{index} / 3" in pages[index - 1]
+            assert all(
+                page.rect.contains(pymupdf.Rect(block[:4]))
+                for block in page.get_text("blocks")
+            )
+
+    # These clauses stay together and the parties' details occupy one page.
+    assert any(CLAUSE_45 in page and CLAUSE_46 in page for page in pages)
+    assert "8. Pušu rekvizīti:" in pages[-1]
+    assert snapshot["fields"]["guardian_email"] in pages[-1]
+    assert ("ELEKTRONISKI PARAKSTĪTS" in pages[-1]) == (path == "electronic")
+    text = " ".join(pages)
+    assert "4.6.1." not in text
+    assert "par iepriekšējo mēnesi" not in text
+    for value in snapshot["fields"].values():
+        assert value in text
+
+
+def test_historical_agreement_renders_previous_month_terms():
+    text, _ = _text(_render(_snapshot()))
+
+    assert "par iepriekšējo mēnesi" in text
+    assert CLAUSE_45 not in text
+    assert CLAUSE_46 not in text
 
 
 def test_electronic_and_paper_wording_differ():
@@ -242,7 +291,7 @@ def test_production_font_assets_resolve_to_bundled_versioned_directory():
         / "apps/agreements/pdf_assets"
         / BUNDLED_FONTS_DIRNAME
     )
-    production_assets = pdf_rendering._production_assets()
+    production_assets = pdf_rendering._production_assets(TEMPLATE_VERSION)
 
     for name in BUNDLED_FONT_NAMES:
         assert name in production_assets
@@ -278,9 +327,9 @@ def test_production_provenance_digests_match_on_disk_assets():
 def test_renderer_rejects_asset_digest_drift(monkeypatch):
     from apps.agreements import pdf_rendering
 
-    drifted = dict(pdf_rendering.PRODUCTION_ASSET_DIGESTS)
+    drifted = dict(pdf_rendering._PRODUCTION_ASSET_DIGESTS[TEMPLATE_VERSION])
     drifted["v1_2026_11.css"] = "0" * 64
-    monkeypatch.setattr(pdf_rendering, "PRODUCTION_ASSET_DIGESTS", drifted)
+    monkeypatch.setitem(pdf_rendering._PRODUCTION_ASSET_DIGESTS, TEMPLATE_VERSION, drifted)
 
     with pytest.raises(RuntimeError, match="asset_digest_mismatch"):
         pdf_rendering.render_agreement_pdf(
@@ -293,9 +342,10 @@ def test_renderer_rejects_asset_digest_drift(monkeypatch):
 def test_renderer_rejects_missing_asset(monkeypatch, tmp_path):
     from apps.agreements import pdf_rendering
 
-    present = pdf_rendering._production_assets()
+    present = pdf_rendering._production_assets(TEMPLATE_VERSION)
 
-    def assets_with_missing_font():
+    def assets_with_missing_font(template_version):
+        assert template_version == TEMPLATE_VERSION
         assets = dict(present)
         assets["DejaVuSans.ttf"] = tmp_path / "DejaVuSans.ttf"
         return assets

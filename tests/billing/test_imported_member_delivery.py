@@ -1,32 +1,47 @@
 """Local delivery for imported families before their first verified session."""
 
+import pymupdf
+import pytest
 from django.core import mail
 from django.urls import reverse
 from django.utils import timezone
-import pytest
 
 from apps.accounts.models import EmailVerificationCode, ParentAccount
 from apps.billing import native_delivery, scheduled_delivery
 from apps.billing.models import NativeInvoiceDeliveryAttempt
+from apps.billing.services import materialize_installments
 from apps.core.models import AuditEvent
 from apps.members.models import ExternalMembership
 from tests.admin_hub.test_native_delivery_batch import (
     confirmation,
     confirm_url,
-    local_invoice as local_invoice,
     page,
     sender as sender,
     statuses,
     verified_smtp_record as verified_smtp_record,
 )
 from tests.billing.test_native_delivery import consume_verification_code, scenario as scenario
+from tests.billing.test_native_issuance import frozen, issue
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
 
 @pytest.fixture
-def imported_invoice(local_invoice, sender):
-    member = local_invoice.billing_record.member
+def imported_invoice(verified_smtp_record, settings, sender):
+    from django.contrib.auth.models import Permission
+
+    sender.user_permissions.add(*(Permission.objects.get(codename=code) for code in (
+        "email_local_invoice", "issue_native_invoice",
+    )))
+    settings.LOCAL_BILLING_ENABLED = True
+    settings.NATIVE_INVOICE_SERIES = "FKC-2027"
+    settings.LOCAL_BILLING_IBAN = "LV66BANK0000000000000"
+    settings.NATIVE_INVOICE_TEST_DELIVERY_ENABLED = False
+    settings.W2_ISSUANCE_ENABLED = True
+    record = verified_smtp_record
+    member = record.member
+    member.personal_id = "010100-00000"
+    member.save(update_fields=["personal_id"])
     EmailVerificationCode.objects.filter(email=member.guardian.email).delete()
     evidence = ExternalMembership.objects.create(
         member=member,
@@ -37,9 +52,13 @@ def imported_invoice(local_invoice, sender):
         confirmed_by=sender,
         family_rank=0,
     )
-    local_invoice.billing_record.external_membership = evidence
-    local_invoice.billing_record.save(update_fields=["external_membership"])
-    return local_invoice, evidence
+    record.external_membership = evidence
+    record.save(update_fields=["external_membership"])
+    materialize_installments(record)
+    with frozen("2027-01-05T12:00:00"):
+        invoice, created = issue(record, series="FKC-2027", actor=sender)
+    assert created and invoice.number_display == "FKC-2027-0001"
+    return invoice, evidence
 
 
 @pytest.mark.parametrize("route", ["individual", "batch", "scheduled"])
@@ -63,15 +82,23 @@ def test_send_before_email_verification(imported_invoice, staff_client, sender, 
         settings.LOCAL_INVOICE_AUTO_ENABLED = True
         settings.LOCAL_INVOICE_AUTO_USER_ID = sender.pk
         monkeypatch.setattr(scheduled_delivery, "async_task", lambda func, *args: queued.append(args))
-        assert scheduled_delivery.dispatch() == 1
-        args, = queued
-        assert scheduled_delivery.send_one(*args) == "accepted"
-        assert not scheduled_delivery.dispatch()
+        with frozen("2027-01-05T13:00:00"):
+            assert scheduled_delivery.dispatch() == 1
+            args, = queued
+            assert scheduled_delivery.send_one(*args) == "accepted"
+            assert not scheduled_delivery.dispatch()
 
     message, = emails
     assert message.to == [evidence.confirmed_email]
     assert reverse("registrations:start-registration") in message.body
     assert message.attachments[0].content == bytes(invoice.pdf_bytes)
+    personal_id = evidence.member.personal_id
+    assert personal_id not in message.subject + message.body
+    with pymupdf.open(stream=message.attachments[0].content, filetype="pdf") as pdf:
+        assert len(pdf) == 1
+        text = " ".join(pdf[0].get_text().split())
+    assert f"Personas kods: {personal_id}" in text
+    assert f"p.k: {personal_id} (2026-05)" in text
     attempt = NativeInvoiceDeliveryAttempt.objects.get(document=invoice)
     assert attempt.status == "accepted"
     assert AuditEvent.objects.filter(

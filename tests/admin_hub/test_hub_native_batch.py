@@ -824,6 +824,9 @@ def test_monthly_batch_replay_and_resume_after_interruption(configured, staff_cl
     configured.NATIVE_INVOICE_SERIES = "MMS-2027"
     configured.LOCAL_BILLING_IBAN = "LV80BANK0000000000000"
     monkeypatch.setattr("apps.billing.native_batch.BATCH_PDF_LIMIT", 2)
+    for index, record in enumerate(records, start=1):
+        record.member.personal_id = f"010100-{index:05d}"
+        record.member.save(update_fields=["personal_id"])
     with frozen():
         # A skipped draft between eligible rows must not consume a PDF slot.
         selected = [records[0], records[3], records[1], records[2]]

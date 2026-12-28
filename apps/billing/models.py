@@ -580,7 +580,7 @@ class NativeInvoiceDeliveryEvent(TimeStampedModel):
 
     @property
     def token(self) -> str:
-        if self.outcome_code.startswith("smtp_"):
+        if self.outcome_code.startswith("smtp_") or self.outcome_code == "year_changed_before_send":
             return str(self.outcome_code)
         return str(self.TOKENS.get(self.kind, self.kind))
 

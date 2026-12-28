@@ -279,7 +279,7 @@ def _require_revisable(discount: LocalDiscount, record: BillingRecord) -> None:
     message = "Šo atlaidi vairs nevar mainīt vai atsaukt."
     if (
         discount.revoked_at is not None
-        or discount.series != native_issuance.configured_series()
+        or not native_issuance.series_allowed(discount.series)
         or discount.payment_mode != record.payment_mode
     ):
         raise DiscountError(message)
@@ -295,7 +295,7 @@ def _require_revisable(discount: LocalDiscount, record: BillingRecord) -> None:
 def revision_target(*, actor, discount_id: int) -> LocalDiscount:
     _require_access(actor)
     discount: LocalDiscount | None = (
-        LocalDiscount.objects.filter(pk=discount_id, series=native_issuance.configured_series())
+        LocalDiscount.objects.filter(pk=discount_id, series__in=native_issuance.local_series_scope())
         .select_related("billing_record__member", "billing_record__plan")
         .first()
     )

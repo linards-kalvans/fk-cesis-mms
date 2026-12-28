@@ -49,7 +49,9 @@ provider references and historical routing. Local rows never fall back to the
 provider, including when their file is unavailable. Billing renewal alone does
 not create a new agreement.
 
-Preparation freezes the signing path, template version `v1-2026-11`, renderer
+New local preparations and registration previews use `v2-2027-01` for both signing paths. [Clauses 4.5 and 4.6](w2-readiness.md#terms-to-reconcile-before-first-issuance) cover seasonal or monthly invoices and payment for the current month. The invoice communicates annual and adjusted late deadlines. Deploy matching web and worker assets together. Existing pending and failed jobs keep their frozen version, including `v1-2026-11`, and its exact asset manifest. Preserve every generated and signed original. Do not rebind a failed job or reconstruct missing input.
+
+Preparation freezes the signing path, template version, renderer
 provenance, and minimum child and guardian input. Profile changes do not alter a
 retry; changing the path after freeze is refused. The pending/failed snapshot
 contains sensitive personal data and is cleared on successful publication. It

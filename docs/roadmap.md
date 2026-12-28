@@ -29,6 +29,14 @@ Start with the [independent agent handoff](superpowers/plans/2026-12-27-second-c
 
 ## Candidates awaiting prioritisation
 
+### Annual invoice numbering
+
+- [ ] **W2 · Application change brought forward on 28 December.** Verify production configuration and obtain operational approval for [opt-in rollover](local-billing.md#annual-invoice-numbering). Launch with [the configured 2027 series](w2-readiness.md#release-evidence-rechecked-on-27-december-2026) starting at `FKC-2027-0001`. Verify the deployed configuration before January 2028. Start the new series at `FKC-2028-0001` and preserve prior series and counters. Rollover does not block the January 2027 launch.
+
+Select the series by actual issue date. Test a November charge issued in January and verify that it uses the new year’s series while retaining November coverage. Keep the ordinary December exclusion in force. Verify that concurrent issuance across year-end cannot duplicate a full invoice number. Preserve prior invoices, including voided numbers, and verify portal access, delivery history, corrections, reconciliation and register totals across series.
+
+### Other candidates
+
 Reassess unresolved items from the [previous backlog](archive/milestones-2026-12-23.md) against current evidence before scheduling. Examples include eParaksts verification, unfinished application handling, custom invoices, analytics validation and digest acceptance. Consider coach access and attendance only where a pilot shows a concrete need. Calendar, messaging, events, adult membership and federation integrations remain ideas. No dates or customer commitments are implied.
 
 Programme IDs M0–M4 refer to the managed service. Older M1–M6 and P-series labels belong to the archived MVP plan.

@@ -44,7 +44,9 @@ REASON = "Approved individual rate"
 def imported(scenario, admin_user, local_profile):
     scenario.plan.is_active = True
     scenario.plan.save(update_fields=["is_active"])
-    member = Member.objects.create(full_name="Otra Parauga", guardian=scenario.member.guardian)
+    member = Member.objects.create(
+        full_name="Otra Parauga", guardian=scenario.member.guardian, personal_id="020200-00000",
+    )
     ExternalMembership.objects.create(
         member=member,
         guardian=member.guardian,

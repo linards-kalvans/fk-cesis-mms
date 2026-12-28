@@ -5,6 +5,7 @@ from pathlib import Path
 from django.conf import settings
 
 SAFETY_LABELS = {
+    "invoice_sequence_conflict": "Rēķinu numerācija neatbilst vēsturei. Sazinieties ar sistēmas operatoru.",
     "local_termination_required": (
         "Pārtrauciet dalību bez rēķinu atlases. Pēc tam izmantojiet darbību "
         "“Pārtraukšanas korekcija” norēķinu sadaļā."
@@ -51,7 +52,9 @@ def allocation_scope_conflict() -> bool:
     from apps.billing.models import NativePaymentAllocation
     from apps.billing.native_reconciliation import configured_sources
 
-    local_invoice = Q(document__series=settings.NATIVE_INVOICE_SERIES)
+    from apps.billing.native_issuance import local_series_scope
+
+    local_invoice = Q(document__series__in=local_series_scope())
     local_receipt = Q(receipt__source__in=configured_sources().keys())
     return bool(NativePaymentAllocation.objects.filter(local_invoice ^ local_receipt).exists())
 

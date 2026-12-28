@@ -83,7 +83,7 @@ def scenario(native_settings, db):
     from apps.members.models import Member
 
     guardian = make_guardian(full_name="Līga Parauga", email="synthetic@example.invalid")
-    member = Member.objects.create(full_name="Rūdis Paraugs", guardian=guardian)
+    member = Member.objects.create(full_name="Rūdis Paraugs", guardian=guardian, personal_id="010100-00000")
     plan = MembershipPlan.objects.create(
         name="Synthetic",
         season="2026/2027",
@@ -465,7 +465,7 @@ def test_render_failure_leaves_no_document_or_number(scenario):
             "apps.billing.native_issuance.render_pdf",
             side_effect=RuntimeError("synthetic render failure"),
         ):
-            with pytest.raises(RuntimeError):
+            with pytest.raises(native_issuance.InvoiceRenderFailed, match="issuance_failed"):
                 issue(scenario, digest=digest)
         assert NativeInvoiceDocument.objects.count() == 0
         assert not NativeInvoiceSequence.objects.exists()
@@ -527,7 +527,7 @@ def test_issued_facts_do_not_follow_later_edits(scenario):
     scenario.member.save(update_fields=["full_name", "personal_id"])
     document.refresh_from_db()
     assert document.member_name == "Rūdis Paraugs"
-    assert document.member_personal_id == ""
+    assert document.member_personal_id == "010100-00000"
 
 
 # ---------------------------------------------------------------------------

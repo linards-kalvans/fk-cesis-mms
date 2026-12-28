@@ -92,7 +92,7 @@ def _scoped_document(
 ) -> NativeInvoiceDocument:
     if correction and settings.LOCAL_BILLING_ENABLED and application.approved_member_id:
         original = get_object_or_404(
-            NativeInvoiceDocument, pk=document_pk, series=native_issuance.configured_series(),
+            NativeInvoiceDocument, pk=document_pk, series__in=native_issuance.local_series_scope(),
             billing_record__member_id=application.approved_member_id,
             billing_record__status=BillingRecord.Status.CONFIRMED,
         )
@@ -545,7 +545,7 @@ def _family_context(record: BillingRecord) -> dict:
 def family_correction(request, guardian_pk: int, document_pk: int) -> HttpResponse:
     _require_family_correction(request)
     document = get_object_or_404(
-        NativeInvoiceDocument, pk=document_pk, series=native_issuance.configured_series(),
+        NativeInvoiceDocument, pk=document_pk, series__in=native_issuance.local_series_scope(),
         billing_record__status=BillingRecord.Status.CONFIRMED,
         billing_record__member__guardian_id=guardian_pk,
     )
@@ -634,11 +634,11 @@ def _local_termination_months(record, obligations, installments, currency):
     if not effective:
         return []
 
-    series = native_issuance.configured_series()
+    scope = native_issuance.local_series_scope()
     amounts = dict(obligations)
     excluded_months = set(
         record.native_corrections.filter(
-            kind=NativeInvoiceCorrection.Kind.CANCEL, local_series=series,
+            kind=NativeInvoiceCorrection.Kind.CANCEL, local_series__in=scope,
         ).values_list("covered_month", flat=True)
     )
     materialized_months = set()
@@ -649,7 +649,7 @@ def _local_termination_months(record, obligations, installments, currency):
         materialized_months.add(month)
 
     document_numbers = {}
-    documents = record.native_invoices.filter(series=series).only(
+    documents = record.native_invoices.filter(series__in=scope).only(
         "covered_month", "amount", "series", "number",
     )
     for document in documents:

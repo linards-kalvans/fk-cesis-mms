@@ -35,7 +35,8 @@
           <div class="callout" style="margin-bottom:14px">
             <span class="callout__icon">i</span>
             <span>
-              {% if smtp_preview %}Uz norādīto adresi tiks nosūtīts īsts e-pasts ar rēķina PDF (SMTP).
+              {% if year_changed %}Gadu mijā automātiskā piegāde apturēta pirms nosūtīšanas. Pārbaudiet vēsturi un, ja nepieciešams, slēdziet mēģinājumu. Par piegādi vienojieties atsevišķi.
+              {% elif smtp_preview %}Uz norādīto adresi tiks nosūtīts īsts e-pasts ar rēķina PDF (SMTP).
               {% elif smtp_attempt %}Šis ir īsta e-pasta piegādes mēģinājums (SMTP).
               {% elif corrected %}Rēķinam ir reģistrēta korekcija. Oriģinālo rēķinu vairs nevar nosūtīt.
               {% elif local_billing_enabled %}Rēķinu var nosūtīt uz verificētu vecāka e-pasta adresi.
@@ -82,7 +83,7 @@
                 reālu piegādi un nemaina maksājuma statusu.
               </span>
             </div>
-          {% elif attempt.status == "rejected" %}
+          {% elif attempt.status == "rejected" and not year_changed %}
             <div class="callout callout--warn" style="margin-top:14px">
               <span class="callout__icon">i</span>
               <span>
@@ -106,7 +107,7 @@
                 pieejama un sūtījums netiks atkārtots.
               </span>
             </div>
-          {% elif attempt %}
+          {% elif attempt and not year_changed %}
             <div class="callout callout--warn" style="margin-top:14px">
               <span class="callout__icon">i</span>
               <span>
@@ -203,8 +204,10 @@
                 </button>
                 <p class="hint" style="margin-top:8px">
                   Slēgšana neko nesūta un neapstiprina pieņemšanu; tā tikai
-                  dokumentē, ka šis mēģinājums ir izskatīts. Vecākam piekļuve
-                  paliek liegta.
+                  dokumentē, ka šis mēģinājums ir izskatīts.
+                  {% if local_billing_enabled %}Slēgšana nemaina vecāka piekļuvi rēķinam portālā.
+                  {% else %}Vecākam piekļuve
+                  paliek liegta.{% endif %}
                 </p>
               </form>
             {% elif attempt.status == "pending" and not can_retry %}

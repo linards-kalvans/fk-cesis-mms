@@ -192,15 +192,15 @@ def is_correction_record(record: BillingRecord, *, upfront: bool = False) -> boo
     """Never use synthetic evidence, foreign invoices or provider mirrors locally."""
     if not settings.LOCAL_BILLING_ENABLED:
         return True
-    series = _local_series()
+    scope = native_issuance.local_series_scope()
     return bool(
-        series
+        scope
         and record.status == BillingRecord.Status.CONFIRMED
         and record.payment_mode == (BillingRecord.PaymentMode.UPFRONT if upfront else BillingRecord.PaymentMode.INSTALLMENTS)
         and record.plan.currency == "EUR"
         and not native_issuance.has_record_history(record)
-        and not record.native_invoices.exclude(series=series).exists()
-        and not record.native_corrections.exclude(local_series=series).exists()
+        and not record.native_invoices.exclude(series__in=scope).exists()
+        and not record.native_corrections.exclude(local_series__in=scope).exists()
         and not record.termination_evidence.exists()
         and not any(native_issuance.has_invoice_history(row) for row in record.invoices.all())
     )

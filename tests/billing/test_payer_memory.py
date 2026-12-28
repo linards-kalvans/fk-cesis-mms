@@ -160,9 +160,11 @@ def test_fidavista_verified_digest_and_reference(db, context, settings):
     assert receipt.payer_digest == payer_identifier(
         "GB82WEST12345698765432", SOURCE, settings.W2_PAYER_KEY
     )
-    assert receipt.invoice_refs == ("TEST-W2-001",)
+    assert receipt.match_text == ("", "TEST-W2-001")
+    assert receipt.invoice_refs == ()
     receipt.reference = "mismatched"
     del receipt.payer_digest
     statement_details.attach(context, [receipt])
     assert receipt.payer_digest is None
+    assert not hasattr(receipt, "match_text")
     assert receipt.invoice_refs == ()

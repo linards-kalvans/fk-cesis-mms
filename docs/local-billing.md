@@ -4,6 +4,8 @@ Review the [first live cycle gates](w2-readiness.md#first-live-cycle-gates) befo
 
 ```dotenv
 LOCAL_BILLING_ENABLED=true
+NATIVE_INVOICE_SERIES=FKC-2027
+NATIVE_INVOICE_ANNUAL_ROLLOVER=true
 W2_OPERATIONS_READY=false
 W2_ISSUANCE_ENABLED=false
 W2_DELIVERY_ENABLED=false
@@ -17,9 +19,17 @@ Local billing defaults to off. It selects staff-issued monthly and upfront invoi
 ## Before the first real invoice
 
 - Verify the existing club details and Swedbank account against current club records. The same account is used for payment instructions and FiDAViSta 1.01 imports. No external bank connection is made.
-- Confirm the invoice format, tax treatment, numbering and cutover with the accountant. Local PDFs omit the provisional TEST VAT text and the child's personal code. A new series starts at 0001. The default is FKC. Set NATIVE_INVOICE_SERIES before first use if a different unused series is required. Keep it stable. Changing it hides previous invoices from the portal and blocks a complete register.
+- Obtain joint owner and accountant approval of the monthly and annual PDFs. Verify the opening series and counter against internal and external activity before enabling issuance. Local PDFs omit the provisional TEST VAT text.
 - Keep a private, stable DJANGO_SECRET_KEY. Back it up separately from the database. It protects encrypted originals and derives separate transaction and payer identifiers. Before any key rotation, pause financial writes and plan a verified data migration. A replacement key alone breaks decryption and import continuity. Restore the original key with its database in an isolated environment, verify a retained original byte for byte and replay a known file without a second receipt before resuming. Follow the [recovery procedure](w2-recovery.md).
 - Verify restricted staff roles, overlapping exports and [original retention operations](w2-dec-6-operations.md) before live use. The existing six-month expiry still applies. Review [invoice corrections](#invoice-corrections) and agree on any separate accounting documents, refund procedures and guardian communication before live use.
+
+## Annual invoice numbering
+
+The example above is the proposed FK Cēsis configuration. Use the same values on web and workers. With rollover off (the default), local billing uses a single fixed series, defaulting to `FKC`. Keep TEST settings separate. Rollover requires local mode and an explicit opening series ending in a four-digit year, with the usual 32-character series limit. Keep that value fixed. Changing it or turning off rollover after use can hide history and block reconciliation.
+
+New monthly and upfront invoices use the Riga issue year. Before the opening year, issuance is unavailable. The first unused 2027 number is expected to be `FKC-2027-0001`. A November 2027 charge issued in January 2028 keeps November coverage and uses the next `FKC-2028` number. Ordinary December charges remain excluded. If confirmation spans midnight, refresh the preview. Each series has a separate locked counter. Never reset, seed or reuse a voided number. Stop and investigate any counter behind its documents.
+
+Authorised history includes the opening year through the current year for the exact prefix. Prior PDFs, payments, corrections, discounts and delivery history stay available. Review unsent older invoices manually. Scheduled first delivery only considers the current series and rechecks it in the worker.
 
 ## Operation
 
@@ -38,6 +48,10 @@ For a single month or a catch-up period, review the full preview and total. Each
 If interrupted, repeat the same confirmation to see already-issued documents and finish that part, or preview the original selection again. A new preview counts only the remaining eligible invoices. Check changed and failed rows before continuing. Issuance sends no email.
 
 Issue a confirmed monthly charge individually or in a batch. Verify the PDF and number before proceeding with further charges. The authorized guardian can see an issued invoice immediately, without a delivery attempt. Existing TEST evidence never satisfies a local confirmation. A record with foreign invoice evidence or a TEST cancellation requires review. Do not delete evidence to unblock issuance.
+
+New local PDFs show the service, child’s full name and month or season in the line item and notes. They include the child’s full personal ID in the personal-code field and optional bank description. The guardian’s personal ID is excluded. If the ID is missing, correct the member and preview again. Other eligible rows can proceed. Existing originals stay unchanged. Keep PDFs private, including email attachments.
+
+Use **Maksājuma mērķī norādi rēķina numuru: [invoice number]**. Parents may append the printed description after a space for their payment records. This does not guarantee tax eligibility or acceptance of any evidence. See [bank matching](w2-dec-6-operations.md#staff-workflow).
 
 Preview and confirm a Swedbank FiDAViSta file. Review any suspected duplicates before confirmation. Use short non-sensitive references for manual entries. A matching bank amount and date require staff to confirm that the manual payment is distinct. Suggestions never allocate money on their own. Verify the receipt, allocation and remaining balance in the register and portal. A link between local and foreign evidence holds operations and balance reporting for investigation, including historical links with reversals.
 
@@ -95,8 +109,9 @@ Local invoice email is off by default. Activation requires separate approval. Ap
 1. For manual delivery, set `W2_DELIVERY_ENABLED=true` with local billing on. Use `DJANGO_DEBUG=false`, an HTTPS `SITE_URL` origin, `EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend`, the authorized SMTP relay and exactly one of TLS or SSL. Set `INVOICE_FROM_EMAIL` or verify the fallback `DEFAULT_FROM_EMAIL`. Leave TEST configuration, mail directory and `W2_DEV_SMTP_VERIFIED_FROM` unset. Restart web and worker processes with matching settings.
 2. Authorized active staff with `billing.email_local_invoice` can preview and confirm a single invoice or a batch in **Rēķinu piegāde**. The original PDF and authenticated portal link normally go to the active guardian's verified current address. For an imported obligation still covered by the external agreement, staff confirmation also permits delivery to that exact address on the original guardian account before verification. That email links to the verification page. Confirmation gives no portal access and does not change TEST behavior. Verification has no DEV date cutoff. Check recipient, series, PDF and any previous delivery outside MMS before enabling the schedule.
 3. For automatic delivery, set `LOCAL_INVOICE_AUTO_ENABLED=true` and `LOCAL_INVOICE_AUTO_USER_ID` to the numeric ID of an authorized staff account with that local email grant. Keep production workers asynchronous. With `TIME_ZONE=Europe/Riga`, run `uv run python manage.py schedule_local_invoice_delivery` once and keep `qcluster` running. The command schedules the next 09:00 Riga run without sending. The scheduler may catch up after downtime.
-4. **The first run includes the entire unsent backlog** in the configured local series, including zero-value and paid invoices. There is no issue-date cutoff. No invoices are issued by this job. Credited invoices, voided invoices and all prior attempts are excluded. The schedule uses the same recipient rules as manual delivery. It can send an imported invoice before verification if its linked external agreement remains active and the original guardian account still has the exact staff-attested address. Other unverified recipients, ownership mismatches and missing or damaged PDFs leave the invoice unsent for later checks. Review them in **Bez piegādes mēģinājuma**. SMTP acceptance does not prove inbox arrival.
-5. Check **Jāpārbauda** for ambiguous or failed attempts. Staff with `billing.recover_local_invoice_delivery` can review and close eligible attempts without resending. No automatic retry follows an existing reservation. To pause automation, disable `LOCAL_INVOICE_AUTO_ENABLED` and restart workers. To stop manual delivery too, disable `W2_DELIVERY_ENABLED` and restart all processes. A registered schedule remains in the database. Review queued work before re-enabling or restoring a backup.
+4. **The first run includes the entire unsent backlog** in the active issuance series, including zero-value and paid invoices. There is no issue-date cutoff. No invoices are issued by this job. Credited invoices, voided invoices and all prior attempts are excluded. The schedule uses the same recipient rules as manual delivery. It can send an imported invoice before verification if its linked external agreement remains active and the original guardian account still has the exact staff-attested address. Other unverified recipients, ownership mismatches and missing or damaged PDFs leave the invoice unsent for later checks. Review them in **Bez piegādes mēģinājuma**. SMTP acceptance does not prove inbox arrival.
+5. A previous-year job that has no reservation is held for staff delivery. If midnight passes after reservation but before SMTP, the worker records a refusal with `year_changed_before_send`. No mail was submitted by that attempt. Verify the delivery history, follow the existing manual resolution process and close the attempt. MMS preserves the reservation and does not retry it. Coordinate any authorised out-of-band delivery separately.
+6. Check **Jāpārbauda** for ambiguous or failed attempts. Staff with `billing.recover_local_invoice_delivery` can review and close eligible attempts without resending. No automatic retry follows an existing reservation. To pause automation, disable `LOCAL_INVOICE_AUTO_ENABLED` and restart workers. To stop manual delivery too, disable `W2_DELIVERY_ENABLED` and restart all processes. A registered schedule remains in the database. Review queued work before re-enabling or restoring a backup.
 
 ## Compare Zoho delivery logs
 

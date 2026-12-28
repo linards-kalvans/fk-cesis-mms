@@ -128,3 +128,55 @@ def test_local_workflow_isolates_test_history_and_preserves_receipt_identity(set
     settings.NATIVE_INVOICE_SERIES = "CLUB-2027"
     with pytest.raises(register.RegisterRejected, match="invoice_series_missing"):
         register._load_snapshot(register.parse_bounds())
+
+
+def test_new_year_payment_can_match_and_allocate_to_previous_year_invoice(
+    settings, admin_user, monkeypatch
+):
+    from datetime import date, datetime
+    from zoneinfo import ZoneInfo
+
+    settings.LOCAL_BILLING_ENABLED = True
+    settings.NATIVE_INVOICE_SERIES = "FKC-2027"
+    settings.NATIVE_INVOICE_ANNUAL_ROLLOVER = True
+    settings.NATIVE_INVOICE_TEST_RECONCILIATION_ENABLED = True
+    settings.NATIVE_INVOICE_TEST_STATEMENT_IMPORT_ENABLED = True
+    settings.NATIVE_INVOICE_TEST_RECONCILIATION_SOURCES = {LOCAL_BANK: "Synthetic bank"}
+    settings.NATIVE_INVOICE_TEST_STATEMENT_ACCOUNTS = {LOCAL_BANK: LOCAL_ACCOUNT}
+    settings.NATIVE_INVOICE_TEST_FIDAVISTA_KEYS = {LOCAL_BANK: "cd" * 32}
+    now = datetime(2028, 1, 5, 12, tzinfo=ZoneInfo("Europe/Riga"))
+    monkeypatch.setattr("django.utils.timezone.now", lambda: now)
+    invoice = make_document()
+    NativeInvoiceDocument.objects.filter(pk=invoice.pk).update(
+        series="FKC-2027",
+        issue_date=date(2027, 11, 5),
+        due_date=date(2027, 11, 10),
+        covered_month="2027-11",
+    )
+    invoice.refresh_from_db()
+
+    content = statement(
+        transaction()
+        .replace("2026-05-08", "2028-01-05")
+        .replace("TEST-W2-001", f"{invoice.number_display} Parauga Bērns 010100-00000 (2027-11)"),
+        account=LOCAL_ACCOUNT,
+    )
+    plan = bank.preview_statement(actor=admin_user, source=LOCAL_BANK, raw=content)
+    assert plan.receipts[0].suggested_document == invoice
+    bank.confirm_statement(data=content, actor=admin_user, token=plan.token)
+    receipt = NativePaymentReceipt.objects.get(source=LOCAL_BANK)
+    assert not receipt.allocations.exists()
+    assert receipt.classifications.get().document_id == invoice.pk
+
+    selection = {
+        "actor": admin_user,
+        "receipt_id": str(receipt.pk),
+        "documents": [str(invoice.pk)],
+        "amounts": ["20"],
+    }
+    allocation = ledger.preview_allocation(**selection)
+    recorded = ledger.confirm_allocation(
+        **selection, token=allocation.token, operation_id=allocation.operation_id
+    )
+    assert recorded[0].document_id == invoice.pk
+    assert ledger.receipt_remaining(receipt) == Decimal("0.00")

@@ -114,7 +114,7 @@ def _render(
             initial={"start": month, "end": month, "record_ids": [request.GET.get("record", "")]}
         )
     history = (
-        LocalDiscount.objects.filter(series=native_issuance.configured_series())
+        LocalDiscount.objects.filter(series__in=native_issuance.local_series_scope())
         .select_related("billing_record__member", "billing_record__plan", "actor", "revoked_by", "replacement")
         .annotate(issued=Exists(NativeInvoiceDocument.objects.filter(
             billing_record_id=OuterRef("billing_record_id"),

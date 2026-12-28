@@ -415,7 +415,7 @@ def test_registration_admin_generate_pdf_creates_pending_document_and_queues(
     )
     assert document.status == GeneratedAgreementDocument.Status.PENDING
     assert document.snapshot
-    assert document.template_version == "v1-2026-11"
+    assert document.template_version == "v2-2027-01"
     queue.assert_called_once_with(document.pk)
     local_context.agreement.refresh_from_db()
     assert local_context.agreement.state == Agreement.State.GENERATED

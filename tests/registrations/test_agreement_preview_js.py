@@ -47,7 +47,7 @@ def _tree() -> dict[str, Any]:
                     "data-agreement-preview": "",
                     "data-preview-url": (
                         "/register/agreement-preview/"
-                        "?backend=local&template_version=v1-2026-11"
+                        "?backend=local&template_version=v2-2027-01"
                     ),
                     "data-preview-signing-path-source": (
                         "#id_preferred_agreement_signing"
@@ -196,7 +196,7 @@ def test_workspace_preview_url_asserts_the_configured_local_identity(
     assert match is not None
     query = _query(match.group(1).replace("&amp;", "&"))
     assert query["backend"] == ["local"]
-    assert query["template_version"] == ["v1-2026-11"]
+    assert query["template_version"] == ["v2-2027-01"]
 
 
 def test_switching_the_path_requests_and_shows_the_new_identity():

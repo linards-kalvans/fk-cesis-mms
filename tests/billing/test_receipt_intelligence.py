@@ -19,12 +19,12 @@ from tests.billing.test_native_reconciliation import (
 @pytest.mark.django_db
 @override_settings(W2_EXCESS_MIN=Decimal("10"), W2_EXCESS_RATIO=Decimal("0.25"))
 def test_exact_reference_uses_current_balance_and_both_excess_thresholds(monkeypatch):
-    doc = SimpleNamespace(pk=1, billing_record=SimpleNamespace(member_id=4))
+    doc = SimpleNamespace(pk=1, number_display="TEST-W2-0001", billing_record=SimpleNamespace(member_id=4))
     receipt = SimpleNamespace(amount=Decimal("125"), value_date=date.today())
     receipt.allocations = Mock()
     receipt.allocations.filter.return_value.select_related.return_value = []
     monkeypatch.setattr(
-        intelligence.native_statement_import, "_referenced_document", lambda refs: doc
+        intelligence.native_statement_import, "_referenced_document", lambda purpose, refs: (doc, False)
     )
     monkeypatch.setattr(
         intelligence, "classify", lambda *_: {"kind": "unknown", "members": []}
@@ -184,3 +184,26 @@ def test_exact_reference_conflicting_named_payer_is_reviewed(configured, scenari
     assert result["document"] == docs[0]
     assert result["reasons"]
     assert result["applicable"] == 0
+
+
+@pytest.mark.django_db
+def test_conflicting_remembered_payer_prevents_applying_exact_reference(configured, scenario, monkeypatch):
+    from apps.billing import payer_memory
+
+    _, docs, actor = scenario
+    receipt = native_reconciliation.record_receipt(
+        actor=actor,
+        source=SOURCE,
+        reference="fixture:remembered-conflict",
+        amount="100",
+        currency="EUR",
+        value_date="2026-05-08",
+    )
+    other_member = docs[1].billing_record.member_id
+    monkeypatch.setattr(payer_memory, "supported_members", lambda _: {other_member: 1})
+    result = intelligence.evaluate(receipt, "", docs[0].number_display)
+    assert result["classification"]["kind"] == "unknown"
+    assert result["document"] == docs[0]
+    assert result["applicable"] == 0
+    assert result["alternatives"] == []
+    assert not receipt.allocations.exists()

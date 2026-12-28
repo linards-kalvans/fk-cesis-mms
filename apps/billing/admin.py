@@ -297,14 +297,14 @@ class BillingRecordAdmin(admin.ModelAdmin):
     def change_view(self, request, object_id, form_url="", extra_context=None):
         """Expose delivery and recovery links to staff with the relevant capability."""
         from apps.billing import native_delivery
-        from apps.billing.native_issuance import configured_series
+        from apps.billing.native_issuance import local_series_scope
 
         extra_context = dict(extra_context or {})
         extra_context["native_delivery_allowed"] = bool(
             native_delivery.delivery_enabled()
             and native_delivery.user_can_deliver(request.user)
         )
-        extra_context["native_delivery_series"] = configured_series()
+        extra_context["native_delivery_series"] = local_series_scope()
         extra_context["native_recovery_documents"] = self._native_recovery_documents(
             request, object_id
         )

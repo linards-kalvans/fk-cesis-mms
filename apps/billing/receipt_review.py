@@ -15,6 +15,7 @@ from django.db.models import Max, Count
 from django.utils import timezone
 from django.utils.crypto import salted_hmac, constant_time_compare
 
+from apps.agreements.models import Agreement
 from apps.core.models import AuditEvent
 from . import (
     models as m,
@@ -69,6 +70,9 @@ def _version(actor):
                 last=Max("revoked_at"), consent=Max("created_at")
             ),
             m.BillingRecord.objects.aggregate(last=Max("updated_at")),
+            Agreement.objects.exclude(agreement_number__isnull=True).aggregate(
+                count=Count("pk"), last=Max("updated_at")
+            ),
             timezone.localdate(timezone=ZoneInfo("Europe/Riga")),
             actor.pk,
             bank.user_can_import(actor),
@@ -78,6 +82,7 @@ def _version(actor):
             settings.NATIVE_INVOICE_TEST_FIDAVISTA_KEYS,
             bank.statement_boundary_open(),
             settings.NATIVE_INVOICE_SERIES,
+            settings.NATIVE_INVOICE_ANNUAL_ROLLOVER,
             settings.W2_PAYER_KEY,
             settings.W2_EXCESS_MIN,
             settings.W2_EXCESS_RATIO,

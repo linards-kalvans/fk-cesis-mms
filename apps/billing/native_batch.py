@@ -99,6 +99,7 @@ REASON_LABELS: dict[str, str] = {
     "month_not_billable": "Mēnesis nav šī ieraksta maksājumu grafikā",
     "month_in_future": "Mēnesis vēl nav sasniegts",
     "record_schedule_unavailable": "Maksājumu grafiks nav pieejams",
+    "member_personal_id_missing": "Biedram nav norādīts personas kods. Papildiniet biedra datus un sagatavojiet jaunu priekšskatījumu.",
     "member_not_active": "Biedra dalība ir pārtraukta. Pārbaudiet iepriekšējās saistības atsevišķi.",
     "agreement_link_missing": "Nav sasaistes ar līgumu. Pārbaudiet saistības pirms izrakstīšanas.",
     "agreement_requires_review": "Saistītais līgums nav aktuāls un parakstīts. Pārbaudiet saistības.",

@@ -27,7 +27,8 @@ server, never from this form.
   <p class="sub">{{ document.series }} · {{ document.number_display }} · {{ document.covered_month }}</p>
 
   <div class="notice">
-    {% if smtp_preview %}Uz norādīto adresi tiks nosūtīts īsts e-pasts ar rēķina PDF (SMTP).
+    {% if year_changed %}Gadu mijā automātiskā piegāde apturēta pirms nosūtīšanas. Pārbaudiet vēsturi un, ja nepieciešams, slēdziet mēģinājumu. Par piegādi vienojieties atsevišķi.
+              {% elif smtp_preview %}Uz norādīto adresi tiks nosūtīts īsts e-pasts ar rēķina PDF (SMTP).
               {% elif smtp_attempt %}Šis ir īsta e-pasta piegādes mēģinājums (SMTP).
               {% elif corrected %}Rēķinam ir reģistrēta korekcija. Oriģinālo rēķinu vairs nevar nosūtīt.
               {% elif local_billing_enabled %}Rēķinu var nosūtīt uz verificētu vecāka e-pasta adresi.
@@ -60,7 +61,7 @@ server, never from this form.
     Sūtījums ir pieņemts. Tas nav apstiprinājums par reālu
     piegādi un nemaina maksājuma statusu.
   </div>
-  {% elif attempt.status == "rejected" %}
+  {% elif attempt.status == "rejected" and not year_changed %}
   <div class="notice">
     Sinks pierādīti noraidīja šo sūtījumu <strong>pirms</strong> pieņemšanas,
     tāpēc nekas netika pieņemts.
@@ -77,7 +78,7 @@ server, never from this form.
     zināms. Tas jāpārbauda manuāli; automātiska atkārtošana nav pieejama un
     sūtījums netiks atkārtots.
   </div>
-  {% elif attempt %}
+  {% elif attempt and not year_changed %}
   <div class="notice">
     Šis mēģinājums ir beidzies ar statusu „{{ attempt.status }}” un netiks
     automātiski atkārtots. Nezināmu iznākumu nevar uzskatīt par nepiegādātu.
