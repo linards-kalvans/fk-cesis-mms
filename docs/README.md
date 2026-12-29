@@ -10,6 +10,7 @@
 | Review an application, group or medical permit | [Staff operations](guides/staff-operations.md) · [Admin Hub and family centre](admin-hub.md) |
 | Import existing members | [CSV workflow](local-billing.md#existing-members-with-signed-external-agreements) · [Acceptance record](superpowers/plans/2026-12-23-existing-member-import.md#owner-acceptance) |
 | Prepare and sign an agreement | [Local PDFs](local-agreement-pdfs.md) · [Older agreements](legacy-agreement-archive.md) |
+| Preserve agreements and retire DocuSeal | [Production migration runbook](docuseal-production-retirement.md) |
 | Issue, deliver or correct invoices | [Local billing](local-billing.md) · [Correction details](reference/w2-native-corrections-design.md) · [TEST parent balances](reference/w2-parent-overview.md) |
 | Reconcile receipts and review exceptions | [Staff workflow](w2-dec-6-operations.md#staff-workflow) · [Matching and payer consent](w2-reconciliation-intelligence.md) |
 
