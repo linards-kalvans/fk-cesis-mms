@@ -1,14 +1,12 @@
 # Second club · independent agent handoff
 
-27 December 2026 · **Initial owner interview complete. M0 engineering discovery remains open.** The [decision register](../../decisions.md#platform-programme-decisions) contains Q01–Q81 and the [approved repository split](../../decisions.md#m0-repository-structure). The next agent can start the design work below without another questionnaire. M1 needs [W2 F2 readiness](../../w2-readiness.md#first-live-cycle-gates), design approval and explicit permission for the proposed work. Two-club deployment and acceptance remain pending.
+28 December 2026 · **[M0 architecture approved](../../decisions.md#m0-architecture-approval).** Preserve Q01–Q81 and the [host ownership rules](../../decisions.md#d03-environments-and-host-ownership). M1 requires [W2 F2 readiness](../../w2-readiness.md#first-live-cycle-gates) and explicit implementation permission. Two-club deployment and acceptance remain pending.
 
 ## Start here
 
 Copy the following brief to a fresh session in `fk-cesis-mms` on `dev`.
 
-> Read AGENTS.md and docs/superpowers/plans/2026-12-27-second-club-handoff.md. Continue M0 discovery for a second club. Start read-only. Compare current source and available operator evidence with the recorded revisions. Follow the owner decisions in docs/decisions.md. Keep the application in `fk-cesis-mms`, infrastructure in `fk-cesis` and shared monitoring and backups in `vps-monitoring`. Preserve FK Cēsis and prioritise W2.
->
-> Trace the parent sign-in page and its two email paths first. Return a dated configuration proposal (D01), hosting and recovery proposal (D03) and in-place adoption rehearsal plan (D07). Identify evidence gaps, owners and the smallest testable M1 change. Separate approved rules, proposals and observed behaviour. Leave implementation, infrastructure, private data, external services and Git history untouched.
+> Read AGENTS.md and this handoff. Start read-only. Check W2 status and the approved D01, D03 and D07 architecture. Reconcile maintainer interfaces, fixture versions and missing operational evidence. Keep permanent generic DEV and optional club DEV separate from PROD. Never place another club or test workload on the FK Cēsis production VPS. Preserve the approved repository split. Do not implement, deploy, access private data or change Git history without the applicable authority.
 
 1. Read [AGENTS.md](../../../AGENTS.md). Run `git status --short --branch`, `git log -5 --oneline`, `git diff --stat` and `git diff --cached --stat`. Inspect relevant diffs and untracked paths without printing sensitive data. The source review used `9ee1757`. Later commits `bbbacba` and `45aee23` cover [annual billing and discounts](../../w2-native-billing-delivery-plan.md), [DEV acceptance](../../acceptance/annual-billing-browser.md) and invoice wording. Check for further changes before freezing the compatibility baseline. Preserve unrelated work, local connection state, bank fixtures, archives and bundles.
 2. Check [priorities](../../roadmap.md), [delivery order](2026-12-23-documentation-and-platform-scope.md#delivery-sequence) and the [decision register](../../decisions.md#platform-programme-decisions). The [programme](../specs/2026-12-10-club-mms-productisation-programme-v0.2.md) owns workstream and scenario IDs. Its original W2 implementation prompt predates staff-run native billing.
@@ -17,7 +15,7 @@ Copy the following brief to a fresh session in `fk-cesis-mms` on `dev`.
 
 ## Immediate parallel work
 
-W2 takes priority. Flag the [payment terms discrepancy](../../w2-readiness.md#terms-to-reconcile-before-first-issuance), the infrastructure CI failure, actual relay and recovery evidence to their respective owners. The deployment report records **staged** production. A date, image, earlier LAN acceptance or approved first number does not grant live authority. Track F0–F3 only in [W2 readiness](../../w2-readiness.md#first-live-cycle-gates). M0 discovery can continue independently. After F2, authorised M1 work may overlap F3 if billing issues take priority.
+W2 takes priority. Flag the [payment terms discrepancy](../../w2-readiness.md#terms-to-reconcile-before-first-issuance), the infrastructure CI failure, actual relay and recovery evidence to their respective owners. The deployment report records **staged** production. A date, image, earlier LAN acceptance or approved first number does not grant live authority. Track F0–F3 only in [W2 readiness](../../w2-readiness.md#first-live-cycle-gates). Read-only M1 preparation can continue independently. After F2, authorised M1 work may overlap F3 if billing issues take priority.
 
 ## First trace and proposed first increment
 
@@ -29,11 +27,11 @@ A valid POST takes one of two paths in [account services](../../../apps/accounts
 
 ## Decision packet for M0
 
-### Prepare the next owner review
+### Follow-up after architecture approval
 
-Return three proposals. For each, include the recommended design, an alternative, the consequence of failure, evidence with revisions, unresolved dependencies and who must approve it. Mark missing measurements explicitly. Carry forward the approved rules and raise a new owner question only if the evidence exposes a material choice.
+Use the approved designs below to prepare verification. Escalate material deviations and keep operational approvals separate.
 
-1. **D01 · Configuration contract.** MMS and infrastructure agree on the [field map](../../organisation-configuration.md#field-mapping-worksheet), storage, precedence, defaults, effective dates, schema upgrades and shared valid and invalid examples. Specify initial application, replay, conflicting updates and interrupted adoption. Show how existing plans, groups, old links, drafts, published documents and financial history survive. Request owner approval before implementation.
+1. **D01 · Configuration contract.** MMS and infrastructure agree on the [field map](../../organisation-configuration.md#field-mapping-worksheet), storage, precedence, defaults, effective dates, schema upgrades and shared valid and invalid examples. Specify initial application, replay, conflicting updates and interrupted adoption. Show how existing plans, groups, old links, drafts, published documents and financial history survive. Confirm explicit permission for implementation.
 2. **D03 · Hosting and recovery.** Infrastructure maps each club’s route, web, worker, PostgreSQL container, storage, credentials, mail and backup to the instance. Propose limits for shared placement and criteria for moving a club to a dedicated VPS. Supply available measurements and a plan for testing contention, isolation, interruption, restore and release. Separate pre-test limits from results that need an authorised host. Owner and reviewer assess the proposal.
 3. **D07 · FK Cēsis adoption.** MMS and infrastructure prepare the [in-place rehearsal](../specs/2026-12-27-second-club-architecture.md#adopting-fk-cēsis) on populated synthetic A. Identify who pauses work, validates recovery and authorises resumption. Compare identifiers, keys, resource names, schedules, originals and balances. Measure downtime and establish the last safe rollback point. Production adoption needs W2 activation, a successful A10 and separate owner authority.
 
@@ -61,7 +59,7 @@ Return three proposals. For each, include the recommended design, an alternative
 | Step | Deliverable | Exit condition |
 | --- | --- | --- |
 | M0.1 · MMS | Reconcile source, templates, assets, migrations, mail, fixtures and operator overrides with the [worksheet](../../organisation-configuration.md#field-mapping-worksheet). | Every scoped field has type, owner, validation, precedence, default or required status, effective date and historical impact. List unknowns and ask only about material choices. |
-| M0.2 · joint design | Agree the D01 input and error examples, D03 resource map, release and backup interfaces, and the D07 in-place migration sequence. | Both maintainers can predict the same outcomes, including denial, conflict and interruption. Identify changes by repository. Collect the applicable design decisions. |
+| M0.2 · joint design | Agree the D01 input and error examples, D03 resource map, release and backup interfaces, and the D07 in-place migration sequence. | Both maintainers can predict the same outcomes, including denial, conflict and interruption. Identify changes by repository. Check consistency with the approved design. |
 | M0.3 · review | Freeze A and B fixtures, acceptance limits, failure scenarios and the first implementation scope. | Record decisions or explicit deferrals with owners. Before M1 confirm F2, the required approvals and permission for that slice. Leave pending host proofs for the rehearsal. |
 | M1.1 · MMS | Capture A on a populated synthetic database before introducing new configuration. Establish regression coverage and expected B failures. | Record passing A results, exact B gaps and immutable comparisons for A10. Preserve the baseline separately from the candidate. |
 | M1.2 · MMS and infrastructure | Add validation, stable identity, idempotent initialisation, version history and operator updates. Start visible changes with the access page above. | Invalid inputs cannot activate. Replays preserve approved settings and business records. Prove the scoped A01 and A05 behaviours before expanding the rollout. |

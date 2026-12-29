@@ -25,19 +25,29 @@ On 23 December 2026 the owner approved the current local invoice contents, inten
 
 ## Platform programme decisions
 
-D01–D07 below refer to the productisation programme. W2 uses its own DEC identifiers. The target is a managed youth sports club platform with FK Cēsis as its first club and compatibility reference. One maintained release with isolated instances per club is the proposed architecture. [Programme v0.2](superpowers/specs/2026-12-10-club-mms-productisation-programme-v0.2.md) · [Platform scope](superpowers/plans/2026-12-23-documentation-and-platform-scope.md)
+D01–D07 below refer to the productisation programme. W2 uses its own DEC identifiers. The target is a managed youth sports club platform with FK Cēsis as its first club and compatibility reference. One maintained release with isolated instances per club is the [approved architecture](#m0-architecture-approval). [Programme v0.2](superpowers/specs/2026-12-10-club-mms-productisation-programme-v0.2.md) · [Platform scope](superpowers/plans/2026-12-23-documentation-and-platform-scope.md)
 
 The initial M0 interview covered **81 questions** on 27 December 2026. Q01–Q81 identify the answers in interview order, grouped below by decision area. Each choice sets a design requirement. See the [agent handoff](superpowers/plans/2026-12-27-second-club-handoff.md#decision-packet-for-m0) for the remaining evidence and approvals. No implementation, live access or deployment follows from this interview.
 
 | ID | Owner decisions | Next review |
 | --- | --- | --- |
-| D01 · Organisation configuration | [Operator and staff responsibilities](#d01-configuration-ownership), [mail branding](#d01-queued-email-branding), [portal address changes](#d01-queued-portal-links), [drafts](#d01-registration-drafts), [sibling discounts](#d01-sibling-discounts) and [plan exclusions](#d01-billing-months). | MMS and infrastructure propose the versioned configuration contract for owner approval. |
+| D01 · Organisation configuration | [Operator and staff responsibilities](#d01-configuration-ownership), [mail branding](#d01-queued-email-branding), [portal address changes](#d01-queued-portal-links), [drafts](#d01-registration-drafts), [sibling discounts](#d01-sibling-discounts) and [plan exclusions](#d01-billing-months). | Maintainers agree the versioned interface and shared examples before implementation. |
 | D02 · Financial cutover | [Monthly deadlines](#d02-monthly-payment-deadlines) and [financial recovery target](#d02-financial-recovery-point). | Owner, operator and accountant reconcile terms and evidence through [W2 readiness](w2-readiness.md#first-live-cycle-gates). |
-| D03 · Deployment isolation | [Hybrid hosting](#d03-hybrid-hosting), [PostgreSQL per club](#d03-database-isolation), [recovery point](#d03-routine-data-recovery-point), [backup history](#d03-backup-history), [weekly tests](#d03-weekly-restore-tests), [alerts](#d03-backup-alerts) and [restoration time](#d03-service-restoration-time). | Infrastructure proposes resource budgets and placement from measurements. Owner and reviewer assess isolation and recovery. |
+| D03 · Deployment isolation | [Host ownership and environments](#d03-environments-and-host-ownership), [hybrid hosting](#d03-hybrid-hosting), [PostgreSQL per club](#d03-database-isolation), [recovery point](#d03-routine-data-recovery-point), [backup history](#d03-backup-history), [weekly tests](#d03-weekly-restore-tests), [alerts](#d03-backup-alerts) and [restoration time](#d03-service-restoration-time). | Infrastructure validates placement and provisional budgets against measurements. Owner and reviewer assess isolation and recovery. |
 | D04 · Document providers | [Template approval](#d04-agreement-templates), [pending PDFs](#d04-pending-agreement-pdfs), [signed originals](#d04-signed-agreement-recovery-point) and [OCR opt-in](#d04-ocr-per-club). | MMS verifies compatibility. Owner reviews provider changes and any new signing need. |
 | D05 · Privacy and security | [Retention](#d05-data-retention), [IDs](#d05-identity-document-collection), [staff roles](#d05-standard-staff-roles), [portraits](#d05-child-portraits), [medical permits](#d05-medical-permits), [deactivation](#d05-parent-account-deactivation), [routine support](#d05-routine-support-access) and [emergencies](#d05-emergency-access). | Owner obtains technical and professional review of collection, access, retention, recovery, controller and processor obligations and incident procedures before external data. |
 | D06 · Pilot and service terms | [Outage notices](#d06-service-outage-notices), [exports](#d06-full-club-data-exports), [subscription end](#d06-access-when-a-subscription-ends), [decommissioning](#d06-club-decommissioning) and [archive access](#d06-former-club-archives). | Owner uses pilot interviews and measured workload to decide features, pricing, support and service commitments. |
-| D07 · FK Cēsis adoption | [In-place migration](#d07-in-place-migration). | MMS and infrastructure propose a rehearsal. Production adoption needs separate owner approval after W2 activation and a successful rehearsal. |
+| D07 · FK Cēsis adoption | [In-place migration](#d07-in-place-migration). | MMS and infrastructure prepare A10 after authorisation. Production adoption needs separate owner approval after W2 activation and a successful rehearsal. |
+
+## M0 architecture approval
+
+**28 December 2026 · Approved by the project owner.** The approval covers the [second-club architecture](superpowers/specs/2026-12-27-second-club-architecture.md) reviewed against MMS `488412c`, including the [environment and ownership constraints](#d03-environments-and-host-ownership) below. This supplements Q01–Q81 and the 27 December repository decision.
+
+- **D01** — Versioned operator-managed configuration, transactional activation and preservation of historical business records.
+- **D03** — Independent deployments, ownership-aware placement, per-instance isolation, backup and recovery. Capacity limits remain provisional until measured.
+- **D07** — In-place adoption design and populated synthetic rehearsal with interruption, rollback and recovery checks.
+
+The approval covers design only. Maintainers still need to agree interface details. [W2 F2 readiness](w2-readiness.md#first-live-cycle-gates) and explicit implementation permission precede M1. Host use, deployment, live financial activity and customer onboarding require separate authority. Production adoption also requires W2 activation, successful A10 and owner approval of the execution and recovery plan.
 
 ## M0 repository structure
 
@@ -63,7 +73,7 @@ This keeps one route for configuration changes. Even routine updates require ope
 
 **Q03 · 27 December 2026 · The owner selected A for training groups.** Authorised club staff continue to create, rename, deactivate and merge groups and assign members in MMS. This lets clubs organise training without operator intervention. Preserve the [existing permissions](../apps/members/admin.py), including the delete permission required for a merge. Infrastructure updates must preserve groups and member assignments.
 
-The [bootstrap contract](organisation-configuration.md#proposed-bootstrap-contract) and implementation still require review.
+The [bootstrap contract](organisation-configuration.md#proposed-bootstrap-contract) illustrates the approved design. Its implementation still requires review.
 
 ## D01 queued email branding
 
@@ -137,9 +147,22 @@ This migration rule applies to existing FK Cēsis plans only. Reconcile agreemen
 
 The operator and accountant still need to review feasibility, independent evidence and the contingency for missing records under [W2 DEC-8](w2-recovery.md#dec-8-proposal-for-approval). A recovery point within four hours can still omit a numbered invoice or a completed payment. Reconcile the entire gap before resumption. Keep billing closed if event, original PDF or delivery evidence remains incomplete. This records a design choice only. It grants no live authority.
 
+## D03 environments and host ownership
+
+**28 December 2026 · Owner clarification and approval.** FK Cēsis currently has DEV and PROD instances on different hosts. Keep DEV and PROD hosts separate. A club can have multiple instances. A host may serve multiple instances only within its ownership, environment, isolation and capacity limits. This protects club-owned resources and keeps product development available independently of customer deployments.
+
+| Environment or host | Placement rule |
+| --- | --- |
+| Generic DEV | Maintain at least one permanent environment for development, automated tests and synthetic multi-club acceptance. Confirm the current DEV host’s ownership and permitted use before assigning shared workloads. |
+| Club-specific DEV | Optional, provisioned on demand for authorised configuration, migration rehearsals and acceptance. Keep it independent of the club’s PROD instance. |
+| FK Cēsis PROD | FK Cēsis owns this VPS. Reserve it exclusively for FK Cēsis production. Never place another club or a shared-host rehearsal there. |
+| Future commercial PROD | Prefer a VPS owned by the MMS service owner for paying clubs. Apply the hybrid policy below on eligible hosts. A dedicated service-owner or customer-owned host may be agreed separately. No purchase or placement is authorised here. |
+
+Infrastructure must check ownership and permitted workloads before mutation. Verify the [placement scenarios](acceptance/second-club.md#a08-lifecycle-drill) before accepting the design in operation.
+
 ## D03 hybrid hosting
 
-**Q04 · 27 December 2026 · The owner selected C.** Use a shared VPS by default. Offer a dedicated VPS for larger clubs or clubs with specific requirements. Each club keeps its own application, database, files, credentials and independently restorable backups in either arrangement.
+**Q04 · 27 December 2026 · The owner selected C.** Use a shared VPS by default within the [eligible commercial hosts](#d03-environments-and-host-ownership). Offer a dedicated VPS for larger clubs or clubs with specific requirements. Each club keeps its own application, database, files, credentials and independently restorable backups in either arrangement.
 
 Sharing keeps routine hosting costs down. A dedicated VPS can limit the impact of high resource use or a host outage on other clubs. Infrastructure should propose placement criteria based on measured load, isolation requirements and recovery needs. Record why each placement fits and reassess if those conditions change.
 
@@ -444,7 +467,7 @@ This decision selects the approach only. Production adoption requires W2 activat
 
 ## Record a programme decision
 
-27 December 2026 · The [M0 proposal](superpowers/specs/2026-12-27-second-club-architecture.md) and [review evidence](acceptance/m0-architecture-review.md) inform the [decision packet](superpowers/plans/2026-12-27-second-club-handoff.md#decision-packet-for-m0). The [local annual billing candidate](w2-native-billing-delivery-plan.md) is a separate W2 change outside the reviewed M0 baseline. MMS and infrastructure should complete the remaining D01 and D03 design and the D07 execution plan. Keep D02 financial authority in [W2 readiness](w2-readiness.md). Record scoped deferrals where a decision depends on rehearsal or pilot evidence.
+See the [M0 architecture approval](#m0-architecture-approval) and [review evidence](acceptance/m0-architecture-review.md). Keep D02 financial authority in [W2 readiness](w2-readiness.md).
 
 For each response update the status above and append a dated record with the following information.
 

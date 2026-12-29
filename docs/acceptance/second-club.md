@@ -130,7 +130,19 @@ For A01 simulate the public profile with debug off, the standard SMTP backend an
 
 ## A08 lifecycle drill
 
-Run only on an authorised disposable shared test host. Agree limits and evidence owners before the run. Under the [hybrid hosting policy](../decisions.md#d03-hybrid-hosting), report which loads fit the shared VPS and which require dedicated assessment. Record dedicated-host results separately if tested. Follow the [lifecycle design](../superpowers/specs/2026-12-27-second-club-architecture.md#lifecycle-contract-for-d03-and-d07). Record A availability, latency, worker progress and business state throughout each B operation. Distinguish intentional test work from unexpected writes.
+The [temporary FK Cēsis daily backup exception](../w2-readiness.md#release-evidence-rechecked-on-27-december-2026) applies to invoicing launch only. During M1, implement and verify the four-hour recovery point for FK Cēsis as well as the synthetic two-club scenarios. Record FK Cēsis operational evidence separately. Production changes require separate authority.
+
+Use disposable synthetic resources on authorised test hosts, including eligible generic DEV for the shared rehearsal. Never target FK Cēsis PROD. Represent protected hosts and production policies with synthetic inventory and blocked external services. [Host ownership rules](../decisions.md#d03-environments-and-host-ownership)
+
+| Placement exercise | Required result |
+| --- | --- |
+| Assign another club or a test workload to the simulated FK Cēsis production host. Repeat with unknown ownership or a DEV/PROD mismatch. | Reject before resource creation, route changes, secret exposure or other mutations. |
+| Deploy the same image digest for one fictional club on distinct simulated DEV and PROD hosts. | No source edits. Distinct instance IDs, routes, credentials, PostgreSQL, storage, queues and backup namespaces. No cross-environment access. |
+| Run A and B on generic DEV. Remove a temporary club DEV instance under separate test authority. | Generic DEV remains usable. Other instances, including simulated PROD, keep their data, jobs and routes. |
+| Restore a synthetic backup into an isolated DEV recovery target. | Require explicit source and target bindings. No production service credentials, outbound effects, restored job execution or production route takeover. |
+| Simulate loss of the commercial host. | The separate FK Cēsis production fixture remains reachable with unchanged state. |
+
+Agree limits and evidence owners before the run. Under the [hybrid hosting policy](../decisions.md#d03-hybrid-hosting), report which loads fit the shared VPS and which require dedicated assessment. Record dedicated-host results separately if tested. Follow the [lifecycle design](../superpowers/specs/2026-12-27-second-club-architecture.md#lifecycle-contract-for-d03-and-d07). Record A availability, latency, worker progress and business state throughout each B operation. Distinguish intentional test work from unexpected writes.
 
 | Phase | Exercise | Required result |
 | --- | --- | --- |

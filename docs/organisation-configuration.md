@@ -2,7 +2,7 @@
 
 This is the initial W1/W4 inventory for M0 discovery. It describes the application checkout and a proposed bootstrap contract. FK Cēsis is the compatibility reference. Verify the deployed profile with the operator before designing a migration. [Platform scope](superpowers/plans/2026-12-23-documentation-and-platform-scope.md)
 
-**[D01 ownership decision](decisions.md#d01-configuration-ownership) · 27 December 2026.** Only the infrastructure operator changes club configuration. Authorised club staff manage membership fee plans and training groups in MMS as business records. Business approval and the authority to apply configuration are separate. The storage and update mechanism is still proposed.
+**[D01 ownership decision](decisions.md#d01-configuration-ownership) · 27 December 2026.** Only the infrastructure operator changes club configuration. Authorised club staff manage membership fee plans and training groups in MMS as business records. Business approval and the authority to apply configuration are separate. The [28 December approval](decisions.md#m0-architecture-approval) covers versioned storage and transactional updates. The exact interface remains to be agreed.
 
 ## Current inventory
 
@@ -26,7 +26,9 @@ This is a candidate for joint review with the infrastructure repository. The exa
 
 ```yaml
 schema_version: 1
-instance_id: fictional-basketball
+instance_id: fictional-basketball-dev
+club_id: fictional-basketball
+environment: dev
 site_origin: https://basketball.example.invalid
 organisation:
   display_name: Fictional Basketball Club
@@ -40,6 +42,7 @@ policy:
   finance_profile_ref: synthetic-basketball-v1
 ```
 
+- Match the club, instance and environment to the [authorised host inventory](decisions.md#d03-environments-and-host-ownership). Each deployment has its own identity, even when the club is the same.
 - Validate the schema version, required fields and supported profiles before provisioning. Instance IDs and host routes must be unique in inventory. Treat instance identity as stable across updates.
 - Resolve database, storage, backup, release, email and secret references through operator inventory. Keep secret values, personal identifiers and production bank details outside the bootstrap file. Reject configuration writes from club-facing interfaces.
 - Apply validated, operator-supplied settings. Keep the approved configuration separate from mutable business records. Define precedence per field before adding a loader.

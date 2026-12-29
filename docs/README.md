@@ -1,6 +1,6 @@
 # Club MMS documentation
 
-**Planning review · 27 December 2026.** The application supports FK Cēsis membership and staff-run native billing. The next design task is organisation configuration and provisioning for a second club. [Start with the product overview](product.md).
+**28 December 2026.** The owner [approved the M0 architecture](decisions.md#m0-architecture-approval). W2 F2 readiness and explicit implementation permission precede M1. [Start with the product overview](product.md).
 
 ## Use the application
 
@@ -22,7 +22,7 @@
 | How do records, services and workers fit together? | [Architecture](architecture.md) · [Runtime contract](runtime-contract.md) |
 | Why was a choice made? | [Decision register](decisions.md) · [Detailed W2 decisions](w2-native-billing-delivery-plan.md) |
 | What is next? | [Second-club handoff](superpowers/plans/2026-12-27-second-club-handoff.md) · [Roadmap](roadmap.md) · [Transition scope](superpowers/plans/2026-12-23-documentation-and-platform-scope.md) · [Programme proposal](superpowers/specs/2026-12-10-club-mms-productisation-programme-v0.2.md) |
-| What did M0 find? | [Review evidence](acceptance/m0-architecture-review.md) · [Architecture proposal](superpowers/specs/2026-12-27-second-club-architecture.md) · [Organisation inventory](organisation-configuration.md) · [Two-club scenarios](acceptance/second-club.md) |
+| What did M0 find? | [Review evidence](acceptance/m0-architecture-review.md) · [Approved architecture](superpowers/specs/2026-12-27-second-club-architecture.md) · [Organisation inventory](organisation-configuration.md) · [Two-club scenarios](acceptance/second-club.md) |
 | What shipped or passed acceptance? | [Changelog](changelog.md) · [Acceptance matrix](acceptance/README.md) · [Historical evidence](archive/README.md) |
 | How do I develop and verify a change? | [Setup](../README.md) · [Project instructions](../AGENTS.md) · [Testing](testing.md) · [Local container smoke test](local-docker-smoke.md) |
 

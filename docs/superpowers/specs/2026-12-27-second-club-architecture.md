@@ -1,12 +1,12 @@
-# M0 architecture proposal for a second club
+# M0 architecture for a second club
 
-27 December 2026 · W1 organisation configuration, W4 provisioning and W7 safeguards. The owner approved the [repository structure](../../decisions.md#m0-repository-structure), [infrastructure-only configuration](../../decisions.md#d01-configuration-ownership) and [hybrid hosting](../../decisions.md#d03-hybrid-hosting). Isolation details and recovery design remain under review. [Next agent](../plans/2026-12-27-second-club-handoff.md) · [D01–D07 status](../../decisions.md#platform-programme-decisions) · [Evidence and limitations](../../acceptance/m0-architecture-review.md) · [Current architecture](../../architecture.md)
+27 December 2026 · W1 organisation configuration, W4 provisioning and W7 safeguards. The owner approved the [repository structure](../../decisions.md#m0-repository-structure), [infrastructure-only configuration](../../decisions.md#d01-configuration-ownership) and [hybrid hosting](../../decisions.md#d03-hybrid-hosting). [Architecture approved on 28 December 2026](../../decisions.md#m0-architecture-approval). Implementation and operational evidence remain pending. [Next agent](../plans/2026-12-27-second-club-handoff.md) · [D01–D07 status](../../decisions.md#platform-programme-decisions) · [Evidence and limitations](../../acceptance/m0-architecture-review.md) · [Current architecture](../../architecture.md)
 
-## Decision to make
+## Design objective
 
 Can a second youth sports club use the same release as FK Cēsis, with its own identity, agreements and fee policy, and be upgraded or recovered independently? Test that with a fictional basketball club before considering external data. Keep the existing server-rendered Django application, domain services, ORM broker and staff workflows. Keep the first profile Latvian. Require a second profile to work through supported inputs alone.
 
-The owner approved **two MMS repositories plus a shared monitoring and backup service**. The proposed deployment model uses one maintained image and one isolated deployment per club. Ship one release line. Pin an accepted digest per deployment so an operator can stage an upgrade on B while A runs the prior release. For the two-club comparison, both must run the same digest.
+The owner approved **two MMS repositories plus a shared monitoring and backup service**. The approved deployment model uses one maintained image and one isolated deployment per instance. Ship one release line. Pin an accepted digest per deployment so an operator can stage an upgrade on B while A runs the prior release. For the two-club comparison, both must run the same digest.
 
 ## Who owns what
 
@@ -29,6 +29,18 @@ A normal onboarding should need one protected inventory entry, provisioning of i
 
 Repository count cannot provide runtime isolation. Defer repository moves, renames, a control plane and shared-table tenancy. Separate databases avoid adding tenant selection to every query, file, message, task and admin action. The owner [chose one PostgreSQL container per club on shared hosts](../../decisions.md#d03-database-isolation). A single PostgreSQL instance would use less memory, but its cluster-wide dump and restore path would couple recovery across clubs.
 
+## Placement contract for D03
+
+Apply the [approved host policy](../../decisions.md#d03-environments-and-host-ownership) before considering available capacity. Maintain permanent generic DEV and optional club DEV on hosts separate from PROD. The FK Cēsis production VPS is exclusive to FK Cēsis. Prefer service-owner infrastructure for commercial hosting.
+
+| Inventory object | Binding |
+| --- | --- |
+| Club | Stable club identity shared by its authorised instances. Use fictional identities for synthetic profiles. |
+| Instance | Unique immutable instance ID, club ID, environment, purpose, assigned host and independent resource references. DEV and PROD for one club have different IDs. |
+| Host | Host ID, verified owner, allowed environments, workloads and club scope, plus measured capacity. |
+
+Before provisioning, updating, restoring or removing resources, match the requested instance to its registered host and scope. Reject missing or conflicting ownership, disallowed clubs and environment mismatches before any write. Sharing a release never implies sharing credentials, routes, databases, files, queues or backup namespaces. A temporary DEV instance can be retired independently. Keep the generic environment available.
+
 ## Instance boundary for D03
 
 `Host route → A web → A database and storage ← A worker`. Repeat independently for B. Each worker reads its own ORM queue and schedules. A club name or browser header must never select a database. Inventory binds an immutable ID to one environment and its resources before boot.
@@ -37,7 +49,7 @@ Repository count cannot provide runtime isolation. Defer repository moves, renam
 - **Former portal address.** While the operator retains verified control, configure the edge to redirect [previously sent ordinary portal links](../../decisions.md#d01-previously-sent-portal-links) to the same club’s fixed sign-in page at its current verified origin. Do not forward the old path, query or private data. Exclude sign-in tokens and verification endpoints. Keep the former host outside the application and remove its redirect before release or reassignment.
 - **Processes and data.** Give each club its own Compose project, networks, PostgreSQL container and persistent data volume, database and least-privilege role, web, worker, public media, private storage and temporary paths. Separate static assets by release. Restrict service credentials and mounts to that instance. Keep application containers away from host management interfaces. Private files stay behind authorised, audited access.
 - **Side effects.** Isolate mail identities and credentials, OCR and other provider access, counters, scheduled tasks, logs, alerts, storage and backup keys. Enforce egress outside Django as well as in settings. Make staged, staff issuance, manual delivery and scheduled delivery distinct states. [Current switches](../../runtime-contract.md#native-billing) apply to FK Cēsis. A new profile must start closed.
-- **Host choice.** Use a shared VPS by default, with a dedicated VPS available for larger clubs or specific requirements. Projects on a shared VPS share host administration, kernel, storage pressure and outages. Budget CPU, RAM, disk, I/O, database connections, queue lag, backup window and A response times during concurrent B PDF generation, imports, backup, upgrade and restore. Apply the four-hour recovery point objective for routine data. Agree remaining capacity limits with the owner before testing. If isolation or capacity falls short, assess dedicated placement or defer onboarding. W4 still requires a successful shared-host rehearsal. No capacity or availability promise exists.
+- **Host choice.** On eligible commercial hosts use a shared VPS by default, with a dedicated VPS available for larger clubs or specific requirements. Projects on a shared VPS share host administration, kernel, storage pressure and outages. Budget CPU, RAM, disk, I/O, database connections, queue lag, backup window and A response times during concurrent B PDF generation, imports, backup, upgrade and restore. Apply the four-hour recovery point objective for routine data. Agree remaining capacity limits with the owner before testing. If isolation or capacity falls short, assess dedicated placement or defer onboarding. W4 still requires a successful shared-host rehearsal. No capacity or availability promise exists.
 - **Shared resources.** Use a short shared lock for route changes and inventory uniqueness. Validate the entire candidate routing configuration, publish atomically and retain the prior valid routes on failure. Use a separate per-instance lock for backup, release, recovery and configuration. Do not pause all clubs for B's maintenance.
 
 ## Application boundary for D01
@@ -176,6 +188,8 @@ Route backup failures, stale or missing recovery points and failed or missed wee
 For a confirmed service outage, the infrastructure operator identifies the affected clubs and manually notifies only [each club’s designated contact](../../decisions.md#d06-service-outage-notices). Keep contact details protected and available independently of the affected instance. The operator must be able to send a club-specific notice while the portal and workers are offline. Monitoring sends no automatic club notices. If the contact is missing, flag the gap to the operator without sending a wider notice.
 
 When the latest verified backup is more than four hours old, [alert the operator and continue authorised operations](../../decisions.md#d03-backup-alerts) on the running instance. Mark the recovery target as missed. Backup age alone must never trigger read-only mode or suspend billing. Preserve all [financial and recovery controls](../../../apps/billing/controls.py) even when a fresh backup arrives. Restored instances remain subject to the separate recovery procedure.
+
+Before resumption, verify independently durable evidence of current access revocations, grants, subscription cutoff, retention, deletions, origin and financial holds. Record safety changes independently before acknowledgement or otherwise prove complete history. Invalidate restored sessions, links and codes. Missing, stale or incomplete evidence keeps access closed.
 
 Before recovery cutover, durably fence the **original** instance, including its credentials, jobs, ingress and egress. Prove it stays closed across reboot even if it returns unexpectedly. Authorise at most one writer set against a verified target and recovery point. If exclusivity cannot be proved, keep both closed. Never restart a restored queue as a shortcut to recovery.
 
