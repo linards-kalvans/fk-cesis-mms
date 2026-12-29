@@ -57,3 +57,13 @@ For automated regression checks in an isolated environment, follow [testing](../
 ```bash
 W2_STRICT_ACCEPTANCE=1 uv run pytest -q tests/admin_hub/test_season_renewal.py tests/billing/test_unsigned.py tests/acceptance/test_season_renewal_browser.py
 ```
+
+## Results on 29 December 2026
+
+The owner reported that acceptance tests passed for DEV revision `8f705cb`. The independent QA report matched the shared HTTPS Hub and the disposable checkout to [GitHub Actions run 124](https://github.com/linards-kalvans/fk-cesis-mms/actions/runs/52575328100). All four sections passed on the disposable PostgreSQL 18 copy with both migrations applied, synthetic data and isolated email.
+
+- The strict regression suite passed all 22 tests without skips. Two additional automated browser walkthroughs passed at 1440 × 900 and 390 × 844. Signing and audit screens used desktop width. There was no human visual review.
+- The all-member preview showed five eligible members totaling €2,250. U10 showed three totaling €1,250. A changed roster invalidated confirmation. Two submissions created only three records, increasing the count from three to six. Prior payments, balances and PDF bytes stayed unchanged.
+- Issuance was blocked until separate approval with a reason. The audit entry identified the actor and linked records. One €50 January invoice increased the document count from one to two. Replay and later signing preserved the PDF. Delivery attempts stayed at zero. A 2028 record did not inherit approval.
+
+Shared DEV checks covered the revision, stylesheet, navigation and page width only. QA left the instance unchanged because the fixture was incomplete and migration state, delivery history and mail isolation could not be verified there. Confirm mail isolation before any shared DEV writes. These results grant no deployment or live billing approval.
