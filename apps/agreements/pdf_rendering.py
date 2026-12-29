@@ -145,26 +145,24 @@ def render_shadow_pdf(snapshot: dict, *, template_version: str) -> bytes:
 # The shadow renderer above stays comparison-only and is never reused here.
 # ---------------------------------------------------------------------------
 
-PRODUCTION_TEMPLATE_VERSION = "v1-2026-11"
+PRODUCTION_TEMPLATE_VERSION = "v2-2027-01"
 
-# Immutable identity of production template version ``v1-2026-11``. A version
+# Immutable identities of the production templates. A version
 # names exact bytes: any content or asset change requires a new version rather
 # than an in-place edit. Rendering validates these digests and then renders the
 # verified bytes, so a drifted file fails closed instead of silently shipping a
 # different document.
 #
-# Asset sources/licenses for this version:
-#   * ``v1_2026_11.html`` / ``v1_2026_11.css`` — in-repo, project-authored
-#     documents; the wording is club-approved and must not be edited in place.
+# Asset sources/licenses:
+#   * Versioned HTML and CSS are project-authored and club-approved. Both
+#     versions use the same pinned ``v1_2026_11.css`` layout.
 #   * ``v1_2026_11_fonts/DejaVuSans*.ttf`` — Debian ``fonts-dejavu-core`` and ``fonts-dejavu-mono``
 #     2.37-8 (DejaVu Fonts license, a permissive Bitstream Vera derivative),
 #     vendored byte-for-byte so rendering never depends on host font packages.
 #     The upstream license and the package/source note ship alongside them in
 #     that directory.
 #   * ``fk-cesis-logo.png`` — club-owned logo in ``static/img/``.
-# Multi-version map restructuring is deferred until a second version exists.
-PRODUCTION_ASSET_DIGESTS: dict[str, str] = {
-    "v1_2026_11.html": "9ba17809ca876b8fa15e21b09c982a2ebdac0311e592f899a3e769c7a37ae128",
+_SHARED_2026_ASSET_DIGESTS = {
     "v1_2026_11.css": "4d41f58019528d76db7e1720ac456894ab9a41ff521de7cae100678e2b6188fb",
     "DejaVuSans.ttf": "ae7b7855e115a5966d8b1b3f80f254ccc117ec86f9965e202ee2940453837280",
     "DejaVuSans-Bold.ttf": "5c1247acef7f2b8522a31742c76d6adcb5569bacc0be7ceaa4dc39dd252ce895",
@@ -172,16 +170,32 @@ PRODUCTION_ASSET_DIGESTS: dict[str, str] = {
     "fk-cesis-logo.png": "aeb1a361a28615d7dc0df0eb83377c881e8a62f8b75efc3745eef4ae0abe8244",
 }
 
+_PRODUCTION_ASSET_DIGESTS = {
+    "v1-2026-11": {
+        "v1_2026_11.html": "9ba17809ca876b8fa15e21b09c982a2ebdac0311e592f899a3e769c7a37ae128",
+        **_SHARED_2026_ASSET_DIGESTS,
+    },
+    "v2-2027-01": {
+        "v2_2027_01.html": "36ef9d3576a8d8a2db94df1741c0ac2dd16fba714864115c7fb8e044ae9d55e4",
+        **_SHARED_2026_ASSET_DIGESTS,
+    },
+}
+
 _FONT_ASSETS = ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSansMono-Bold.ttf")
 _LOGO_ASSET = "fk-cesis-logo.png"
 _BUNDLED_FONTS_DIRNAME = "v1_2026_11_fonts"
 
 
-def _production_assets() -> dict[str, Path]:
+def _template_filename(template_version: str) -> str:
+    return template_version.replace("-", "_") + ".html"
+
+
+def _production_assets(template_version: str) -> dict[str, Path]:
     base = Path(settings.BASE_DIR)
     fonts = base / "apps/agreements/pdf_assets" / _BUNDLED_FONTS_DIRNAME
+    html = _template_filename(template_version)
     return {
-        "v1_2026_11.html": base / "templates/agreements/pdf/v1_2026_11.html",
+        html: base / "templates/agreements/pdf" / html,
         "v1_2026_11.css": base / "apps/agreements/pdf_assets/v1_2026_11.css",
         "DejaVuSans.ttf": fonts / "DejaVuSans.ttf",
         "DejaVuSans-Bold.ttf": fonts / "DejaVuSans-Bold.ttf",
@@ -190,19 +204,22 @@ def _production_assets() -> dict[str, Path]:
     }
 
 
-def _verified_production_assets() -> dict[str, bytes]:
+def _verified_production_assets(template_version: str) -> dict[str, bytes]:
     """Read every production asset and require its pinned digest.
 
     Fails closed for a missing file or any byte drift: an unknown version is
     never rendered with substitute content.
     """
+    digests = _PRODUCTION_ASSET_DIGESTS.get(template_version)
+    if digests is None:
+        raise ValueError("unknown_template")
     verified: dict[str, bytes] = {}
-    for name, path in _production_assets().items():
+    for name, path in _production_assets(template_version).items():
         try:
             data = path.read_bytes()
         except OSError:
             raise RuntimeError("asset_unavailable") from None
-        if hashlib.sha256(data).hexdigest() != PRODUCTION_ASSET_DIGESTS[name]:
+        if hashlib.sha256(data).hexdigest() != digests[name]:
             raise RuntimeError("asset_digest_mismatch")
         verified[name] = data
     return verified
@@ -212,9 +229,7 @@ def agreement_renderer_provenance(template_version: str) -> dict:
     """Return the immutable identity of a production template version."""
     from weasyprint.text.ffi import pango
 
-    if template_version != PRODUCTION_TEMPLATE_VERSION:
-        raise ValueError("unknown_template")
-    assets = _verified_production_assets()
+    assets = _verified_production_assets(template_version)
     # ``pango_version()`` returns an integer encoded as major*10000+minor*100+micro.
     raw_pango = int(pango.pango_version())
     return {
@@ -241,11 +256,9 @@ def render_agreement_pdf(snapshot: dict, *, template_version: str) -> bytes:
     from weasyprint.text.fonts import FontConfiguration
     from weasyprint.urls import FatalURLFetchingError
 
-    if template_version != PRODUCTION_TEMPLATE_VERSION:
-        raise ValueError("unknown_template")
     snapshot = validate_snapshot(snapshot)
-    assets = _verified_production_assets()
-    html_source = assets["v1_2026_11.html"].decode("utf-8")
+    assets = _verified_production_assets(template_version)
+    html_source = assets[_template_filename(template_version)].decode("utf-8")
     css_source = assets["v1_2026_11.css"].decode("utf-8")
 
     with tempfile.TemporaryDirectory(prefix="agreement-pdf-") as directory:

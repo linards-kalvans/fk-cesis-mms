@@ -16,7 +16,7 @@ from django.core.exceptions import ImproperlyConfigured
 from pathlib import Path
 
 from apps.billing.club import SWEDBANK_IBAN
-from apps.billing.test_contract import LOCAL_SERIES_PATTERN
+from apps.billing.test_contract import ANNUAL_SERIES_PATTERN, LOCAL_SERIES_PATTERN
 from fk_cesis_mms.w2_config import load_test_config, reconciliation_thresholds
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -446,6 +446,11 @@ def _w2_switch(name: str, *, default: bool = False) -> bool:
 
 
 LOCAL_BILLING_ENABLED = _w2_switch("LOCAL_BILLING_ENABLED")
+NATIVE_INVOICE_ANNUAL_ROLLOVER = _w2_switch("NATIVE_INVOICE_ANNUAL_ROLLOVER")
+if NATIVE_INVOICE_ANNUAL_ROLLOVER and (
+    not LOCAL_BILLING_ENABLED or not ANNUAL_SERIES_PATTERN.fullmatch(NATIVE_INVOICE_SERIES.strip())
+):
+    raise ImproperlyConfigured("Annual invoice rollover requires local billing and a PREFIX-YYYY opening series")
 W2_NATIVE_ONLY = _w2_switch("W2_NATIVE_ONLY")
 W2_RECOVERY_REQUIRED = _w2_switch("W2_RECOVERY_REQUIRED")
 W2_FINANCIAL_PAUSED = _w2_switch("W2_FINANCIAL_PAUSED")

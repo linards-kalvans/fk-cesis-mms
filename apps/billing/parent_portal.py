@@ -103,7 +103,7 @@ def parent_native_deliveries(account: ParentAccount) -> list[dict[str, Any]]:
         .order_by("-issue_date", "-pk")
     )
     if local:
-        documents = documents.filter(series=native_issuance.configured_series())
+        documents = documents.filter(series__in=native_issuance.local_series_scope())
     else:
         documents = documents.filter(
             delivery_attempt__status=NativeInvoiceDeliveryAttempt.Status.ACCEPTED,

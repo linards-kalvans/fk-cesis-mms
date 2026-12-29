@@ -393,7 +393,7 @@ def _eligibility_error(
         return "series_unavailable"
     if (
         not native_issuance.series_allowed(document.series)
-        or document.series != series
+        or (not settings.LOCAL_BILLING_ENABLED and document.series != series)
     ):
         return "wrong_series"
     if document.currency != receipt.currency:

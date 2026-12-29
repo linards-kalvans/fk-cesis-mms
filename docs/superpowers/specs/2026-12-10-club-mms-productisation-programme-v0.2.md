@@ -30,7 +30,7 @@ The core value proposition is reducing administrative work: registration, member
 - Retain the application's existing open-source licence, subject to licence verification. Charge for the managed service rather than source access.
 - Subscription revenue, preferably annual billing where customers accept it; standard paid onboarding if required. Do not become a payment intermediary or provide outsourced bookkeeping.
 - Minimise mandatory external integrations and vendor-specific dependencies. Keep optional provider adapters and preserve current production workflows until replacements are validated.
-- Club staff manage club data and routine settings; the operator manages infrastructure, security and releases. Parents normally obtain support through their club, not the service operator.
+- Club staff manage club data. Under the [27 December D01 decision](../../decisions.md#d01-configuration-ownership), the operator manages all club settings, infrastructure, security and releases. Parents normally obtain support through their club, not the service operator.
 - Initial customer target: 10–30 clubs; no customer-specific development obligation. Pricing is a commercial hypothesis, not a technical requirement.
 
 ### 1.2 Maintenance budget (targets to validate, not SLAs)
@@ -43,8 +43,10 @@ The core value proposition is reducing administrative work: registration, member
 | Routine operator support | <15 min per club/month, averaged over a quarter |
 | Shared routine infrastructure maintenance | <3 hours/month |
 | Supported production releases | One current release plus temporary staged rollout versions |
-| Recovery point objective (initial proposal) | 24 hours; reassess for financial records and documents |
-| Recovery time objective (initial proposal) | 4–8 hours, subject to tested restore and incident arrangements |
+| Routine data recovery point objective | [Four hours per club](../../decisions.md#d03-routine-data-recovery-point). |
+| Signed agreement recovery point objective | [Four hours per club](../../decisions.md#d04-signed-agreement-recovery-point). Verify signed originals and report missing uploads. |
+| Financial recovery point objective | [Four hours per club](../../decisions.md#d02-financial-recovery-point) selected by the owner. Operator and accountant review remains open. |
+| Service recovery time objective | [Within 24 hours of the outage](../../decisions.md#d03-service-restoration-time), pending a timed rehearsal |
 
 Measure active operator time, elapsed time, ticket volume and incident time separately. Security updates and exceptional incidents must not be hidden inside the routine-support metric. Review targets after pilots. Do not promise contractual SLAs before validation.
 
@@ -71,9 +73,9 @@ flowchart TD
   BS --> R
 ```
 
-Separate logical databases and roles may share a PostgreSQL server. Enforce least privilege, unique application secrets, explicit host routing, isolated networks/storage permissions, and bounded resource use. A shared VPS remains a common failure and security domain; use dedicated hosts where risk requires it. Evaluate actual memory, CPU, disk and backup overhead before establishing host density.
+Under the [27 December D03 decision](../../decisions.md#d03-database-isolation), clubs on a shared VPS each use a separate PostgreSQL container with an independent data volume, database and role. Enforce least privilege, unique application secrets, explicit host routing, isolated networks/storage permissions, and bounded resource use. A shared VPS remains a common failure and security domain; use dedicated hosts where risk requires it. Evaluate actual memory, CPU, disk and backup overhead before establishing host density.
 
-**Configuration ownership:** operator-owned deployment settings/secrets; application-maintained locale and policy defaults; authorised club-admin settings. Explicitly document where each setting lives, how it is validated, and which changes affect existing records. No secrets in admin configuration exports or Git plaintext. Do not introduce a fleet control-plane web application initially; inventory, existing Ansible tooling and a thin command interface should suffice.
+**Configuration ownership.** The infrastructure operator applies club settings and controls deployment configuration and secrets. The application maintains locale and policy defaults. Explicitly document where each setting lives, how it is validated, and which changes affect existing records. No secrets in admin configuration exports or Git plaintext. Do not introduce a fleet control-plane web application initially; inventory, existing Ansible tooling and a thin command interface should suffice.
 
 ## 3. Workstreams
 
@@ -127,7 +129,7 @@ Extend the existing deployment structure to manage an inventory of club instance
 
 **Primary:** infrastructure; application instrumentation where necessary. **Depends on:** W4 lifecycle contract. **Priority:** P1 after W2; minimum billing health, backup and recovery controls are P0 for W2. Automate further based on measured toil.
 
-Define health signals (web, worker, jobs, failed notifications, billing, backup freshness, disk and certificate expiry), useful alerts with escalation, off-site backup policy, automated isolated restore drills and release rollout. Define redacted logs/metrics, runbooks, patch cadence, rollback or forward-recovery strategy, and recovery checks. Application-level health must detect critical job failure, not merely HTTP availability. Ensure tested backups include DB, private files and necessary configuration/key recovery without leaking secrets. A migration may make image rollback unsafe; preflight and recovery strategy must account for this.
+Define health signals (web, worker, jobs, failed notifications, billing, backup freshness, disk and certificate expiry), useful alerts with escalation, off-site backup policy, [weekly automated isolated restore tests for each club](../../decisions.md#d03-weekly-restore-tests) and release rollout. Send [backup and restore test alerts](../../decisions.md#d03-backup-alerts) only to the infrastructure operator. If the latest verified backup is over four hours old, record the missed target and continue otherwise authorised operations. Preserve existing holds. Define redacted logs/metrics, runbooks, patch cadence, rollback or forward-recovery strategy, and recovery checks. Application-level health must detect critical job failure, not merely HTTP availability. Ensure tested backups include DB, private files and necessary configuration/key recovery without leaking secrets. A migration may make image rollback unsafe; preflight and recovery strategy must account for this.
 
 Hermes may summarise redacted metrics, triage alerts, and propose remediation for approval. Deterministic monitoring and scheduled jobs remain authoritative; an LLM must not be required for backups, health checks or safe deployment. No unrestricted production access, customer personal data or autonomous destructive actions.
 
@@ -137,15 +139,24 @@ Hermes may summarise redacted metrics, triage alerts, and propose remediation fo
 
 **Primary:** both repositories and operator procedures. **Depends on:** W1, W4, basic W5. **Priority:** P2.
 
-Define standard intake, club settings checklist, initial admin invitation, validated import with dry-run and error report, configuration preview, smoke tests, training material and support boundaries. Define operator/club responsibilities, customer export, cancellation, retention and deletion (including backup expiry), subscription invoicing and incident communication. Use manual administrative workflows first if volume is low; automate repeatable toil, not a speculative self-service customer portal.
+Define standard intake, club settings checklist, initial admin invitation, validated import with dry-run and error report, configuration preview, smoke tests, training material and support boundaries. Define operator and club responsibilities, subscription invoicing and incident communication. Start with manual administration where volumes are low. Automate repeated work as demand becomes clear.
 
-**Acceptance gate:** an unfamiliar club admin can onboard and perform routine operations using documentation; the operator records actual onboarding time. Export/decommission rehearsal demonstrates complete portable data and no effect on other clubs. Commercial terms are approved separately.
+- The operator manually sends [confirmed outage notices](../../decisions.md#d06-service-outage-notices) to each affected club’s designated contact.
+- For [full club exports](../../decisions.md#d06-full-club-data-exports), the operator verifies the authorised representative’s request and transfers CSV and JSON securely outside MMS using encryption. Include documents only on explicit request.
+- [Subscription end](../../decisions.md#d06-access-when-a-subscription-ends) cuts off staff and parent access and stops unsent club email. Allow 30 days for final export requests. The operator can complete a timely request afterwards.
+- The operator [starts decommissioning manually](../../decisions.md#d06-club-decommissioning) after the window closes, timely requests are resolved and retention is covered. Keep required records in a [dedicated encrypted archive](../../decisions.md#d06-former-club-archives) per former club. The MMS service owner approves each retrieval and the operator records the outcome. Continue nightly deletion of eligible records and independent backup expiry.
+
+**Acceptance gate:** an unfamiliar club admin can onboard and perform routine operations using documentation; the operator records actual onboarding time. The export and decommissioning rehearsal demonstrates complete portable data within the verified request’s scope and no effect on other clubs. Commercial terms are approved separately.
 
 ### W7 — Security, privacy and quality assurance (cross-cutting)
 
 **Primary:** shared responsibility; each workstream owns its controls. **Priority:** P0 throughout.
 
-Verify licence/dependency inventory, role and permission model, database and storage boundaries, secrets management, authentication, privileged operator access and MFA where supported, vulnerability scanning, secure update process, retention/minimisation and audit logging. Establish data processor/controller roles, subprocessor list, contract and incident procedures with legal review before commercial launch. Evaluate necessity of identity documents, medical data and OCR; avoid collecting or exposing them by default absent a valid purpose. Use synthetic data for dev/test/agent tasks; production secrets and real child records must not enter agent prompts, fixtures or logs.
+Verify licence/dependency inventory, role and permission model, database and storage boundaries, secrets management, authentication, privileged operator access and MFA where supported, vulnerability scanning, secure update process, retention/minimisation and audit logging.
+
+Require [explicit club approval for each routine support case](../../decisions.md#d05-routine-support-access), limit the operator’s access to the approved scope and period and audit each access. Any staff member with Club Administration in the affected club can approve read-only access and each correction separately. For [critical outages or data corruption](../../decisions.md#d05-emergency-access), the operator may access affected records for recovery without prior club approval. Audit each access and notify the affected club afterwards. Preserve financial and recovery holds.
+
+Establish data processor/controller roles, subprocessor list, contract and incident procedures with legal review before commercial launch. Evaluate necessity of identity documents, medical data and OCR; avoid collecting or exposing them by default absent a valid purpose. Use synthetic data for dev/test/agent tasks; production secrets and real child records must not enter agent prompts, fixtures or logs.
 
 Testing philosophy: define a finite acceptance suite before coding; browser tests for user workflows, API/integration tests for boundary and failure behaviour, focused unit/property tests for money, permissions, dates and invariants. Use controlled clock, deterministic fixtures/stubs and repeatable isolated environments. Keep provider live-contract checks separate from normal CI. Test actual production-like deployment, not just mocked application paths. No arbitrary coverage percentage; retain existing valuable tests. Never weaken assertions to make a task pass.
 
@@ -203,7 +214,7 @@ Use existing FK Cēsis defaults in a synthetic regression fixture, plus a fictio
 | A02 | Parent registers two children and receives club-specific agreements | browser |
 | A03 | Billing calendar/discounts and child-specific invoices are correct; rerun is idempotent | browser + finance domain/integration |
 | A04 | Bank import, partial allocation, exception, reversal and export agree | browser + integration |
-| A05 | Authorised admin edits club settings; historical issued documents remain unchanged | browser + integration |
+| A05 | Operator updates club settings. Staff changes are denied and historical documents remain unchanged. | operator + browser + integration |
 | A06 | Parent/coach/admin access limited; no cross-club document or DB access | negative security + deployment |
 | A07 | Failure/retry of email/OCR/provider does not lose or duplicate records | integration + relevant browser journey |
 | A08 | New club provisioning, upgrade and restore leave the first club unaffected | real test-host lifecycle |

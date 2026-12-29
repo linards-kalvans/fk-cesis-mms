@@ -9,6 +9,7 @@ from apps.billing import native_delivery as delivery
 from apps.billing.controls import blocked_reason
 from apps.billing.models import NativeInvoiceCorrection
 from apps.billing.native_delivery_batch import documents
+from apps.billing.native_issuance import configured_series
 
 
 def operator():
@@ -25,7 +26,8 @@ def operator():
 
 def candidates():
     return documents("unsent").filter(
-        created_at__lte=timezone.now(), voided=False,
+        # Prior years remain available for explicit staff delivery only.
+        series=configured_series(), created_at__lte=timezone.now(), voided=False,
     ).exclude(corrections__kind=NativeInvoiceCorrection.Kind.CREDIT)
 
 
@@ -54,7 +56,7 @@ def send_one(document_id: int, operator_id: int, fingerprint: str) -> str:
     if doc is None:
         return "held"
     try:
-        attempt, _ = delivery.deliver(doc, actor=actor, expected_fingerprint=fingerprint)
+        attempt, _ = delivery.deliver(doc, actor=actor, expected_fingerprint=fingerprint, scheduled=True)
     except delivery.DeliveryRejected:
         return "held"
     return str(attempt.status)

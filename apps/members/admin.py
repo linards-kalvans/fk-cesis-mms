@@ -322,7 +322,7 @@ class GuardianAdmin(admin.ModelAdmin):
         guardian = get_object_or_404(
             Guardian.objects.select_related("parent_account"), pk=guardian_id
         )
-        from apps.billing import native_corrections
+        from apps.billing import native_corrections, native_issuance
 
         family_corrections = (
             settings.LOCAL_BILLING_ENABLED and native_corrections.corrections_enabled()
@@ -354,7 +354,7 @@ class GuardianAdmin(admin.ModelAdmin):
             ),
             "hub": build_family_hub_context(
                 guardian, billing_setup_errors=billing_setup_errors,
-                correction_series=settings.NATIVE_INVOICE_SERIES if family_corrections else "",
+                correction_series=native_issuance.local_series_scope() if family_corrections else (),
             ),
             "opts": self.model._meta,
         }

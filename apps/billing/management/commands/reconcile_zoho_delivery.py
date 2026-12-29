@@ -13,7 +13,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db.models.functions import Coalesce
 
 from apps.billing.models import NativeInvoiceDeliveryAttempt as Attempt
-from apps.billing.native_issuance import configured_series
+from apps.billing.native_issuance import configured_series, local_series_scope
 
 RIGA = ZoneInfo("Europe/Riga")
 MESSAGE_ID = re.compile(r"mms-[0-9a-f]{32}@[^@<>\s]+")
@@ -78,7 +78,7 @@ class Command(BaseCommand):
         attempts = Attempt.objects.annotate(
             reserved=Coalesce("reserved_at", "created_at")
         ).filter(
-            document__series=configured_series(), reserved__gte=start, reserved__lt=stop
+            document__series__in=local_series_scope(), reserved__gte=start, reserved__lt=stop
         ).order_by("pk").values_list("pk", "document_id", "status", "smtp_message_id")
         rows = []
         for pk, document_id, app, identifier in attempts.iterator():

@@ -114,11 +114,15 @@ def test_browser_bank(live_server, context, settings):
     settings.NATIVE_INVOICE_TEST_REGISTER_ENABLED = True
     client = Client()
     client.force_login(context)
-    number = make_document().number_display
+    document = make_document()
+    number = document.number_display
     with chromium_session() as browser:
         for width, height in ((1440, 900), (390, 844)):
             raw = statement(
-                transaction(str(width), "125.00").replace("TEST-W2-001", number)
+                transaction(str(width), "125.00").replace(
+                    "TEST-W2-001",
+                    f"{number} Treniņu maksa — {document.member_name} p.k. 010100-00000 (2026-05)",
+                )
             )
             file = dict(name="synthetic.xml", mimeType="application/xml", buffer=raw)
             ctx = browser.new_context(viewport={"width": width, "height": height})
@@ -139,6 +143,8 @@ def test_browser_bank(live_server, context, settings):
             ]
             page.locator("#d7-statement").set_input_files(file)
             page.get_by_role("button", name="Priekšskatīt").click()
+            suggestion = page.locator(f'[data-d7-suggestion-document="{document.pk}"]')
+            assert suggestion.inner_text() == number
             form = page.locator('form[data-d7-form="confirm"]')
             form.locator("[name=reviewed]").check()
             assert form.locator("[name=statement]").is_hidden()

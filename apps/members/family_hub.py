@@ -248,7 +248,7 @@ def build_family_queue_rows() -> list[_QueueRow]:
 def build_family_hub_context(
     guardian: "Guardian",
     billing_setup_errors: dict[int, str] | None = None,
-    correction_series: str = "",
+    correction_series: tuple[str, ...] = (),
 ) -> dict[str, object]:
     """Return the full per-family hub context."""
     from apps.billing.models import MembershipPlan
@@ -329,7 +329,7 @@ def build_family_hub_context(
         for document in NativeInvoiceDocument.objects.filter(
             billing_record__member__guardian=guardian,
             billing_record__status=BillingRecord.Status.CONFIRMED,
-            series=correction_series,
+            series__in=correction_series,
         ).only("pk", "billing_record_id", "series", "number", "covered_month").order_by("-covered_month"):
             documents.setdefault(document.billing_record_id, []).append(document)
 

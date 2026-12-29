@@ -4,7 +4,7 @@
 
 The legacy archive provides an MMS-side inventory, a trusted normalized artifact import API, and private staff retrieval. It does not contact DocuSeal, export or discover provider artifacts, validate signatures, send mail, or change signing, billing, or agreement lifecycle state. Parent and signed-upload routes are not redirected to this archive. In explicit disabled provider mode, eligible staff agreement PDF and shadow-original routes can read verified archive artifacts under the stricter rules in [DocuSeal offline mode](docuseal-offline-mode.md).
 
-This is a local implementation, not evidence that deployed provider records have been captured. There is no provider export or normalization adapter, deployed-provider evidence, final source reconciliation or delta, or authorization to retire or disable the provider. Do not treat archive metadata or a successful import as proof of preservation completeness.
+This is a local implementation, not evidence that deployed provider records have been captured. The separate [production migration runbook](docuseal-production-retirement.md) covers the limited DocuSeal exporter and DEV pilot. Production source reconciliation, final capture and retirement approval remain outstanding. Do not treat archive metadata or a successful import as proof of preservation completeness.
 
 ## Inventory
 
@@ -22,7 +22,7 @@ This inventory describes MMS records, not the provider's inventory. Missing IDs 
 
 ## Capture and replay
 
-Only authorized, trusted offline tooling may prepare `LegacyArtifactCapture` and call `import_legacy_artifact(capture, *, agreement_id=None, dry_run=True)` from `apps.agreements.legacy_archive`. No export parser or batch scheduler is supplied. The caller must independently obtain and normalize the source artifacts and establish their provenance; do not infer classification from agreement state.
+Only authorized, trusted offline tooling may prepare `LegacyArtifactCapture` and call `import_legacy_artifact(capture, *, agreement_id=None, dry_run=True)` from `apps.agreements.legacy_archive`. The DocuSeal management command is a specialized caller. No general export parser or batch scheduler is supplied. The caller must independently obtain and normalize the source artifacts and establish their provenance; do not infer classification from agreement state.
 
 Each capture supplies the configured source namespace, stable submission and artifact IDs, kind, classification basis, timezone-aware capture time, byte count, SHA-256 hex digest, and a readable binary source. The valid pairs are `signed`/`provider_attested_signed`, `unsigned`/`provider_attested_unsigned`, `unsigned`/`attested_primary_unsigned`, `evidence`/`provider_attested_evidence`, and `unknown`/`unknown`. The primary classification requires independent attestation of the original; replay cannot silently promote a previously imported generic artifact under the same identity. Provider attestation is classification provenance, not cryptographic signature validation. Each artifact must be nonempty and at most 20 MiB; the API reads bounded bytes and checks the supplied length and hash.
 

@@ -10,7 +10,7 @@ import pytest
 from django.core.exceptions import ImproperlyConfigured
 from django.urls import reverse
 
-LOCAL_TEMPLATE_VERSION = "v1-2026-11"
+LOCAL_TEMPLATE_VERSION = "v2-2027-01"
 
 
 @pytest.fixture
@@ -549,7 +549,7 @@ def test_refresh_rejects_unlisted_identity(preview_cache, backend, signing_path)
     ("backend", "signing_path", "template_version"),
     [
         ("local", "electronic", "shadow-v1-2026-11"),
-        ("local", "paper", "v2-2027-01"),
+        ("local", "paper", "v1-2026-11"),
         ("docuseal", "electronic", LOCAL_TEMPLATE_VERSION),
     ],
 )
@@ -843,6 +843,7 @@ def test_local_blank_preview_is_real_png_only_without_pii_or_provider(
     # underscore run is ignored above, so line breaking cannot make this brittle.
     assert set(rendered_text) == {"paper", "electronic"}
     for text in rendered_text.values():
+        assert "par tekošo mēnesi" in " ".join(text.split())
         assert _placeholder_count(r"SADARBĪBAS LĪGUMS\s+Nr\.", text) == 1
         assert _placeholder_count(r"Dalībnieku:", text) == 1
         # Both the guardian and child identity lines use this label.

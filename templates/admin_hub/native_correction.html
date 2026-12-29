@@ -15,7 +15,7 @@
       <h1 class="page-title">{{ member.full_name }} · Rēķina korekcija</h1>
       <p class="page-sub">
         Vietējais {% if not local_billing_enabled %}TEST {% endif %}rēķins <strong>{{ document.number_display }}</strong>
-        · pārklātais mēnesis <strong>{{ document.covered_month }}</strong>
+        · pārklātais mēnesis <strong>{{ document.period_label }}</strong>
         · sākotnējā summa <strong>{{ document.amount }} {{ currency }}</strong>
       </p>
     </div>
@@ -30,7 +30,7 @@
       <table class="grid">
         <tbody>
           <tr><th>Numurs</th><td>{{ document.number_display }}</td></tr>
-          <tr><th>Pārklātais mēnesis</th><td>{{ document.covered_month }}</td></tr>
+          <tr><th>Pārklātais mēnesis</th><td>{{ document.period_label }}</td></tr>
           <tr><th>Sākotnējā summa</th><td>{{ document.amount }} {{ currency }}</td></tr>
           <tr><th>SHA-256</th><td>{{ document.sha256 }}</td></tr>
           <tr>

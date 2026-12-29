@@ -1,10 +1,11 @@
-"""Staff preview, confirmation and history for local installment discounts."""
+"""Staff preview, confirmation and history for local invoice discounts."""
 
 from decimal import Decimal
 
 from django import forms
 from django.contrib import messages
 from django.core.paginator import Paginator
+from django.db.models import Exists, OuterRef
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.utils import timezone
@@ -14,14 +15,14 @@ from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_http_methods
 
 from apps.billing import discounts, native_issuance
-from apps.billing.models import BillingRecord, LocalDiscount
+from apps.billing.models import BillingRecord, LocalDiscount, NativeInvoiceDocument
 
 
 class BillingRecordChoices(forms.ModelMultipleChoiceField):
     def label_from_instance(self, obj: BillingRecord) -> str:
         group = obj.member.training_group
         group_label = f" · {group.name}" if group else ""
-        return f"{obj.member.full_name}{group_label} · {obj.plan.name} · {obj.season}"
+        return f"{obj.member.full_name}{group_label} · {obj.plan.name} · {obj.season} · {obj.get_payment_mode_display()}"
 
 
 class DiscountForm(forms.Form):
@@ -54,7 +55,7 @@ class DiscountForm(forms.Form):
         },
     )
     value = forms.DecimalField(
-        label="Atlaide mēnesī (%)",
+        label="Atlaide (%)",
         max_value=Decimal("100"),
         min_value=Decimal("0.01"),
         max_digits=8,
@@ -91,15 +92,34 @@ class DiscountForm(forms.Form):
         )
 
 
-def _render(request, *, form=None, preview=None, error="", status=200):
-    if form is None and preview is None:
+class RevisionForm(forms.Form):
+    value = forms.DecimalField(
+        required=False,
+        label="Jaunā atlaide (%)",
+        max_value=Decimal("100"),
+        min_value=Decimal("0.01"),
+        max_digits=8,
+        decimal_places=2,
+    )
+    reason = DiscountForm.base_fields["reason"]
+
+
+def _render(
+    request, *, form=None, preview=None, revision=None, revision_form=None,
+    revision_preview=None, error="", status=200,
+):
+    if form is None and preview is None and revision is None and revision_preview is None:
         month = timezone.localdate().strftime("%Y-%m")
         form = DiscountForm(
             initial={"start": month, "end": month, "record_ids": [request.GET.get("record", "")]}
         )
     history = (
-        LocalDiscount.objects.filter(series=native_issuance.configured_series())
-        .select_related("billing_record__member", "billing_record__plan", "actor")
+        LocalDiscount.objects.filter(series__in=native_issuance.local_series_scope())
+        .select_related("billing_record__member", "billing_record__plan", "actor", "revoked_by", "replacement")
+        .annotate(issued=Exists(NativeInvoiceDocument.objects.filter(
+            billing_record_id=OuterRef("billing_record_id"),
+            covered_month=OuterRef("month"),
+        )))
         .order_by("-created_at", "-pk")
     )
     return render(
@@ -109,6 +129,9 @@ def _render(request, *, form=None, preview=None, error="", status=200):
             "hub_section": "local_discounts",
             "form": form,
             "preview": preview,
+            "revision": revision,
+            "revision_form": revision_form,
+            "revision_preview": revision_preview,
             "error": error,
             "history": Paginator(history, 30).get_page(request.GET.get("page")),
         },
@@ -124,7 +147,10 @@ def local_discounts(request: HttpRequest) -> HttpResponse:
     if not discounts.can_manage(request.user):
         raise Http404
     if request.method == "GET":
-        return _render(request)
+        discount_id = request.GET.get("revise")
+        if discount_id is None:
+            return _render(request)
+        return _revision_form(request, discount_id)
 
     intent = request.POST.get("intent")
     if intent == "confirm":
@@ -134,6 +160,15 @@ def local_discounts(request: HttpRequest) -> HttpResponse:
             return _render(request, status=409, error=str(exc))
         messages.success(request, "Atlaides saglabātas.")
         return redirect("admin_hub:local-discounts")
+    if intent == "confirm_revision":
+        try:
+            discounts.confirm_revision(actor=request.user, token=request.POST.get("token", ""), request=request)
+        except discounts.DiscountError as exc:
+            return _render(request, status=409, error=str(exc))
+        messages.success(request, "Atlaides izmaiņas saglabātas.")
+        return redirect("admin_hub:local-discounts")
+    if intent in {"preview_change", "preview_revoke"}:
+        return _revision_form(request, request.POST.get("discount_id", ""), intent=intent)
     if intent != "preview":
         return _render(request, status=400, error="Nederīga darbība.")
 
@@ -154,3 +189,38 @@ def local_discounts(request: HttpRequest) -> HttpResponse:
     except discounts.DiscountError as exc:
         return _render(request, form=form, status=400, error=str(exc))
     return _render(request, preview=preview)
+
+
+def _revision_form(request, discount_id: str, *, intent: str = "") -> HttpResponse:
+    # Validate the identifier before it reaches the database integer field.
+    try:
+        pk = int(discount_id)
+    except ValueError:
+        return _render(request, status=400, error="Nederīga atlaide.")
+    if not 0 < pk < 2**63:
+        return _render(request, status=400, error="Nederīga atlaide.")
+    try:
+        target = discounts.revision_target(actor=request.user, discount_id=pk)
+    except discounts.DiscountError as exc:
+        return _render(request, status=409, error=str(exc))
+    if not intent:
+        value = target.value if target.kind == LocalDiscount.Kind.PERCENT else None
+        return _render(request, revision=target, revision_form=RevisionForm(initial={"value": value}))
+
+    data = request.POST.copy()
+    if intent == "preview_revoke":
+        data["value"] = ""
+    form = RevisionForm(data)
+    if not form.is_valid():
+        return _render(request, revision=target, revision_form=form, status=400)
+    value = form.cleaned_data["value"]
+    if intent == "preview_change" and value is None:
+        form.add_error("value", "Norādiet jauno atlaides procentu.")
+        return _render(request, revision=target, revision_form=form, status=400)
+    try:
+        proposal = discounts.preview_revision(
+            actor=request.user, discount_id=pk, value=value, reason=form.cleaned_data["reason"],
+        )
+    except discounts.DiscountError as exc:
+        return _render(request, revision=target, revision_form=form, status=400, error=str(exc))
+    return _render(request, revision_preview=proposal)

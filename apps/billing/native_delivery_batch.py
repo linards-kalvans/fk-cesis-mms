@@ -15,7 +15,7 @@ from apps.billing.models import (
     NativeInvoiceDeliveryAttempt,
     NativeInvoiceDocument,
 )
-from apps.billing.native_issuance import SERIES_PATTERN, configured_series, format_money
+from apps.billing.native_issuance import SERIES_PATTERN, local_series_scope, format_money
 
 LIMIT = 50
 SALT = "w2.delivery.batch.v1"
@@ -63,7 +63,7 @@ def documents(status="all"):
         document_id=OuterRef("pk"), kind=NativeInvoiceCorrection.Kind.VOID
     )
     scope = (
-        NativeInvoiceDocument.objects.filter(series=configured_series())
+        NativeInvoiceDocument.objects.filter(series__in=local_series_scope())
         if settings.LOCAL_BILLING_ENABLED
         else NativeInvoiceDocument.objects.filter(series__regex=SERIES_PATTERN.pattern)
     )
@@ -97,7 +97,7 @@ def _row(doc, status, label, **kwargs):
     return DeliveryRow(
         pk=doc.pk,
         number=doc.number_display,
-        month=doc.covered_month,
+        month=doc.period_label,
         amount=format_money(doc.amount, doc.currency),
         status=status,
         label=label,

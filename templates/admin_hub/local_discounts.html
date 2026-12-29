@@ -15,11 +15,53 @@
 {% endif %}
 
 <div class="stack local-discounts">
-{% if preview %}
+{% if revision_preview %}
+  <section class="card" aria-labelledby="revision-preview-title">
+    <div class="card__head"><h2 id="revision-preview-title">{% if revision_preview.value is None %}Atlaides atsaukšanas priekšskatījums{% else %}Atlaides maiņas priekšskatījums{% endif %}</h2></div>
+    <div class="card__body stack">
+      <p>{{ revision_preview.discount.billing_record.member.full_name }} · {{ revision_preview.discount.billing_record.plan.name }} · {{ revision_preview.discount.billing_record.season }} · {{ revision_preview.discount.get_payment_mode_display }} · {{ revision_preview.discount.month }}</p>
+      {% if revision_preview.upfront_months %}<p>{{ revision_preview.upfront_months|join:", " }}</p>{% endif %}
+      <p><strong>Maksājuma summa</strong> · {{ revision_preview.discount.amount|floatformat:2 }} € → {{ revision_preview.amount|floatformat:2 }} €</p>
+      {% if revision_preview.value is not None %}<p><strong>Jaunā atlaide</strong> · {{ revision_preview.value|floatformat:"-2" }}%</p>{% endif %}
+      <p class="discount-reason"><strong>Pamatojums</strong> · {{ revision_preview.reason }}</p>
+    </div>
+    <form method="post" class="card__foot row">
+      {% csrf_token %}
+      <input type="hidden" name="intent" value="confirm_revision">
+      <input type="hidden" name="token" value="{{ revision_preview.token }}">
+      <button class="btn btn-primary" type="submit">{% if revision_preview.value is None %}Apstiprināt atsaukšanu{% else %}Apstiprināt maiņu{% endif %}</button>
+      <a class="btn btn-secondary" href="?revise={{ revision_preview.discount.pk }}">Atcelt</a>
+    </form>
+  </section>
+{% elif revision %}
+  <section class="card" aria-labelledby="revision-title">
+    <div class="card__head"><h2 id="revision-title">Mainīt vai atsaukt atlaidi</h2></div>
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="discount_id" value="{{ revision.pk }}">
+      <div class="card__body stack">
+        <p>{{ revision.billing_record.member.full_name }} · {{ revision.billing_record.plan.name }} · {{ revision.billing_record.season }} · {{ revision.get_payment_mode_display }} · {{ revision.month }}</p>
+        <p><strong>Summa ar atlaidi</strong> · {{ revision.amount|floatformat:2 }} €</p>
+        {{ revision_form.non_field_errors }}
+        {% for field in revision_form %}
+          <div class="f">
+            {{ field.label_tag }}{{ field }}{{ field.errors }}
+            {% if field.help_text %}<span class="f-hint" id="discount-reason-hint">{{ field.help_text }}</span>{% endif %}
+          </div>
+        {% endfor %}
+      </div>
+      <div class="card__foot row">
+        <button class="btn btn-primary" type="submit" name="intent" value="preview_change">Priekšskatīt maiņu</button>
+        <button class="btn btn-secondary" type="submit" name="intent" value="preview_revoke">Priekšskatīt atsaukšanu</button>
+        <a class="btn btn-secondary" href="{% url 'admin_hub:local-discounts' %}#vesture">Atcelt</a>
+      </div>
+    </form>
+  </section>
+{% elif preview %}
   <section class="card" aria-labelledby="discount-preview-title">
     <div class="card__head"><h2 id="discount-preview-title">Atlaižu priekšskatījums</h2></div>
     <div class="card__body">
-      <p><strong>Atlaide par mēnesi</strong> · {{ preview.value|floatformat:"-2" }}%
+      <p><strong>Atlaide</strong> · {{ preview.value|floatformat:"-2" }}%
         · <strong>Periods</strong> · {{ preview.start }}–{{ preview.end }}</p>
       <p class="discount-reason"><strong>Pamatojums</strong> · {{ preview.reason }}</p>
       <div class="tablewrap" role="region" aria-label="Maksājumu izmaiņas" tabindex="0">
@@ -33,8 +75,8 @@
           <tbody>
             {% for row in preview.rows %}
               <tr>
-                <td><span>{{ row.record.member.full_name }}</span><br><span class="hint">{{ row.record.plan.name }} · {{ row.record.season }}</span></td>
-                <td>{{ row.month }}</td>
+                <td><span>{{ row.record.member.full_name }}</span><br><span class="hint">{{ row.record.plan.name }} · {{ row.record.season }} · {{ row.record.get_payment_mode_display }}</span></td>
+                <td>{% if row.upfront_months %}{{ row.upfront_months|join:", " }}{% else %}{{ row.month }}{% endif %}</td>
                 <td class="num">{{ row.original_amount|floatformat:2 }} €</td>
                 <td class="num strong">{{ row.amount|floatformat:2 }} €</td>
               </tr>
@@ -83,7 +125,7 @@
             {% endif %}
           {% endfor %}
         </div>
-        <p class="hint">Izvēlieties pašreizējo mēnesi vai vēlāku periodu. Atlaidi aprēķina no katra atbilstošā mēneša maksājuma summas.</p>
+        <p class="hint">Maksājumiem pa daļām izvēlieties pašreizējo mēnesi vai vēlāku periodu. Vienam maksājumam periodā iekļaujiet pirmo maksājuma mēnesi, un atlaide attieksies uz visu maksājuma summu.</p>
         <div class="f">
           {{ form.reason.label_tag }}{{ form.reason }}{{ form.reason.errors }}
           <span class="f-hint" id="discount-reason-hint">{{ form.reason.help_text }}</span>
@@ -106,13 +148,13 @@
             <tr>
               <th scope="col">Dalībnieks un plāns</th><th scope="col">Mēnesis</th>
               <th scope="col" class="num">Sākotnējā summa</th><th scope="col" class="num">Summa ar atlaidi</th>
-              <th scope="col">Pamatojums</th><th scope="col">Apstiprināja</th>
+              <th scope="col">Pamatojums</th><th scope="col">Apstiprināja</th><th scope="col">Statuss un darbības</th>
             </tr>
           </thead>
           <tbody>
             {% for item in history %}
               <tr>
-                <td><span>{{ item.billing_record.member.full_name }}</span><br><span class="hint">{{ item.billing_record.plan.name }} · {{ item.billing_record.season }}</span></td>
+                <td><span>{{ item.billing_record.member.full_name }}</span><br><span class="hint">{{ item.billing_record.plan.name }} · {{ item.billing_record.season }} · {{ item.get_payment_mode_display }}</span></td>
                 <td>{{ item.month }}</td>
                 <td class="num">{{ item.original_amount|floatformat:2 }} €</td>
                 <td class="num strong">{{ item.amount|floatformat:2 }} €</td>
@@ -121,6 +163,17 @@
                   <br><span>{{ item.reason }}</span>
                 </td>
                 <td>{{ item.actor.get_username|default:"—" }}<br><span class="hint">{{ item.created_at|date:"d.m.Y H:i" }}</span></td>
+                <td>
+                  {% if item.revoked_at %}
+                    <span>{% if item.replacement %}Aizstāta{% else %}Atsaukta{% endif %} · {{ item.revoked_at|date:"d.m.Y H:i" }}</span>
+                    <br><span class="hint">{{ item.revoked_by.get_username }}</span>
+                    <br><span class="discount-reason">{{ item.revocation_reason }}</span>
+                  {% elif item.issued %}
+                    <span>Rēķins izrakstīts</span>
+                  {% else %}
+                    <a href="?revise={{ item.pk }}">Mainīt vai atsaukt</a>
+                  {% endif %}
+                </td>
               </tr>
             {% endfor %}
           </tbody>

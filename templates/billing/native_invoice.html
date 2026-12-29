@@ -88,7 +88,7 @@ footer .lead {font-weight: bold; color: #ce1c20;}
 <div class="rule"></div>
 
 <p class="doc-title">RĒĶINS</p>
-<p class="doc-sub">mēneša maksājums — {{ invoice.covered_month }}</p>
+<p class="doc-sub">{% if invoice.upfront %}Vienā maksājumā — {{ invoice.season }}{% else %}mēneša maksājums — {{ invoice.covered_month }}{% endif %}</p>
 
 <table class="meta">
 <tr><th>Rēķina numurs</th><td><strong>{{ invoice.number }}</strong></td></tr>
@@ -113,8 +113,8 @@ footer .lead {font-weight: bold; color: #ce1c20;}
 <th class="sum right">Pozīcija kopā</th>
 </tr></thead>
 <tbody><tr>
-<td class="code">{{ invoice.covered_month }}</td>
-<td><span class="service">{{ invoice.service }} — {{ invoice.plan_name }} ({{ invoice.season }})</span></td>
+<td class="code">{% if invoice.upfront %}1{% else %}{{ invoice.covered_month }}{% endif %}</td>
+<td><span class="service">{% include "billing/_native_invoice_description.html" %}</span></td>
 <td class="price right">{{ invoice.amount }}</td>
 <td class="qty right">1</td>
 <td class="sum right">{{ invoice.amount }}</td>
@@ -122,7 +122,7 @@ footer .lead {font-weight: bold; color: #ce1c20;}
 </table>
 
 <div class="notes">
-<p>{{ invoice.service }} — {{ invoice.member_name }} — {{ invoice.season }}. Mēneša maksājums.</p>
+<p>{% include "billing/_native_invoice_description.html" %}</p>
 {% if invoice.member_personal_id %}<p>Personas kods: {{ invoice.member_personal_id }}</p>{% endif %}
 <p class="locked">Periods: {{ invoice.periods }}</p>
 </div>
@@ -138,7 +138,8 @@ footer .lead {font-weight: bold; color: #ce1c20;}
 <div class="notes">
 <p>Maksājuma saņēmējs: {{ club.name }}</p>
 <p>IBAN: {{ invoice.payment_iban }}</p>
-<p>Maksājuma mērķis: {{ invoice.number }}</p>
+<p>Maksājuma mērķī norādi rēķina numuru: <strong>{{ invoice.number }}</strong></p>
+<p>Ja vēlaties, varat pievienot aprakstu: {{ invoice.service }} — {{ invoice.member_name }} {% if invoice.member_personal_id %}p.k: {{ invoice.member_personal_id }} {% endif %} ({% if invoice.upfront %}{{ invoice.season }}. gada sezona{% else %}{{ invoice.covered_month }}{% endif %})</p>
 </div>
 {% else %}
 <p class="locked">TEST-NEMAKSĀT — Šis ir testa dokuments. Neveiciet maksājumu.</p>

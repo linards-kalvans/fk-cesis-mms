@@ -2,6 +2,16 @@
 
 Staff-run native billing is implemented. Use [local billing](local-billing.md) for operating instructions and [readiness](w2-readiness.md) for outstanding approvals. Earlier delivery estimates, TEST limitations and proposals below apply to their dated scope. The [roadmap](roadmap.md) owns future priorities.
 
+**27 December 2026 · Owner-reported DEV acceptance of annual billing.** Core financial checks passed on `bbbacbaa73472675fe95efd5da281875e04f6518`, verified in the Hub footer. The owner confirmed billing migrations 0042 and 0043 and core 0026. Staff-run [annual payments](local-billing.md#annual-payments) supersede the 21 December upfront exclusion for local billing.
+
+Three synthetic registrations produced two annual charges and one monthly installment. The desktop preview totaled €1,050. At 390 × 844, staff applied, changed and revoked an [individual discount](local-billing.md#individual-discounts). After reapplying 20%, the stale batch issued €500 and €50 and refused the changed row without assigning a number. A fresh confirmation issued €400. The ledger moved from four invoices and €200 outstanding to seven and €1,150. Repeating January offered no duplicates. The issued discount could no longer be edited.
+
+All three PDFs were due 10 January 2027. The annual PDFs listed ten months excluding July and December. The discounted family's guardian downloaded the same bytes as staff. Another guardian and a signed-out visitor could not obtain the PDF.
+
+**Remaining DEV checks.** Repeat with independent staff sessions, verify restricted staff denial, and check that February offers no further annual charges once selectable. PDF layout was not visually assessed. The walkthrough found “1 rēķinus” on the confirmation button. The follow-up corrects this to “1 rēķinu”. Delivery was enabled for this authorised synthetic run. All three invoices still had no delivery attempt at the final check. Scheduled delivery outcomes and live activation remain unverified.
+
+Local verification on PostgreSQL 18 used synthetic records. The full suite passed 5,174 tests during development. Following independent review, the revised candidate on `9ee1757` (pending application, template and test digest `8b6180ba`) passed 92 focused checks, including [annual billing and competing confirmations](../tests/billing/test_local_upfront.py), [individual discounts](../tests/billing/test_local_discounts.py) and [Chromium at 390 and 1440 pixels](../tests/acceptance/test_local_discounts_browser.py). Independent acceptance reran 12 annual and browser scenarios with no skips. Ruff, mypy and migration checks passed. Agreement terms, accountant review and live approval remain separate.
+
 **23 December 2026 · Local corrections candidate.** [Local billing](local-billing.md#invoice-corrections) supports linked credits, voids and selected post-termination adjustments. Billing migration 0038 adds the local series marker and separate correction permission. Owner acceptance, live use and accounting documents remain separate.
 
 **23 December 2026 · Invoice delivery approved.** The owner signed off local invoice delivery in acceptance testing. The [acceptance record](w2-readiness.md#invoice-delivery-acceptance) distinguishes this approval from live sending and automatic monthly issuance. The separate local billing checks listed below remain open.

@@ -23,6 +23,7 @@ from django.conf import settings
 from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
+from apps.agreements.models import Agreement
 from apps.billing import native_corrections, native_issuance, native_reconciliation
 from apps.billing.models import (
     BillingRecord,
@@ -48,6 +49,8 @@ FIDAVISTA_NAMESPACE = "http://www.bankasoc.lv/fidavista/fidavista0101.xsd"
 SWEDBANK_LEGAL_ID = "40003074764"
 EXPECTED_BIC = "HABALV22"
 MAX_UPLOAD_BYTES = 1024 * 1024
+# Pre-upgrade previews did not compare payer accounts on duplicate rows.
+STATEMENT_PREVIEW_VERSION = 2
 PREVIEW_TOKEN_KEY_SALT = "billing.native-statement-import.token-key"
 PREVIEW_MAX_AGE_SECONDS = 24 * 60 * 60
 MAX_REFERENCE_LENGTH = 255
@@ -68,6 +71,15 @@ _WINDOWS_1257_DECLARATION = re.compile(
 _OPAQUE_REFERENCE_PATTERN = re.compile(r"^quarantine-[0-9a-f]{16}$")
 _IBAN_LIKE_SEARCH = re.compile(r"[A-Za-z]{2}[0-9]{2}[A-Za-z0-9]{11,34}")
 _LONG_ACCOUNT_DIGITS_SEARCH = re.compile(r"[0-9]{11,34}")
+
+_MAX_PURPOSE_FOR_MATCHING = 2048
+_MAX_INVOICE_NUMBER = 2_147_483_647  # PositiveIntegerField on PostgreSQL
+_INVOICE_REFERENCE = re.compile(r"([A-Z0-9][A-Z0-9-]{0,31})-([0-9]{4,10})")
+# Also detect lookalikes so they cannot silently reinforce a different reference.
+# A numeric-only token such as a date or personal ID is handled separately.
+_REFERENCE_LIKE = re.compile(
+    r"(?<![\w-])(\w[\w-]{0,31})[-‐‑‒–—−/－]\d+[\w./‐‑‒–−-]*"
+)
 
 REASON_IDENTITY = "Missing or mismatched bank identity"
 REASON_AMOUNT = "Malformed amount"
@@ -812,12 +824,25 @@ def _parse_fidavista(
         elif value_date is None:
             reason = REASON_DATE
         else:
-            # Only an entire, exact invoice number may identify a review target.
-            # Never persist arbitrary purpose text or match substrings.
+            # Remittance text is optional evidence. An ambiguous purpose
+            # cannot invalidate an otherwise verified bank transaction.
             purposes = _children(entry, "PmtInfo")
-            refs = (_node_text(purposes[0]),) if len(purposes) == 1 else ()
+            purpose = (
+                _node_text(purposes[0])
+                if len(purposes) == 1 and not len(purposes[0])
+                else ""
+            )
             candidates.append(
-                _Candidate(reference, amount, "EUR", value_date, refs, row_index, _unique_path(entry,"CPartySet","AccHolder","Name"), " ".join(refs))
+                _Candidate(
+                    reference=reference,
+                    amount=amount,
+                    currency="EUR",
+                    value_date=value_date,
+                    structured_refs=(),
+                    row_index=row_index,
+                    payer=_unique_path(entry, "CPartySet", "AccHolder", "Name"),
+                    purpose=purpose,
+                )
             )
             continue
         quarantines.append(
@@ -889,9 +914,9 @@ def _parse_document(
 def _document_eligible_for_review(document: NativeInvoiceDocument) -> bool:
     try:
         series = native_issuance.configured_series()
-        if not series or document.series != series:
+        if not series or not native_issuance.series_allowed(document.series):
             return False
-        if not native_issuance.series_allowed(document.series):
+        if not settings.LOCAL_BILLING_ENABLED and document.series != series:
             return False
         if str(document.currency).upper() != "EUR":
             return False
@@ -910,35 +935,108 @@ def _document_eligible_for_review(document: NativeInvoiceDocument) -> bool:
         return False
 
 
+def _has_agreement_reference(reference: str) -> bool:
+    # Agreement numbers are padded to at least three digits, so their format
+    # overlaps with invoice numbers from sequence 1000 onward.
+    return bool(Agreement.objects.filter(agreement_number__iexact=reference).exists())
+
+
 def _referenced_document(
+    purpose: str,
     structured_refs: tuple[str, ...],
-) -> NativeInvoiceDocument | None:
-    unique_refs = {ref for ref in structured_refs if ref}
-    if len(unique_refs) != 1:
-        return None
-    reference = next(iter(unique_refs))
-    series = native_issuance.configured_series()
-    if not series:
-        return None
-    if not re.fullmatch(re.escape(series) + r"-[0-9]{4,18}", reference):
-        return None
-    matches: list[NativeInvoiceDocument] = [
-        document
-        for document in NativeInvoiceDocument.objects.select_related(
-            "billing_record"
-        ).filter(series=series, number=int(reference.rsplit("-", 1)[1]))
-        if document.number_display == reference
-        and _document_eligible_for_review(document)
-    ]
-    if len(matches) != 1:
-        return None
-    return cast(NativeInvoiceDocument, matches[0])
+) -> tuple[NativeInvoiceDocument | None, bool]:
+    """Return eligible exact evidence and whether the reference was unsafe."""
+    text = purpose.strip()
+    if len(text) > _MAX_PURPOSE_FOR_MATCHING:
+        return None, True
+
+    current_series = native_issuance.configured_series()
+    if not current_series:
+        return None, False
+    apparent_refs = {
+        token.group()
+        for token in _REFERENCE_LIKE.finditer(text)
+        # Numeric prefixes are valid too. Ignore only common non-reference
+        # shapes in the description, unless they identify an authorised series.
+        if native_issuance.series_allowed(token.group(1))
+        or not re.fullmatch(
+            r"[0-9]{6}-[0-9]{5}|[0-9]{4}-[0-9]{2}(?:-[0-9]{2})?|[0-9]{4}/[0-9]{4}\.?",
+            token.group(),
+        )
+    }
+    refs = {ref for ref in structured_refs if ref}
+    if not refs and not apparent_refs:
+        return None, False
+
+    # Only a complete whitespace-delimited token at the start of the purpose
+    # may introduce an invoice reference. Elsewhere we only check for conflict.
+    leading_token = text.split(maxsplit=1)[0] if text else ""
+    if len(refs) > 1:
+        return None, True
+    reference = next(iter(refs), leading_token)
+    if apparent_refs - {reference}:
+        return None, True
+
+    parsed = _INVOICE_REFERENCE.fullmatch(reference)
+    if parsed is None:
+        return None, True
+    series, digits = parsed.groups()
+    number = int(digits)
+    if (
+        not 0 < number <= _MAX_INVOICE_NUMBER
+        or digits != f"{number:04d}"
+        or not native_issuance.series_allowed(series)
+        or (not settings.LOCAL_BILLING_ENABLED and series != current_series)
+    ):
+        return None, True
+    if _has_agreement_reference(reference):
+        return None, True
+    document = (
+        NativeInvoiceDocument.objects.select_related("billing_record")
+        .filter(series=series, number=number)
+        .first()
+    )
+    if document is None or not _document_eligible_for_review(document):
+        return None, True
+    return document, False
 
 
-def _match_candidate(candidate: _Candidate) -> dict:
-    from .receipt_intelligence import match
+def _match_candidates(
+    candidates: list[_Candidate],
+    entries: list[ET.Element],
+    source: str,
+    *,
+    fidavista: bool,
+) -> dict[str, tuple[dict, NativeInvoiceDocument | None]]:
+    from . import payer_memory, receipt_intelligence, statement_details
 
-    return match(candidate.payer, candidate.purpose, candidate.structured_refs)
+    results: dict[str, tuple[dict, NativeInvoiceDocument | None]] = {}
+    payer_key = settings.W2_PAYER_KEY
+    with matching_session():
+        for candidate in candidates:
+            classification, document = receipt_intelligence.match(
+                candidate.payer, candidate.purpose, candidate.structured_refs
+            )
+            if payer_key and document is not None:
+                account = statement_details.payer_account(
+                    entries[candidate.row_index], fidavista=fidavista
+                )
+                digest = payer_memory.payer_identifier(account, source, payer_key)
+                support = payer_memory.supported_members_for_source(source, digest)
+                classification = receipt_intelligence.check_remembered_payer(
+                    classification, document, support
+                )
+            match = classification, document
+            previous = results.get(candidate.reference)
+            if previous is not None and previous != match:
+                match = (
+                    receipt_intelligence._reference_conflict(
+                        "Maksājuma dati ir pretrunīgi."
+                    ),
+                    None,
+                )
+            results[candidate.reference] = match
+    return results
 
 
 # ---------------------------------------------------------------------------
@@ -1075,7 +1173,16 @@ def preview_statement(
     for ref in order:
         group = grouped[ref]
         if len(group) > 1:
-            payloads = {(item.amount, item.currency, item.value_date, item.payer, item.purpose, item.structured_refs) for item in group}
+            from .statement_details import payer_account
+
+            payloads = {
+                (
+                    item.amount, item.currency, item.value_date, item.payer,
+                    item.purpose, item.structured_refs,
+                    payer_account(parsed.entries[item.row_index], fidavista=fidavista_key is not None),
+                )
+                for item in group
+            }
             if len(payloads) > 1:
                 for item in group:
                     quarantines.append(
@@ -1089,9 +1196,7 @@ def preview_statement(
                         )
                     )
                 continue
-            resolved_candidates.append(group[0])
-        else:
-            resolved_candidates.append(group[0])
+        resolved_candidates.append(group[0])
 
     existing_map = {
         row.reference: row
@@ -1100,8 +1205,9 @@ def preview_statement(
             reference__in=[item.reference for item in resolved_candidates],
         )
     }
-    with matching_session():
-        candidate_matches = {item.reference: _match_candidate(item) for item in resolved_candidates}
+    candidate_matches = _match_candidates(
+        parsed.candidates, parsed.entries, source_text, fidavista=fidavista_key is not None
+    )
 
     planned: list[PlannedReceipt] = []
     for candidate in resolved_candidates:
@@ -1128,8 +1234,7 @@ def preview_statement(
                 continue
         else:
             action = "create"
-        match = candidate_matches[candidate.reference]
-        document = _referenced_document(candidate.structured_refs or (candidate.purpose.strip(),))
+        match, document = candidate_matches[candidate.reference]
         planned.append(
             PlannedReceipt(
                 action=action,
@@ -1203,7 +1308,7 @@ def preview_statement(
     now = timezone.now()
     expires_at = now + timedelta(seconds=PREVIEW_MAX_AGE_SECONDS)
     payload = {
-        "version": 1,
+        "version": STATEMENT_PREVIEW_VERSION,
         "scope": "statement-import",
         "actor": getattr(actor, "pk", None),
         "operation_id": operation_id,
@@ -1291,7 +1396,7 @@ def _load_token(token: Any, *, scope: str = "statement-import") -> dict[str, Any
         raise StatementRejected("preview_token", 400) from None
     if (
         not isinstance(payload, dict)
-        or payload.get("version") != 1
+        or payload.get("version") != (STATEMENT_PREVIEW_VERSION if scope == "statement-import" else 1)
         or payload.get("scope") != scope
     ):
         raise StatementRejected("preview_token", 400)
@@ -1504,11 +1609,6 @@ def confirm_statement(
             or any(not isinstance(state, dict) for state in review_state)
         ):
             raise StatementRejected("preview_token", 400)
-        reparsed = _parse_document(data, accounts[source_text], _fidavista_key(source_text))
-        with matching_session():
-            matches = {item.reference: _match_candidate(item) for item in reparsed.candidates}
-        if any(matches.get(item.reference) != state.get("match") for item, state in zip(receipts, review_state, strict=True)):
-            raise StatementRejected("stale_preview", 409)
         document_ids = {
             state["document_id"]
             for state in review_state
@@ -1523,7 +1623,21 @@ def confirm_statement(
             locked_documents[locked_document.pk] = locked_document
         if len(locked_documents) != len(document_ids):
             raise StatementRejected("stale_preview", 409)
+        key = _fidavista_key(source_text)
+        reparsed = _parse_document(data, accounts[source_text], key)
+        matches = _match_candidates(
+            reparsed.candidates, reparsed.entries, source_text, fidavista=key is not None
+        )
         for item, state in zip(receipts, review_state, strict=True):
+            current_match = matches.get(item.reference)
+            if current_match is None:
+                raise StatementRejected("stale_preview", 409)
+            classification, referenced = current_match
+            if (
+                classification != state.get("match")
+                or (referenced.pk if referenced else None) != state.get("document_id")
+            ):
+                raise StatementRejected("stale_preview", 409)
             document_id = state.get("document_id")
             document = locked_documents.get(document_id)
             if document_id is not None and (
@@ -1573,7 +1687,9 @@ def confirm_statement(
             )
 
         pointers_by_row = []
-        source_rows = {candidate.reference: candidate.row_index for candidate in reparsed.candidates}
+        source_rows: dict[str, int] = {}
+        for candidate in reparsed.candidates:
+            source_rows.setdefault(candidate.reference, candidate.row_index)
         created_count = 0
         existing_count = 0
         for receipt_item, receipt_review in zip(receipts, review_state, strict=True):

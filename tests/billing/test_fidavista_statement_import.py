@@ -359,3 +359,234 @@ def test_concurrent_imports_with_different_source_configurations(context, monkey
     assert len({pid for pid, _ in results}) == 2
     assert sorted(result for _, result in results) == ["confirmed", "fidavista_source_conflict"]
     assert NativePaymentReceipt.objects.count() == NativeStatementImport.objects.count() == 1
+
+
+def test_reference_with_invoice_description_across_import_and_review(context, client):
+    from django.urls import reverse
+    from tests.billing.test_native_statement_import import make_document
+
+    document = make_document()
+    sentinel = "Parauga Bērns p.k. 010100-00000"
+    purpose = f"{document.number_display} Treniņu maksa — {sentinel} (2026-05)"
+    raw = statement(transaction().replace("TEST-W2-001", purpose))
+    plan = preview(context, raw)
+    assert plan.receipts[0].suggested_document == document
+    assert sentinel not in repr(plan)
+    assert not NativePaymentReceipt.objects.exists()
+
+    importer.confirm_statement(data=raw, actor=context, token=plan.token)
+    receipt = NativePaymentReceipt.objects.get()
+    initial = receipt.classifications.get()
+    assert initial.document_id == document.pk
+    assert sentinel not in initial.reason
+    assert not receipt.allocations.exists()
+    assert native_reconciliation.receipt_remaining(receipt) == Decimal("20.00")
+
+    client.force_login(context)
+    result = client.get(
+        reverse("admin_hub:native-reconciliation"), {"receipt": receipt.pk}
+    ).context["insight"]
+    assert result["document"] == document
+    assert result["applicable"] == Decimal("20.00")
+    replay = preview(context, raw)
+    assert replay.receipts[0].action == "existing"
+    assert importer.confirm_statement(data=raw, actor=context, token=replay.token).replayed
+    assert NativePaymentReceipt.objects.count() == 1
+    assert not receipt.allocations.exists()
+
+
+@pytest.mark.parametrize(
+    "purpose",
+    [
+        "TEST-W2-0001 Treniņu maksa TEST-W2-0002",
+        "TEST-W2-0001 Treniņu maksa ＴＥＳＴ-Ｗ２-０００２",
+        "TEST-W2-0001 Treniņu maksa TEST-W2-0001X",
+        "TEST-W2-0001 Treniņu maksa, (OTHER-2027-0002)",
+        "TEST-W2-0001 Treniņu maksa FKC-2027-001",
+        "TEST-W2-0001X Treniņu maksa",
+        "TEST-W2-0001/1 Treniņu maksa",
+        "TEST-W2-0001.1 Treniņu maksa",
+        "TEST-W2-00011 Treniņu maksa",
+        "TEST-W2-001 Treniņu maksa",
+        "TEST-W2-00001 Treniņu maksa",
+        "TEST-W2-9999999999 Treniņu maksa",
+        "OTHER-2027-0001 Treniņu maksa",
+        "test-w2-0001 Treniņu maksa",
+        "Treniņu maksa TEST-W2-0001",
+    ],
+)
+def test_unsafe_reference_blocks_invoice_classification(context, purpose):
+    from tests.billing.test_native_statement_import import make_document
+
+    make_document()
+    raw = statement(transaction().replace("TEST-W2-001", purpose))
+    plan = preview(context, raw)
+    row = plan.receipts[0]
+    assert row.suggested_document is None
+    assert row.referenced_document is None
+    assert row.match["kind"] == "unknown"
+
+
+def test_agreement_collision_invalidates_confirmation(context):
+    from django.utils import timezone
+    from apps.agreements.models import Agreement
+    from tests.billing.test_native_statement_import import make_document
+
+    document = make_document(number=1000)
+    raw = statement(transaction().replace("TEST-W2-001", document.number_display))
+    plan = preview(context, raw)
+    assert plan.receipts[0].suggested_document == document
+    Agreement.objects.create(
+        member=document.billing_record.member,
+        generated_at=timezone.now(),
+        agreement_number=document.number_display,
+    )
+    with pytest.raises(importer.StatementRejected, match="stale_preview"):
+        importer.confirm_statement(data=raw, actor=context, token=plan.token)
+    assert not NativePaymentReceipt.objects.exists()
+    assert preview(context, raw).receipts[0].suggested_document is None
+
+
+def test_remembered_payer_conflict_invalidates_statement_preview(context, settings, monkeypatch):
+    from apps.billing import payer_memory
+    from apps.members.models import Member
+    from tests.billing.test_native_statement_import import make_document
+    from tests.support import make_guardian
+
+    settings.W2_PAYER_KEY = "test-only-payer-key"
+    account = "GB82WEST12345698765432"
+    document = make_document()
+    other = Member.objects.create(
+        full_name="Otrs Parauga Bērns",
+        guardian=make_guardian(full_name="Otra Persona", email="other@example.invalid"),
+    )
+    raw = statement(
+        transaction().replace("TEST-W2-001", f"{document.number_display} Treniņu maksa")
+        .replace('</TrxSet>', f'<CPartySet><AccNo>{account}</AccNo></CPartySet></TrxSet>')
+    )
+    plan = preview(context, raw)
+    assert plan.receipts[0].suggested_document == document
+
+    def remembered(source, digest):
+        assert source == SOURCE
+        assert digest == payer_memory.payer_identifier(account, source, settings.W2_PAYER_KEY)
+        return {other.pk: 1}
+
+    monkeypatch.setattr(payer_memory, "supported_members_for_source", remembered)
+    with pytest.raises(importer.StatementRejected, match="stale_preview"):
+        importer.confirm_statement(data=raw, actor=context, token=plan.token)
+    assert not NativePaymentReceipt.objects.exists()
+    new_plan = preview(context, raw)
+    assert new_plan.receipts[0].suggested_document is None
+    assert new_plan.receipts[0].match["kind"] == "unknown"
+    importer.confirm_statement(data=raw, actor=context, token=new_plan.token)
+    assert not NativePaymentReceipt.objects.get().allocations.exists()
+
+
+@pytest.mark.parametrize("reason", ["voided", "provider", "foreign"])
+def test_reference_does_not_suggest_an_existing_ineligible_invoice(context, reason):
+    from apps.billing.models import BillingRecord, NativeInvoiceCorrection, NativeInvoiceDocument
+    from tests.billing.test_native_statement_import import make_document
+
+    document = make_document()
+    if reason == "voided":
+        NativeInvoiceCorrection.objects.create(
+            billing_record=document.billing_record,
+            document=document,
+            kind=NativeInvoiceCorrection.Kind.VOID,
+            amount=document.amount,
+            actor=context,
+            reason="Synthetic void",
+        )
+    elif reason == "provider":
+        BillingRecord.objects.filter(pk=document.billing_record_id).update(payment_status="paid")
+    else:
+        NativeInvoiceDocument.objects.filter(pk=document.pk).update(series="TEST-FOREIGN")
+        document.refresh_from_db()
+
+    purpose = f"{document.number_display} Treniņu maksa"
+    row = preview(context, statement(transaction().replace("TEST-W2-001", purpose))).receipts[0]
+    assert row.referenced_document is None
+    assert row.suggested_document is None
+    assert row.match["kind"] == "unknown"
+    assert not NativePaymentReceipt.objects.exists()
+
+
+def test_duplicate_purpose_fields_preserve_receipt_without_suggesting(context):
+    from tests.billing.test_native_statement_import import make_document
+
+    document = make_document()
+    incoming = transaction().replace(
+        "<PmtInfo>TEST-W2-001</PmtInfo>",
+        f"<PmtInfo>{document.number_display}</PmtInfo><PmtInfo>Testa apraksts</PmtInfo>",
+    )
+    raw = statement(incoming)
+    plan = preview(context, raw)
+    assert plan.receipts[0].suggested_document is None
+    importer.confirm_statement(data=raw, actor=context, token=plan.token)
+    assert not NativePaymentReceipt.objects.get().allocations.exists()
+
+
+@pytest.mark.parametrize("extra", [
+    "p.k: 020200-00000 (2027-01)", "02020000000 (2027-01)", "123-2027-0002",
+    "123-0002", "123-2027-002",
+])
+def test_conflicting_child_code_or_second_numeric_reference(context, extra):
+    from apps.billing import receipt_intelligence
+    from tests.billing.test_native_statement_import import make_document
+
+    document = make_document()
+    document.member_personal_id = "010100-00000"
+    document.save(update_fields=["member_personal_id"])
+    purpose = f"{document.number_display} Treniņu maksa — {document.member_name} {extra}"
+    raw = statement(transaction().replace("TEST-W2-001", purpose))
+    plan = preview(context, raw)
+    assert plan.receipts[0].suggested_document is None
+    importer.confirm_statement(data=raw, actor=context, token=plan.token)
+    receipt = NativePaymentReceipt.objects.get()
+    insight = receipt_intelligence.evaluate(receipt, "", purpose)
+    assert not insight["applicable"]
+    assert extra not in repr(insight["classification"])
+    assert not receipt.allocations.exists()
+
+
+def test_duplicate_bank_ref_with_different_payer_evidence_is_quarantined(context):
+    from tests.billing.test_native_statement_import import make_document
+
+    document = make_document()
+    entry = transaction().replace("TEST-W2-001", document.number_display)
+    entries = [
+        entry.replace("<PmtInfo>", f"<CPartySet><AccNo>{account}</AccNo></CPartySet><PmtInfo>")
+        for account in ("LV00TEST0000000000001", "LV00TEST0000000000002")
+    ]
+    content = statement(*entries)
+    plan = preview(context, content)
+    assert not plan.receipts
+    assert len(plan.quarantines) == 2
+    importer.confirm_statement(data=content, actor=context, token=plan.token)
+    assert not NativePaymentReceipt.objects.exists()
+
+
+@pytest.mark.parametrize("period", ["2027-01", "2027/2028. gada sezona"])
+def test_printed_optional_description_with_matching_personal_code(context, period):
+    from tests.billing.test_native_statement_import import make_document
+
+    document = make_document()
+    document.member_personal_id = "010100-00000"
+    document.save(update_fields=["member_personal_id"])
+    description = (
+        f"{document.number_display} Futbola treniņu un spēļu nodrošināšana — "
+        f"{document.member_name} p.k: {document.member_personal_id} ({period})"
+    )
+    plan = preview(context, statement(transaction().replace("TEST-W2-001", description)))
+    assert plan.receipts[0].suggested_document == document
+
+
+def test_pre_upgrade_import_preview_requires_fresh_duplicate_checks(context):
+    raw = statement(transaction())
+    plan = preview(context, raw)
+    previous = importer._load_token(plan.token)
+    previous["version"] = 1
+    with pytest.raises(importer.StatementRejected, match="preview_token"):
+        importer.confirm_statement(data=raw, actor=context, token=importer._seal_token(previous))
+    assert not NativePaymentReceipt.objects.exists()

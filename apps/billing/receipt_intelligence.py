@@ -4,6 +4,7 @@ This module never writes allocations or classifications. Callers must obtain tex
 from authorised statement evidence and avoid persisting it.
 """
 
+import re
 from datetime import timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -16,44 +17,59 @@ from .models import NativeInvoiceDocument
 from . import native_corrections, native_reconciliation, native_statement_import
 from .receipt_matching import classify
 
+_UNVERIFIED_REFERENCE = "Rēķina atsauci nevar droši apstiprināt"
 
-def match(payer: str, purpose: str, refs: tuple[str, ...] = ()) -> dict:
+
+def _reference_conflict(reason: str) -> dict:
+    return {"kind": "unknown", "reason": reason, "members": [], "conflict": True}
+
+
+def check_remembered_payer(classification, document, payer_members):
+    if document and payer_members and document.billing_record.member_id not in payer_members:
+        return _reference_conflict("Rēķina bērns atšķiras no atcerētā maksātāja")
+    return classification
+
+
+def match(
+    payer: str, purpose: str, refs: tuple[str, ...] = ()
+) -> tuple[dict, NativeInvoiceDocument | None]:
+    document, unsafe_reference = native_statement_import._referenced_document(purpose, refs)
+    if unsafe_reference:
+        return _reference_conflict(_UNVERIFIED_REFERENCE), None
     result = classify(payer, purpose)
-    document = native_statement_import._referenced_document(
-        tuple(refs) or (purpose.strip(),)
-    )
-    if document:
-        members = result.get("members", [])
-        if (
-            result.get("conflict")
-            or result.get("kind") == "other"
-            or (members and document.billing_record.member_id not in members)
-        ):
-            return {
-                "kind": "unknown",
-                "reason": "Rēķina atsauce un maksājuma informācija atšķiras",
-                "members": [],
-                "conflict": True,
-            }
-        return {
-            "kind": "invoice",
-            "reason": "Augsta pārliecība, precīza rēķina atsauce",
-            "document": document.pk,
-            "members": [document.billing_record.member_id],
-        }
-    return result
+    if document is None:
+        return result, None
+    # Prefer the frozen ID. A historical invoice may only have a linked
+    # member. Never search for other families by bank text or retain codes.
+    description = purpose.removeprefix(document.number_display)
+    codes = re.findall(r"(?<![0-9])([0-9]{6})-?([0-9]{5})(?![0-9])", description)
+    if codes:
+        expected = document.member_personal_id or document.billing_record.member.personal_id
+        if expected and any(first + last != expected.replace("-", "") for first, last in codes):
+            return _reference_conflict(_UNVERIFIED_REFERENCE), None
+    members = result.get("members", [])
+    if (
+        result.get("conflict")
+        or result.get("kind") == "other"
+        or (members and document.billing_record.member_id not in members)
+    ):
+        return _reference_conflict("Rēķina atsauce un maksājuma informācija atšķiras"), document
+    return {
+        "kind": "invoice",
+        "reason": "Augsta pārliecība, precīza rēķina atsauce",
+        "document": document.pk,
+        "members": [document.billing_record.member_id],
+    }, document
 
 
 def evaluate(receipt, payer, purpose, refs=()):
     """Evaluate current outstanding funds using supplied verified row details."""
     from . import payer_memory
 
-    references = tuple(refs) or ((purpose.strip(),) if purpose.strip() else ())
-    classification = match(payer, purpose, references)
-    document = native_statement_import._referenced_document(references)
+    classification, document = match(payer, purpose, tuple(refs))
     # The import decision is durable evidence of an exact invoice reference.
     # It remains usable when the encrypted original has expired.
-    if not references and not payer:
+    if not refs and not purpose.strip() and not payer:
         initial = (
             receipt.classifications.filter(action="import")
             .select_related("document__billing_record")
@@ -65,7 +81,9 @@ def evaluate(receipt, payer, purpose, refs=()):
             )
         if initial and initial.document_id and initial.kind == "invoice":
             candidate = initial.document
-            if native_statement_import._document_eligible_for_review(candidate):
+            if native_statement_import._has_agreement_reference(candidate.number_display):
+                classification = _reference_conflict(_UNVERIFIED_REFERENCE)
+            elif native_statement_import._document_eligible_for_review(candidate):
                 document = candidate
                 classification = {
                     "kind": "invoice",
@@ -98,11 +116,12 @@ def evaluate(receipt, payer, purpose, refs=()):
             classification["document"] = document.pk
     support = payer_memory.supported_members(receipt)
     payer_members = sorted(support)
+    classification = check_remembered_payer(classification, document, payer_members)
     if not document and classification.get("kind") == "invoice" and payer_members:
         named = set(classification.get("members", []))
         supported = set(payer_members)
         if named and not named.intersection(supported):
-            classification = dict(classification, conflict=True)
+            classification = dict(classification, conflict=True, members=[])
         else:
             classification = dict(classification)
             classification["members"] = sorted(
@@ -120,10 +139,8 @@ def evaluate(receipt, payer, purpose, refs=()):
     applicable = Decimal("0.00")
     reasons = []
     alternatives = []
-    if classification.get("conflict") and (
-        document or classification.get("kind") == "invoice"
-    ):
-        reasons.append("Rēķina atsauce un maksātāja informācija atšķiras")
+    if classification.get("conflict") and (document or classification.get("kind") == "invoice"):
+        reasons.append(classification["reason"] if document else "Rēķina atsauce un maksātāja informācija atšķiras")
     significant = False
     if document:
         recognized_outstanding, reserved = native_corrections.presented_balance(document)
@@ -136,6 +153,7 @@ def evaluate(receipt, payer, purpose, refs=()):
         if (
             eligible
             and not native_reconciliation.receipt_value_date_pending(receipt)
+            and not classification.get("conflict")
             and classification.get("document") == document.pk
         ):
             applicable = min(
@@ -165,8 +183,6 @@ def evaluate(receipt, payer, purpose, refs=()):
             and document.billing_record.member_id not in allocated_members
         ):
             reasons.append("Maksājums sadalīts citam bērnam nekā norādīts rēķinā")
-        if payer_members and document.billing_record.member_id not in payer_members:
-            reasons.append("Rēķina bērns atšķiras no atcerētā maksātāja")
     if (
         classification.get("kind") == "invoice"
         and remaining > 0
@@ -190,7 +206,11 @@ def evaluate(receipt, payer, purpose, refs=()):
     member_ids = set(payer_members) | set(classification.get("members", []))
     if document:
         member_ids.add(document.billing_record.member_id)
-    if member_ids and (reasons or classification.get("kind") == "invoice"):
+    if (
+        member_ids
+        and not classification.get("conflict")
+        and (reasons or classification.get("kind") == "invoice")
+    ):
         from apps.members.models import Member
 
         guardians = Member.objects.filter(pk__in=member_ids).values_list(

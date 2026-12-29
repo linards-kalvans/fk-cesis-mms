@@ -17,7 +17,7 @@
       Pirms apstiprināšanas pārbaudiet adresātu. SMTP režīmā rēķinu nosūta pa e-pastu.
     </p>
     {% for document in original.native_invoices.all %}
-      {% if not local_billing_enabled or document.series == native_delivery_series %}
+      {% if not local_billing_enabled or document.series in native_delivery_series %}
       <p><a href="{% url 'billing:native-delivery' document.pk %}">{{ document.number_display }} — {{ document.covered_month }}</a></p>
       {% endif %}
     {% empty %}

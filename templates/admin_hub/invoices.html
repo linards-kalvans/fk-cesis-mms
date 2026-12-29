@@ -79,7 +79,7 @@
                   {% include "admin_hub/_invoice_pdf.html" with href=pdf_url number=invoice.number_display only %}
                 </td>
                 <td>{{ invoice.member_name }}</td>
-                <td>{{ invoice.covered_month }}</td>
+                <td>{{ invoice.period_label }}</td>
                 <td>{{ invoice.due_date|date:"d.m.Y" }}</td>
                 <td class="num">{{ invoice.amount|floatformat:2 }} €</td>
                 <td class="num">{{ invoice.credits|floatformat:2 }} €</td>

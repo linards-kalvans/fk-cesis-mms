@@ -99,6 +99,7 @@ REASON_LABELS: dict[str, str] = {
     "month_not_billable": "Mēnesis nav šī ieraksta maksājumu grafikā",
     "month_in_future": "Mēnesis vēl nav sasniegts",
     "record_schedule_unavailable": "Maksājumu grafiks nav pieejams",
+    "member_personal_id_missing": "Biedram nav norādīts personas kods. Papildiniet biedra datus un sagatavojiet jaunu priekšskatījumu.",
     "member_not_active": "Biedra dalība ir pārtraukta. Pārbaudiet iepriekšējās saistības atsevišķi.",
     "agreement_link_missing": "Nav sasaistes ar līgumu. Pārbaudiet saistības pirms izrakstīšanas.",
     "agreement_requires_review": "Saistītais līgums nav aktuāls un parakstīts. Pārbaudiet saistības.",
@@ -148,6 +149,8 @@ class BatchRow:
     month: str = ""
     guardian_name: str = ""
     season: str = ""
+    upfront: bool = False
+    upfront_months: tuple[str, ...] = ()
     status_label: str = ""
     eligible: bool = False
     reason: str = ""
@@ -247,6 +250,8 @@ class BatchOutcome:
     month: str = ""
     guardian_name: str = ""
     season: str = ""
+    upfront: bool = False
+    upfront_months: tuple[str, ...] = ()
     amount: Decimal | None = None
     currency: str = "EUR"
     amount_display: str = ""
@@ -323,6 +328,8 @@ def document_facts(document: Any) -> dict[str, Any]:
         "member_name": document.member_name,
         "guardian_name": document.guardian_name,
         "season": document.season,
+        "upfront": bool(document.upfront_months),
+        "upfront_months": tuple(document.upfront_months),
         "amount": _money(document.amount),
         "currency": currency,
         "amount_display": native_issuance.format_money(document.amount, currency),
@@ -401,6 +408,7 @@ def build_preview(
             "guardian_name": record.member.guardian.display_name,
             "season": record.season,
             "status_label": record.get_status_display(),
+            "upfront": record.payment_mode == "upfront",
             "currency": row_currency,
         }
         try:
@@ -429,6 +437,7 @@ def build_preview(
                 amount_display=native_issuance.format_money(amount, row_currency),
                 issue_date_display=_display_date(state["issue_date"]),
                 due_date_display=_display_date(state["due_date"]),
+                upfront_months=tuple(state.get("upfront_months", ())),
                 state_hash=native_issuance.state_fingerprint(state),
                 **base,
             )

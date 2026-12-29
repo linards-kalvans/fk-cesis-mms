@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 
+import pymupdf
 import pytest
 from django.urls import reverse
 
@@ -70,7 +71,13 @@ def test_import_to_parent_portal(settings, live_server, admin_user, monkeypatch,
         page.reload()
         pdf = page.request.get(live_server.url + url)
         assert pdf.ok and pdf.body() == bytes(invoice.pdf_bytes)
-        assert b"010100-12341" not in pdf.body()
+        with pymupdf.open(stream=pdf.body(), filetype="pdf") as document:
+            assert len(document) == 1
+            text = " ".join(document[0].get_text().split())
+        assert f"Personas kods: {record.member.personal_id}" in text
+        assert f"p.k: {record.member.personal_id} (2026-09)" in text
+        assert f"Maksājuma mērķī norādi rēķina numuru: {invoice.number_display}" in text
+        assert record.member.personal_id not in page.content()
         page.get_by_role("button", name="Papildināt dalībnieka informāciju").click()
         page.wait_for_url(lambda value: "/portal/" not in value)
         browser.close()

@@ -35,7 +35,7 @@ def family(django_user_model, settings):
 def _external_child(guardian, actor, name):
     from apps.members.models import ExternalMembership
 
-    member = Member.objects.create(full_name=name, guardian=guardian)
+    member = Member.objects.create(full_name=name, guardian=guardian, personal_id="010100-00000")
     ExternalMembership.objects.create(
         member=member, guardian=guardian, confirmed_by=actor,
         confirmed_email=guardian.parent_account.email,

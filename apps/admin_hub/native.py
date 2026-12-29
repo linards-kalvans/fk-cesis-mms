@@ -76,8 +76,8 @@ def _correction_panel(request, application, record: BillingRecord | None) -> dic
         ).exclude(pk=record.pk if record else None).select_related("plan").order_by("-season")
         for other in others:
             documents = list(other.native_invoices.filter(
-                series=native_issuance.configured_series()
-            ).only("pk", "series", "number", "covered_month").order_by("-covered_month"))
+                series__in=native_issuance.local_series_scope()
+            ).only("pk", "series", "number", "covered_month", "upfront_months").order_by("-covered_month"))
             can_terminate = native_corrections.is_correction_record(other)
             if documents or can_terminate:
                 other_seasons.append({

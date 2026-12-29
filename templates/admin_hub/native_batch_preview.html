@@ -59,7 +59,7 @@
                       <td data-label="Biedrs"><strong>{{ row.member_name }}</strong></td>
                       <td data-label="Vecāks">{{ row.guardian_name|default:"—" }}</td>
                       <td data-label="Sezona">{{ row.season|default:"—" }}</td>
-                      <td data-label="Mēnesis">{{ row.month }}</td>
+                      <td data-label="Mēnesis">{% if row.upfront_months %}Vienā maksājumā<br>{{ row.upfront_months|join:", " }}{% else %}{{ row.month }}{% if row.upfront %} · Vienā maksājumā{% endif %}{% endif %}</td>
                       <td data-label="Izrakstīšana">{{ row.issue_date_display|default:"—" }}</td>
                       <td data-label="Termiņš">{{ row.due_date_display|default:"—" }}</td>
                       <td data-label="Summa" class="num">{% if row.eligible %}{{ row.amount_display }}{% else %}—{% endif %}</td>
@@ -104,7 +104,7 @@
                 {% if preview.first_issue_count < preview.issuable_count %}
                   <p>Rēķinus izsniegs pa daļām. Pēc katras daļas pārbaudiet rezultātu un apstipriniet nākamo daļu.</p>
                 {% endif %}
-                <button type="submit" class="btn btn-red">Apstiprināt un izsniegt {{ preview.first_issue_count }} {% if not local_billing_enabled %}TEST {% endif %}rēķinus</button>
+                <button type="submit" class="btn btn-red">Apstiprināt un izsniegt {{ preview.first_issue_count }} {% if not local_billing_enabled %}TEST {% endif %}{% if preview.first_issue_count == 1 %}rēķinu{% else %}rēķinus{% endif %}</button>
               {% else %}
                 <span class="muted">Nav jaunu izsniedzamu rēķinu.</span>
               {% endif %}
@@ -137,6 +137,7 @@
         <div class="callout" style="margin-bottom:14px">
           <span class="callout__icon">i</span>
           <span>
+            {% if local_billing_enabled %}Vienreizējam maksājumam izvēlieties pirmo maksājumu grafika mēnesi. Rēķinā iekļaus visu sezonas maksājumu pēc atlaidēm.{% endif %}
             Vairākiem mēnešiem norādiet arī beigu mēnesi. Abi mēneši ir iekļauti periodā. Priekšskatījumā varēsiet pārbaudīt summas un lejupielādēt jau izsniegtos PDF.
             Jaunus {% if not local_billing_enabled %}TEST {% endif %}rēķinus izsniegs tikai pēc apstiprināšanas.
           </span>
@@ -193,7 +194,7 @@
                     <td data-label="Statuss">{{ row.record.get_status_display }}</td>
                     <td data-label="Piezīme">
                       {% if row.selectable %}
-                        <span class="muted">Atlasāms</span>
+                        <span class="muted">Atlasāms · {{ row.record.get_payment_mode_display }}{% if row.record.payment_mode == "upfront" %} · {{ row.record.first_billing_month|default:row.record.plan.season }}{% endif %}</span>
                       {% else %}
                         <span class="muted">Nav atlasāms</span>
                       {% endif %}
