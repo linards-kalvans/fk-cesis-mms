@@ -2,7 +2,7 @@
 
 ## January application candidate
 
-Run the [browser acceptance script](acceptance/january-invoicing.md) on an isolated synthetic copy.
+**29 December 2026 · Owner accepted the January application tasks on DEV build `7edb8fb`.** The [acceptance record](acceptance/january-invoicing.md#owner-sign-off-on-29-december-2026) separates the agreement walkthrough and 218 automated passes from unverified manual billing scenarios. The configured series opens in 2027. Production configuration, joint PDF approval and [live cycle gates](#first-live-cycle-gates) remain open.
 
 After upgrading, refresh any open import preview. Earlier tokens predate comparison of payer accounts on duplicate rows. Existing receipts and manual allocations remain intact. The approved register CSV still identifies invoice movements by evidence ID. Check the linked original for its full number.
 

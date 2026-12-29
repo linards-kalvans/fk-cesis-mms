@@ -66,7 +66,30 @@ W2_STRICT_ACCEPTANCE=1 uv run pytest -q -rs \
 
 Record skips separately. The browser test reloads a December original in January. The service tests cover stale confirmation and issuance after midnight.
 
-## Evidence
+## Owner sign-off on 29 December 2026
+
+The owner accepted the January application tasks for [DEV build 7edb8fb](https://github.com/linards-kalvans/fk-cesis-mms/commit/7edb8fb2d49cfd592a6694501da21a56328c3c78) after receiving the independent QA report. This closes the implementation work for agreement terms, invoice PDFs and identity checks, annual numbering and payment reference matching. The [first live cycle gates](../w2-readiness.md#first-live-cycle-gates) remain open.
+
+### Manual results on HTTPS DEV
+
+| Check | Desktop 1440 × 900 | Phone 390 × 844 | Observation |
+| --- | --- | --- | --- |
+| A · New agreements | Pass | Pass | Paper with installments and electronic with upfront payment. Both three-page PDFs matched clauses 4.5 and 4.6. Staff and guardian downloads matched the originals after simulated signing. |
+| A · Historical originals and pending jobs | Unverified | Unverified | The cleared instance had no historical fixtures. |
+| B · Issuance, delivery and access | Unverified | Unverified | Both plans persisted. No native issue action, invoice, invoice email or restricted staff session was available. |
+| C · Invalid and stale previews | Unverified | Unverified | Native preview was unavailable. |
+| D · Rollover and corrections | Unverified | Unverified | No prior-year invoice or controlled DEV clock. |
+| E · Payments and register | Unverified | Unverified | December exports showed zero balances and no movements. No statement or allocation was submitted. |
+
+On 29 December the Riga year preceded the configured opening year. DEV showed suspended Invoice Ninja actions on local billing pages, which could mislead staff. No external billing action occurred. On or after 1 January 2027, check the effective series, next unused number, permissions and recipients before resuming on the two existing synthetic schedules. An empty invoice list cannot establish the opening counter.
+
+### Independent automated evidence
+
+QA reported **218 distinct passes** on isolated PostgreSQL 18.7 with synthetic fixtures. All 33 strict companion cases passed without skips, including Chrome 145 browser checks. Of 185 supplemental cases, 184 passed initially. All 22 PDF cases passed on rerun with installed DejaVu fonts mounted read-only at the expected path. The original host font path mismatch remains reproducible. Reruns count once.
+
+Coverage included historical agreement versions, missing and changed IDs, access restrictions, midnight confirmation refusal, concurrent numbering, corrections, prior-year delivery holds and conflicting payment references. Separate fixtures did not demonstrate consecutive monthly and upfront issuance on one fresh counter or reconcile a single two-year CSV against the walkthrough statement.
+
+## Evidence template for subsequent runs
 
 Record the build, date, tester, browser and fixture set. Replace each dash with Pass, Fail or Unverified. Keep evidence private. Use synthetic record aliases and omit IDs, bank details, credentials and document contents.
 

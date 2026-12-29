@@ -4,6 +4,8 @@ Selected milestones from the May MVP to the current Club MMS baseline. Each entr
 
 ## December 2026
 
+- **29 December · [January application tasks accepted](acceptance/january-invoicing.md#owner-sign-off-on-29-december-2026).** The owner signed off DEV build `7edb8fb` based on the agreement walkthrough and independent automated evidence. Manual issuance was unavailable before the 2027 opening year.
+
 - **28 December · [January application candidate](w2-readiness.md#january-application-candidate).** Child ID on new local invoice PDFs, versioned current-month agreement terms, leading payment references and opt-in yearly numbering. Production approval remains open.
 
 - **23 December · Individual discounts (local development).** The Hub supports monthly percentage discounts for selected members. Apply billing migration `0041_local_discount` and core migration `0025_local_discount` and refresh static assets with the application update. The percentage-only update passed 26 PostgreSQL 18 tests including Chromium at 390 and 1440 px. An earlier 159-test rerun covered all six failures from the original full run (5,150 passed). Independent recheck found no remaining blocker. Owner acceptance, deployment and live approval remain separate. [Staff workflow](local-billing.md#individual-discounts) · [Regression tests](../tests/billing/test_local_discounts.py) · [Browser coverage](../tests/acceptance/test_local_discounts_browser.py)
