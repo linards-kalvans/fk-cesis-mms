@@ -1,0 +1,156 @@
+{% extends "admin_hub/base_hub.html" %}
+{% block hub_title %}Sezonas atjaunošana · FK Cēsis{% endblock %}
+{% block hub_page_class %}finance season-renewal{% endblock %}
+
+{% block hub_content %}
+<div class="page-head">
+  <div>
+    <h1>Sezonas atjaunošana</h1>
+    {% if can_renew %}<p>Izvēlieties jaunās sezonas maksājumu plānu un pārbaudiet dalībnieku norēķinus.</p>{% endif %}
+  </div>
+  {% if can_issue %}
+    <a class="btn btn-secondary" href="{% url 'admin_hub:native-batch-preview' %}">Izrakstīt rēķinus</a>
+  {% endif %}
+</div>
+
+{% if error %}
+  <p class="callout callout--danger" role="alert">{{ error }}</p>
+{% endif %}
+
+{% if preview %}
+<section class="card" aria-labelledby="renewal-preview-title">
+  <div class="card__head"><h2 id="renewal-preview-title">Sezonas atjaunošanas priekšskatījums</h2></div>
+  <div class="card__body stack">
+    <div>
+      <p>{{ form.cleaned_data.plan.name }} · {{ form.cleaned_data.plan.season }} · No {{ form.cleaned_data.first_month }}</p>
+      <p><strong>Apstiprināšanai {{ preview.count }}</strong> · Kopā {{ preview.total|floatformat:2 }} €</p>
+    </div>
+    <div class="tablewrap" role="region" aria-label="Atlasīto dalībnieku norēķini" tabindex="0">
+      <table class="grid finance-table">
+        <thead>
+          <tr><th scope="col">Dalībnieks</th><th scope="col">Pamatsumma</th><th scope="col">Atlaide</th><th scope="col">Summa</th><th scope="col">Maksājuma veids</th><th scope="col">Norēķinu statuss</th></tr>
+        </thead>
+        <tbody>
+          {% for row in preview.rows %}
+            <tr>
+              <td data-label="Dalībnieks"><strong>{{ row.member.full_name }}</strong>{% if row.member.training_group %}<br><span>{{ row.member.training_group }}</span>{% endif %}</td>
+              {% if row.skipped %}
+                <td data-label="Pamatsumma"><span>—</span></td>
+                <td data-label="Atlaide"><span>—</span></td>
+                <td data-label="Summa"><span>—</span></td>
+                <td data-label="Maksājuma veids"><span>—</span></td>
+              {% else %}
+                <td data-label="Pamatsumma"><span>{{ row.base|floatformat:2 }} €</span></td>
+                <td data-label="Atlaide"><span>{{ row.discount|floatformat:2 }} €</span></td>
+                <td data-label="Summa"><strong>{{ row.amount|floatformat:2 }} €</strong></td>
+                <td data-label="Maksājuma veids"><span>{{ row.mode }}</span></td>
+              {% endif %}
+              <td data-label="Norēķinu statuss"><span>{{ row.note }}</span></td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="6">Atlasē nav dalībnieku.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <form method="post" class="row">
+      {% csrf_token %}
+      <input type="hidden" name="token" value="{{ preview.token }}">
+      <input type="hidden" name="plan" value="{{ form.cleaned_data.plan.pk }}">
+      <input type="hidden" name="first_month" value="{{ form.cleaned_data.first_month }}">
+      {% for group in form.cleaned_data.groups %}
+        <input type="hidden" name="groups" value="{{ group.pk }}">
+      {% endfor %}
+      {% if preview.count %}
+        <button class="btn btn-primary" type="submit" name="action" value="confirm">Apstiprināt atjaunošanu</button>
+      {% endif %}
+      <a class="btn btn-secondary" href="{% url 'admin_hub:season-renewal' %}">Atcelt</a>
+    </form>
+  </div>
+</section>
+{% endif %}
+
+{% if can_renew %}
+<section class="card" aria-labelledby="renewal-selection-title">
+  <div class="card__head"><h2 id="renewal-selection-title">Dalībnieku atlase</h2></div>
+  <div class="card__body">
+    <form method="post" class="stack">
+      {% csrf_token %}
+      <div class="form-grid">
+        <div class="f">{{ form.plan.label_tag }}{{ form.plan }}{{ form.plan.errors }}</div>
+        <div class="f">{{ form.first_month.label_tag }}{{ form.first_month }}{{ form.first_month.errors }}</div>
+      </div>
+      <fieldset class="discount-picker f">
+        <legend>{{ form.groups.label }}</legend>
+        <p class="f-hint" id="{{ form.groups.auto_id }}_helptext">{{ form.groups.help_text }}</p>
+        {{ form.groups.errors }}
+        <div class="discount-choices">
+          {% for option in form.groups %}
+            <div class="discount-choice">{{ option }}</div>
+          {% empty %}
+            <p class="hint">Aktīvu treniņu grupu nav.</p>
+          {% endfor %}
+        </div>
+      </fieldset>
+      <div>
+        <button class="btn btn-primary" type="submit" name="action" value="preview">Priekšskatīt atjaunošanu</button>
+      </div>
+    </form>
+  </div>
+</section>
+{% endif %}
+
+{% if can_approve %}
+<section class="card" id="bez-paraksta" aria-labelledby="unsigned-approval-title">
+  <div class="card__head"><h2 id="unsigned-approval-title">Norēķini bez parakstīta līguma</h2></div>
+  <div class="card__body stack">
+    {% if approvals_page %}
+      <p class="hint">Atļauja attiecas uz norādīto sezonas norēķinu ierakstu. Līgums saglabās pašreizējo parakstīšanas statusu.</p>
+      <div class="stack renewal-approval-list">
+        {% for item in approvals_page %}
+          <form method="post" class="stack" aria-labelledby="unsigned-member-{{ item.record.pk }}">
+            {% csrf_token %}
+            <input type="hidden" name="record" value="{{ item.record.pk }}">
+            <input type="hidden" name="token" value="{{ item.token }}">
+            <div>
+              <strong id="unsigned-member-{{ item.record.pk }}">{{ item.record.member.full_name }}</strong><br>
+              {{ item.record.plan.name }} · {{ item.record.season }} · No {{ item.record.first_billing_month }} · {{ item.record.final_amount|floatformat:2 }} €
+              <br><span class="hint">Līguma statuss · {{ item.record.agreement.get_state_display }}</span>
+            </div>
+            <div class="f">
+              <label for="reason-{{ item.record.pk }}">Pamatojums</label>
+              <textarea name="reason" id="reason-{{ item.record.pk }}" aria-describedby="reason-hint-{{ item.record.pk }}" maxlength="240" rows="2" required></textarea>
+              <span class="f-hint" id="reason-hint-{{ item.record.pk }}">Norādiet norēķinu pamatu. Neiekļaujiet sensitīvus datus.</span>
+            </div>
+            <div>
+              <button class="btn btn-secondary" type="submit" name="action" value="approve_unsigned">Atļaut rēķinu izrakstīšanu</button>
+            </div>
+          </form>
+        {% endfor %}
+      </div>
+      {% if approvals_page.paginator.num_pages > 1 %}
+        <nav class="row" aria-label="Norēķinu atļauju lapas">
+          {% if approvals_page.has_previous %}<a class="btn btn-secondary" href="?lapa={{ approvals_page.previous_page_number }}#bez-paraksta">Iepriekšējā</a>{% endif %}
+          <span>{{ approvals_page.number }} / {{ approvals_page.paginator.num_pages }}</span>
+          {% if approvals_page.has_next %}<a class="btn btn-secondary" href="?lapa={{ approvals_page.next_page_number }}#bez-paraksta">Nākamā</a>{% endif %}
+        </nav>
+      {% endif %}
+    {% else %}
+      <p class="hint">Nav norēķinu ierakstu, kuriem var piešķirt atļauju.</p>
+    {% endif %}
+  </div>
+</section>
+{% if approved %}
+<section class="card" aria-labelledby="outstanding-title">
+  <div class="card__head"><h2 id="outstanding-title">Rēķini atļauti, gaida parakstu</h2></div>
+  <div class="card__body">
+    <ul>
+      {% for record in approved %}
+        <li><strong>{{ record.member.full_name }}</strong> · {{ record.plan.name }} · {{ record.season }} · {{ record.agreement.get_state_display }}</li>
+      {% endfor %}
+    </ul>
+  </div>
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

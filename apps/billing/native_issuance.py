@@ -487,11 +487,17 @@ def valid_skip_months(value: str) -> bool:
 
 def validate_record(record: Any) -> Any:
     """Check record and lifecycle prerequisites for a new ordinary charge."""
+    return _validate_record(record)[0]
+
+
+def _validate_record(record: Any) -> tuple[Any, int | None]:
     from apps.agreements.models import Agreement
     from apps.billing.models import BillingRecord
     from apps.billing.services import _plan_season_start_year
+    from apps.billing.unsigned import active_approval_id
     from apps.members.models import ExternalMembership, Member
 
+    approval_id = None
     if record.status != BillingRecord.Status.CONFIRMED:
         raise IneligibleInstallment("record_not_confirmed")
     if record.season != record.plan.season:
@@ -550,12 +556,15 @@ def validate_record(record: Any) -> Any:
             .filter(pk=record.agreement_id, is_current=True)
             .first()
         )
-        if (
-            agreement is None or agreement.state != Agreement.State.SIGNED
-            or agreement.signed_at is None or agreement.billing_plan_id is None
-            or (external is not None and agreement.signed_at != external.replaced_at)
-        ):
-            raise IneligibleInstallment("agreement_requires_review")
+        signed = (
+            agreement is not None and agreement.state == Agreement.State.SIGNED
+            and agreement.signed_at is not None and agreement.billing_plan_id is not None
+            and (external is None or agreement.signed_at == external.replaced_at)
+        )
+        if not signed:
+            approval_id = active_approval_id(record, agreement)
+            if approval_id is None:
+                raise IneligibleInstallment("agreement_requires_review")
         try:
             agreement_year = _plan_season_start_year(agreement.billing_plan)
         except ValueError as exc:
@@ -573,7 +582,7 @@ def validate_record(record: Any) -> Any:
         raise IneligibleInstallment("invalid_record_amount_or_currency")
     if has_record_history(record):
         raise IneligibleInstallment("record_provider_or_payment_history")
-    return agreement
+    return agreement, approval_id
 
 
 def _competing_records(record: Any):
@@ -632,7 +641,7 @@ class InstallmentEligibility:
     def __init__(self, record: Any, issue_date: date):
         from apps.billing.models import BillingRecord, NativeInvoiceDocument
 
-        self.agreement = validate_record(record)
+        self.agreement, self.unsigned_approval_id = _validate_record(record)
         self.member_personal_id = record.member.personal_id or ""
         self.upfront = (
             settings.LOCAL_BILLING_ENABLED and record.payment_mode == BillingRecord.PaymentMode.UPFRONT
@@ -901,6 +910,8 @@ def build_state(record: Any, *, month: object, series: str) -> dict[str, Any]:
         "due_date": selection.due_date.isoformat(),
     }
     if local_billing:
+        if eligibility.unsigned_approval_id is not None:
+            state["unsigned_approval"] = eligibility.unsigned_approval_id
         # A grant followed by revocation can restore the same price while
         # invalidating the approval staff reviewed. Bind the latest revision.
         revision = record.local_discounts.filter(month=selection.month).order_by(
@@ -1076,7 +1087,9 @@ def _require_issuance_open() -> None:
         raise IssuanceDisabled(reason)
 
 
-def lock_issuance_records(record_ids: list[int]) -> dict[int, BillingRecord]:
+def lock_issuance_records(
+    record_ids: list[int], *, renewal_members: tuple[int, ...] = (), renewal_plan_id: int | None = None,
+) -> dict[int, BillingRecord]:
     """Lock the schedule inputs for all selected records in issuance order."""
     from apps.agreements.models import Agreement
     from apps.billing.models import BillingInvoice, BillingRecord, MembershipPlan
@@ -1087,7 +1100,7 @@ def lock_issuance_records(record_ids: list[int]) -> dict[int, BillingRecord]:
     )
     if selected.keys() != set(record_ids):
         raise StalePreview("preview_state_changed")
-    member_ids = set(selected.values())
+    member_ids = set(selected.values()).union(renewal_members)
     # Corrections and reconciliation lock by ascending financial parent.
     records = {
         row.pk: row
@@ -1106,7 +1119,7 @@ def lock_issuance_records(record_ids: list[int]) -> dict[int, BillingRecord]:
         .filter(member_id__in=member_ids)
         .order_by("pk")
     }
-    lock_guardians = len(member_ids) > 1 or any(
+    lock_guardians = bool(renewal_members) or len(member_ids) > 1 or any(
         records[pk].external_membership_id is not None for pk in selected
     )
     members = {
@@ -1141,6 +1154,8 @@ def lock_issuance_records(record_ids: list[int]) -> dict[int, BillingRecord]:
 
     # Lock mutable schedule inputs after the same-member financial parents.
     plan_ids = {row.plan_id for row in records.values()}
+    if renewal_plan_id is not None:
+        plan_ids.add(renewal_plan_id)
     plan_ids.update(
         row.billing_plan_id for row in agreements.values() if row.billing_plan_id is not None
     )
@@ -1274,6 +1289,7 @@ def issue_native_invoice(
                 "series": document.series,
                 "number": document.number,
                 "covered_month": document.covered_month,
+                **({"unsigned_approval": state["unsigned_approval"]} if "unsigned_approval" in state else {}),
             },
         )
         if event is None:

@@ -16,6 +16,15 @@ Open the Admin Hub at `/hub/` for application review and local financial operati
 3. Check plan, month, amounts and discounts before confirming billing or a new season's draft. Record membership discontinuation through the family workflow and review billing corrections separately. [Local corrections](../local-billing.md#invoice-corrections)
    Use **Hub → Atlaides** to preview and confirm [individual percentage discounts and revisions](../local-billing.md#individual-discounts) for one or more members before issuance. For **Vienā maksājumā**, select the first billable month and check the whole season amount in the [issuance preview](../local-billing.md#annual-payments).
 
+## Renew a season
+
+See the [season renewal acceptance script](season-renewal-acceptance.md) for a synthetic walkthrough.
+
+1. Open **Hub → Sezonas atjaunošana**. Choose the active plan and first billable month. Leave groups empty for everyone or select the groups to renew.
+2. Check each amount, sibling discount, payment mode, skipped member and unsigned agreement. Confirm once. The Hub creates confirmed records. The older Django admin renewal action still creates drafts.
+3. For an eligible pending agreement, an authorised staff member can enter a short reason under **Norēķini bez parakstīta līguma** and approve that record separately. Omit personal and financial identifiers. Continue following up the signature.
+4. Review individual discounts before opening **Izrakstīt rēķinus**. Check the batch selection and totals independently. [Renewal rules and permissions](../local-billing.md#season-renewal)
+
 ## Import existing members and bill
 
 | Task | Where to work | Before confirming |

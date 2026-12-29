@@ -1331,3 +1331,12 @@ pre.corr-msg__note {
 @media (prefers-reduced-motion: reduce) {
   .pdf-spinner__dot { animation: none; }
 }
+
+.season-renewal :is(input, select, textarea, .tablewrap):focus-visible {
+  outline: 2px solid var(--draft);
+  outline-offset: 1px;
+}
+.renewal-approval-list form + form {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+}
