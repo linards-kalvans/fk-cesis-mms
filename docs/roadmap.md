@@ -23,6 +23,20 @@ Use the [handoff](superpowers/plans/2026-12-27-second-club-handoff.md) to agree 
 
 ## Candidates awaiting prioritisation
 
+### Invoice service description by membership plan
+
+- [ ] **W2 follow-up requested 28 December 2026.** Let staff configure the service description printed on native invoices for each membership plan. Preserve the wording on previously issued invoices.
+
+### Automatic allocation of overpayments
+
+- [ ] **W2 follow-up requested 28 December 2026.** Automatically apply the unused portion of a receipt to the next eligible invoice. Keep [launch allocation manual](w2-readiness.md#release-evidence-rechecked-on-27-december-2026). Before implementation, agree how to identify the intended member or family and which invoice comes next. Obtain explicit approval for any exception to the [staff confirmation rule](decisions.md#d05-standard-staff-roles).
+
+Verify that €10 left from a €60 payment against €50 reduces the next €50 balance to €40 exactly once. Cap allocation at the outstanding balance and preserve any remainder. Leave ambiguous matches for staff review. Respect financial holds, prevent duplicate allocation on retries or concurrent actions, and preserve audit and reversal history.
+
+### Manual payment reminders
+
+- [ ] **W2 follow-up requested 28 December 2026 · No deadline.** Allow staff to preview and send a reminder for an overdue invoice through MMS. Recheck reconciliation, the outstanding amount and recipient eligibility at confirmation. Block reminders for settled invoices or uncertain payment status. Record each reminder separately from initial delivery and prevent duplicate sends on replay.
+
 ### Annual invoice numbering
 
 - [x] **W2 · Application accepted on 29 December 2026.** [Owner sign-off and QA evidence](acceptance/january-invoicing.md#owner-sign-off-on-29-december-2026) cover annual numbering, invoice PDF changes, agreement terms and payment reference matching.
