@@ -14,6 +14,7 @@ members/admin.py + registrations/admin.py convention).
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 import pytest
@@ -27,7 +28,9 @@ pytestmark = pytest.mark.django_db
 
 @pytest.fixture
 def agreement_with_external_id(agreement_member):
-    a = create_agreement_for_member(agreement_member, Agreement.SigningPath.ELECTRONIC)
+    generated_at = datetime(2026, 6, 1, 12, tzinfo=UTC)
+    with patch("apps.agreements.services.timezone.now", return_value=generated_at):
+        a = create_agreement_for_member(agreement_member, Agreement.SigningPath.ELECTRONIC)
     a.external_id = "stub-1"
     a.save(update_fields=["external_id"])
     return a
