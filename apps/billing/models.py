@@ -1150,3 +1150,24 @@ class LocalDiscount(models.Model):
                 name="valid_local_discount",
             ),
         ]
+
+
+class UnsignedBillingApproval(models.Model):
+    """Staff authorization for local billing while one agreement is unsigned."""
+
+    billing_record = models.ForeignKey(
+        BillingRecord, on_delete=models.PROTECT, related_name="unsigned_approvals"
+    )
+    agreement = models.ForeignKey("agreements.Agreement", on_delete=models.PROTECT)
+    actor = models.ForeignKey("auth.User", on_delete=models.PROTECT)
+    reason = models.CharField(max_length=240)
+    # Store only internal identifiers and the financial terms the operator reviewed.
+    snapshot = models.JSONField(editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        default_permissions = ()
+        permissions = [("approve_unsigned", "Can approve local billing without a signed agreement")]
+        constraints = [
+            models.CheckConstraint(condition=~Q(reason=""), name="unsigned_billing_approval_has_reason"),
+        ]

@@ -3,6 +3,7 @@
 Selected milestones from the May MVP to the current Club MMS baseline. Each entry describes its recorded delivery or acceptance scope. The historical milestone record contains earlier plans, detailed test evidence and superseded priorities. [Historical milestones](archive/milestones-2026-12-23.md) · [Current roadmap](roadmap.md)
 
 ## December 2026
+- **29 December · [Season renewal and unsigned billing](guides/season-renewal-acceptance.md#results-on-29-december-2026).** The owner reported acceptance tests passed for `8f705cb`. QA exercised financial writes on disposable DEV only. Shared DEV checks were read-only.
 
 - **29 December · [January application tasks accepted](acceptance/january-invoicing.md#owner-sign-off-on-29-december-2026).** The owner signed off DEV build `7edb8fb` based on the agreement walkthrough and independent automated evidence. Manual issuance was unavailable before the 2027 opening year.
 

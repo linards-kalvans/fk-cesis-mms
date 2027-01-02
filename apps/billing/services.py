@@ -1011,12 +1011,30 @@ def materialize_installments(record):
     return rows
 
 
+def renewal_terms(member, plan, first_billing_month, *, calendar_year=False):
+    """Quote ordinary renewal terms. The Hub caps schedules at year end."""
+    count = base = None
+    if calendar_year:
+        from apps.billing.external_members import _schedule
+
+        count, base = _schedule(plan, first_billing_month)
+    amounts = _tiered_billing_amounts(
+        member, plan, first_billing_month, season_scoped=False, base_amount=base,
+    )
+    from apps.billing.models import BillingRecord
+
+    application = getattr(member, "source_application", None)
+    mode = getattr(application, "preferred_payment_mode", "") or BillingRecord.PaymentMode.INSTALLMENTS
+    return amounts, count, mode
+
+
 def renew_member_billing(
     member,
     plan,
     *,
     first_billing_month: str = "",
     actor=None,
+    calendar_year=False,
 ):
     """Create a missing draft BillingRecord for ``(member, plan.season)`` and
     audit the creation.
@@ -1052,15 +1070,10 @@ def renew_member_billing(
 
         record = renew_external_billing(member, plan, first_billing_month)
         if record is None:
-            amounts = _tiered_billing_amounts(
-                member, plan, first_billing_month, season_scoped=False
+            amounts, count, payment_mode = renewal_terms(
+                member, plan, first_billing_month, calendar_year=calendar_year,
             )
-            application = getattr(member, "source_application", None)
-            payment_mode = BillingRecord.PaymentMode.INSTALLMENTS
             opt_out = _member_opted_out(member)
-            if application is not None and application.preferred_payment_mode:
-                payment_mode = application.preferred_payment_mode
-
             require_planning_open()
             record = BillingRecord.objects.create(
                 member=member,
@@ -1074,19 +1087,23 @@ def renew_member_billing(
                 discount_amount=amounts.discount_amount,
                 final_amount=amounts.final_amount,
                 payment_mode=payment_mode,
+                scheduled_installment_count=count,
                 full_price_opt_out=opt_out,
             )
 
-    record_audit_event(
+    event = record_audit_event(
         action=str(AuditEvent.Action.BILLING_RECORD_RENEWED),
         actor=actor,
         target=record,
+        target_repr=f"BillingRecord #{record.pk}" if calendar_year else "",
         metadata={
             "plan_id": plan.pk,
             "season": plan.season,
             "first_billing_month": record.first_billing_month,
         },
     )
+    if calendar_year and event is None:
+        raise ValueError("Neizdevās saglabāt audita ierakstu.")
     return record
 
 

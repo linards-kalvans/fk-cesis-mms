@@ -33,6 +33,16 @@ Authorised history includes the opening year through the current year for the ex
 
 ## Operation
 
+### Season renewal
+
+Apply billing migration 0044 and core migration 0027 for the approval table and audit filter. This grants no staff permissions and creates no historical approvals. In local mode, active staff with `members.view_member`, `billing.add_billingrecord` and `billing.change_billingrecord` can open **Sezonas atjaunošana** at `/hub/dalibnieki/sezonas-atjaunosana/`. Use an active EUR plan and a billable month in its start year. Leave the group selection empty to include ungrouped members as well. A financial pause or recovery hold blocks confirmation.
+
+Review the selection before confirming. The Hub prorates through the calendar year, recalculates family tiers and preserves payment choices. For example, three remaining installments on a ten-installment €500 plan cost €150 before discounts. Individual discounts require separate review. Existing season records, discontinued members, conflicting agreements and overlapping or uncertain prior schedules are skipped. Use the existing recovery process for a missing record from a signed agreement in its own season. A change to the previewed roster or price requires a fresh preview. Confirmation saves eligible records together and leaves earlier schedules, signed agreements and invoices intact.
+
+**Unsigned agreements.** Active local staff with `members.view_member`, `billing.change_billingrecord` and the separate `billing.approve_unsigned` permission can approve one confirmed record with a compatible current prepared or sent agreement. Check member, plan, first month and amount. Enter a reason of up to 240 characters without sensitive data. The approval records who, when, why and which terms applied. It does not sign a document or carry into a different season. Changed terms require review. A void or replacement invalidates the old basis. Existing external agreement and legacy billing-only rules still apply. Use ordinary signing when the signed document arrives.
+
+Renewal and approval issue no invoices and send no email. The batch page retains its normal scope and permissions. Review all included members again before issuing. Previously enabled delivery schedules can send eligible issued invoices.
+
 ### Annual payments
 
 For **Vienā maksājumā**, confirm the member's billing record as usual. On the member's billing page or in the Hub batch preview, select the **first billable month**. For a catch-up period include that month. Check the payment mode and total before confirming. The first month identifies the single invoice. Other months in the range cannot generate installments for this record. The same advance limit as for monthly billing applies through next month.

@@ -294,3 +294,27 @@ def test_concurrent_renewal_refuses_stale_signing_and_allows_retry(family, monke
     for record in (original, renewed):
         record.refresh_from_db()
         assert record.agreement_id == pending.pk
+
+
+def test_hub_renewal_uses_external_evidence_and_preserves_old_schedule(family, settings):
+    from apps.billing.external_members import create_external_billing
+    from apps.billing.renewal import confirm_renewal, preview_renewal
+
+    settings.NATIVE_INVOICE_SERIES = "FKC-2026"
+    guardian, plan, actor = family
+    child = _external_child(guardian, actor, "Renewed")
+    old = create_external_billing(child, plan, "2026-01")
+    original = list(old.invoices.values_list("due_date", "amount"))
+    next_plan = MembershipPlan.objects.create(
+        name="Renewal", season="2027/2028", is_active=True,
+        annual_amount=Decimal("500"), installment_count=10,
+    )
+    preview = preview_renewal(actor, next_plan, "2027-09", [])
+    assert preview.count == 1 and preview.total == Decimal("150")
+    assert confirm_renewal(actor, next_plan, "2027-09", [], preview.token) == 1
+    renewed = child.billing_records.get(plan=next_plan)
+    assert renewed.status == BillingRecord.Status.CONFIRMED
+    assert renewed.external_membership_id == old.external_membership_id
+    assert renewed.invoices.count() == 3
+    assert validate_record(renewed) is None
+    assert list(old.invoices.values_list("due_date", "amount")) == original

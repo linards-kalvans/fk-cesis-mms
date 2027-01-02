@@ -91,3 +91,10 @@ def discounts_visible(context):
 
     user = getattr(context.get("request"), "user", None)
     return user is not None and can_manage(user)
+
+
+@register.simple_tag(takes_context=True)
+def season_renewal_visible(context):
+    from apps.admin_hub.season_renewal_views import season_renewal_visible
+
+    return season_renewal_visible(getattr(context.get("request"), "user", None))

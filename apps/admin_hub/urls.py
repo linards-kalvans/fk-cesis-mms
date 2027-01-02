@@ -6,6 +6,7 @@ from apps.admin_hub import (
     member_import_views,
     native_views,
     reconciliation_views,
+    season_renewal_views,
     register_views,
     statement_import_views,
     views,
@@ -17,6 +18,11 @@ urlpatterns = [
     path("", views.hub_index_view, name="index"),
     path("dalibnieki/imports/", member_import_views.member_import, name="member-import"),
     path("dalibnieki/imports/veidne/", member_import_views.csv_template, name="member-import-template"),
+    path(
+        "dalibnieki/sezonas-atjaunosana/",
+        season_renewal_views.season_renewal,
+        name="season-renewal",
+    ),
     path("pieteikumi/", views.queue_view, name="queue"),
     path("pieteikumi/<int:pk>/", views.cockpit_view, name="cockpit"),
     path(

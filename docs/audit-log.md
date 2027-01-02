@@ -36,6 +36,8 @@ the **user agent**.
 
 Common questions:
 
+- To check who approved billing while a signature was pending, filter by **Billing approved pending signature** and search for the billing record ID. The event references the agreement and approval. The reason remains on the protected approval record.
+
 - *"Who viewed/downloaded this child's ID document?"* — filter Action = `Document previewed` /
   `Document downloaded`, then search the document id (the `target_id`), or search the child's name
   if it appears in `target_repr`. The IP column shows where from.
